@@ -186,6 +186,16 @@ jobs:
           tool: cargo-vet@0.10.3
       - name: Vet third-party dependencies
         run: cargo vet --locked
+      - name: Require every production exemption to be listed in SECURITY.md
+        run: |
+          status=0
+          for crate in $(awk '/^\[\[exemptions\./ { c = substr($1, 14, length($1) - 15) } /^criteria = "safe-to-deploy"/ { print c }' supply-chain/config.toml); do
+            if ! grep -Fq "\`$crate\`" SECURITY.md; then
+              echo "::error::Exemption for $crate is not listed in SECURITY.md"
+              status=1
+            fi
+          done
+          exit "$status"
 
   zizmor:
     name: zizmor

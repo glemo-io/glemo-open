@@ -75,7 +75,7 @@ cargo test --workspace
 cargo build -p glemo-formats -p glemo-verify-core --no-default-features --target wasm32-unknown-unknown
 cargo build -p glemo-formats -p glemo-verify-core --no-default-features --target thumbv7em-none-eabi
 cargo deny check
-cargo vet
+cargo vet --locked
 ```
 
-New third-party dependencies need a justification in the pull request, a licence allowed by `deny.toml`, and an audit or an imported audit that satisfies `cargo vet`.
+New third-party dependencies need a justification in the pull request, a licence allowed by `deny.toml`, and a pass of `cargo vet --locked`. Cover the crate with an imported audit, a trust entry for a publisher that the imported sets also trust (`cargo vet trust`, with a note), or an audit you have actually performed. An exemption is accepted only with a note: `safe-to-run` for a crate used only by tests, and `safe-to-deploy` for a production crate only if it is also listed in the dependency table of [SECURITY.md](SECURITY.md), which CI checks.

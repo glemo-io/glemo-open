@@ -21,3 +21,15 @@ Out of scope: vulnerabilities in third-party dependencies that do not affect thi
 ## Supported versions
 
 Only the latest released version receives security fixes. Until the first release, the `main` branch is the only supported version.
+
+## Dependency review
+
+Third-party crates are checked with `cargo vet`. A crate passes when an imported audit set covers it, when its publisher is trusted in `supply-chain/audits.toml` (only publishers that the imported mozilla, isrg and bytecode-alliance sets also trust), or when an audit is recorded. Trust entries expire after one year and must be renewed or replaced by audits.
+
+Production dependencies that no audit covers are listed here. CI fails if a `safe-to-deploy` exemption is missing from this list.
+
+| Crate | Version | Used for | Status |
+| --- | --- | --- | --- |
+| `base64ct` | 1.8.3 | unpadded base64url decoding | Unaudited. No imported audit covers it and no base audit exists to review a delta against. The decoder is covered by tests and round-trip properties. |
+
+Dependencies used only to build tests carry a `safe-to-run` exemption with a note in `supply-chain/config.toml`. They are not linked into the verifier.

@@ -22,106 +22,62 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
-[[exemptions.autocfg]]
-version = "1.5.1"
-criteria = "safe-to-run"
-
 [[exemptions.base64ct]]
 version = "1.8.3"
 criteria = "safe-to-deploy"
+notes = "UNAUDITED production dependency (RustCrypto, publisher tarcieri). No imported audit covers 1.8.3 and no base audit exists to review a delta against. Listed in SECURITY.md; its decoder is covered by the base64url tests and by round-trip properties."
 
 [[exemptions.bitflags]]
 version = "2.13.2"
 criteria = "safe-to-run"
-
-[[exemptions.cfg-if]]
-version = "1.0.5"
-criteria = "safe-to-run"
-
-[[exemptions.itoa]]
-version = "1.0.19"
-criteria = "safe-to-deploy"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
 
 [[exemptions.libc]]
 version = "0.2.191"
 criteria = "safe-to-run"
-
-[[exemptions.memchr]]
-version = "2.8.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.proc-macro2]]
-version = "1.0.107"
-criteria = "safe-to-deploy"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
 
 [[exemptions.proptest]]
 version = "1.11.0"
 criteria = "safe-to-run"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
 
 [[exemptions.r-efi]]
-version = "5.2.0"
+version = "5.3.0"
 criteria = "safe-to-run"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
 
 [[exemptions.rand]]
 version = "0.9.5"
 criteria = "safe-to-run"
-
-[[exemptions.regex-syntax]]
-version = "0.8.12"
-criteria = "safe-to-run"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
 
 [[exemptions.ryu-js]]
 version = "1.0.4"
 criteria = "safe-to-run"
-
-[[exemptions.serde]]
-version = "1.0.229"
-criteria = "safe-to-deploy"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
 
 [[exemptions.serde-transcode]]
 version = "1.2.0"
 criteria = "safe-to-run"
-
-[[exemptions.serde_core]]
-version = "1.0.229"
-criteria = "safe-to-deploy"
-
-[[exemptions.serde_derive]]
-version = "1.0.229"
-criteria = "safe-to-deploy"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
 
 [[exemptions.serde_jcs]]
 version = "0.4.0"
 criteria = "safe-to-run"
-
-[[exemptions.serde_json]]
-version = "1.0.154"
-criteria = "safe-to-deploy"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
 
 [[exemptions.serde_json_canonicalizer]]
 version = "0.4.1"
 criteria = "safe-to-run"
-
-[[exemptions.syn]]
-version = "2.0.119"
-criteria = "safe-to-run"
-
-[[exemptions.syn]]
-version = "3.0.10"
-criteria = "safe-to-deploy"
-
-[[exemptions.unicode-ident]]
-version = "1.0.27"
-criteria = "safe-to-deploy"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
 
 [[exemptions.zerocopy]]
 version = "0.8.66"
 criteria = "safe-to-run"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
 
 [[exemptions.zerocopy-derive]]
 version = "0.8.66"
 criteria = "safe-to-run"
-
-[[exemptions.zmij]]
-version = "1.0.23"
-criteria = "safe-to-deploy"
+notes = "Test-time dependency only: it is built for tests and never linked into the verifier. No imported audit covers this version."
