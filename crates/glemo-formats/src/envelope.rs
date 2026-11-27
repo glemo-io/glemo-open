@@ -55,6 +55,10 @@ impl Envelope {
     ///   object `header`; or if `disclosures`, `kb_jwt` or `receipts` in `signatures[0].header` has the wrong type;
     ///   or if a protected header is not valid as [`ProtectedHeader::parse`] requires.
     /// - The header errors of [`ProtectedHeader::parse`], for the first signature that fails.
+    /// - For each signature, after its protected header, the errors of its unprotected `header` (any index):
+    ///   [`FormatError::HeaderForbidden`] for `x5c`, `jku` or `jwk`, [`FormatError::CritUnsupported`] for `crit`
+    ///   (RFC 7515 section 4.1.11 requires it to be protected), and [`FormatError::Parse`] for a name that is also in
+    ///   the protected header of the same signature (RFC 7515 section 5.2 step 5).
     pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
         if bytes.len() > MAX_ENVELOPE_BYTES {
             return Err(FormatError::Size);
@@ -84,16 +88,20 @@ impl Envelope {
                 Some(Value::Object(header)) => Some(header),
                 Some(_) => return Err(FormatError::Parse),
             };
-            if let (0, Some(header)) = (index, header) {
+            if let (0, Some(header)) = (index, &header) {
                 unprotected = UnprotectedHeader::from_members(header)?;
             }
-            pending.push((protected_b64, protected, signature));
+            pending.push((protected_b64, protected, signature, header));
         }
         let mut signatures = Vec::with_capacity(pending.len());
-        for (protected_b64, protected, signature) in pending {
+        for (protected_b64, protected, signature, header) in pending {
+            let protected_header = ProtectedHeader::parse(&protected)?;
+            if let Some(header) = &header {
+                protected_header.admit_unprotected(header)?;
+            }
             signatures.push(Signature {
                 protected_b64,
-                header: ProtectedHeader::parse(&protected)?,
+                header: protected_header,
                 signature,
             });
         }
@@ -165,14 +173,19 @@ impl Signature {
 }
 
 impl UnprotectedHeader {
-    fn from_members(mut members: Members) -> Result<Self, FormatError> {
+    fn from_members(members: &Members) -> Result<Self, FormatError> {
         Ok(Self {
-            disclosures: members.remove("disclosures").map(strings).transpose()?,
+            disclosures: members
+                .get("disclosures")
+                .cloned()
+                .map(strings)
+                .transpose()?,
             kb_jwt: members
-                .remove("kb_jwt")
+                .get("kb_jwt")
+                .cloned()
                 .map(|value| string(Some(value)))
                 .transpose()?,
-            receipts: members.remove("receipts").map(strings).transpose()?,
+            receipts: members.get("receipts").cloned().map(strings).transpose()?,
         })
     }
 

@@ -2,6 +2,7 @@
 
 use crate::FormatError;
 use crate::json::{self, Value};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
@@ -82,6 +83,7 @@ pub struct ProtectedHeader {
     ///
     /// Version 1 defines no extension parameter, so a header that lists any is rejected and this is empty.
     pub crit: Vec<String>,
+    names: BTreeSet<String>,
 }
 
 impl ProtectedHeader {
@@ -102,6 +104,7 @@ impl ProtectedHeader {
         let Ok(Value::Object(mut members)) = json::parse(bytes) else {
             return Err(FormatError::Parse);
         };
+        let names: BTreeSet<String> = members.keys().cloned().collect();
         let typ = fixed(members.remove("typ"), RECEIPT_TYP)?;
         let cty = fixed(members.remove("cty"), RECEIPT_CTY)?;
         let alg = match members.remove("alg") {
@@ -124,7 +127,31 @@ impl ProtectedHeader {
             typ,
             cty,
             crit,
+            names,
         })
+    }
+
+    /// Checks the unprotected header of the same signature against the rules of RFC 7515 and profile section 2.2.
+    ///
+    /// # Errors
+    ///
+    /// In this order: [`FormatError::HeaderForbidden`] if `x5c`, `jku` or `jwk` is present, whatever its value;
+    /// [`FormatError::CritUnsupported`] if `crit` is present, because it is only meaningful in a protected header;
+    /// [`FormatError::Parse`] if a name is also a member of the protected header (RFC 7515 section 5.2 step 5).
+    pub(crate) fn admit_unprotected(
+        &self,
+        members: &BTreeMap<String, Value>,
+    ) -> Result<(), FormatError> {
+        if FORBIDDEN.iter().any(|name| members.contains_key(*name)) {
+            return Err(FormatError::HeaderForbidden);
+        }
+        if members.contains_key("crit") {
+            return Err(FormatError::CritUnsupported);
+        }
+        if members.keys().any(|name| self.names.contains(name)) {
+            return Err(FormatError::Parse);
+        }
+        Ok(())
     }
 }
 
