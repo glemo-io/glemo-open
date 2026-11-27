@@ -24,12 +24,12 @@ Only the latest released version receives security fixes. Until the first releas
 
 ## Dependency review
 
-Third-party crates are checked with `cargo vet`. A crate passes when an imported audit set covers it, when its publisher is trusted in `supply-chain/audits.toml` (only publishers that the imported mozilla, isrg and bytecode-alliance sets also trust), or when an audit is recorded. Trust entries expire after one year and must be renewed or replaced by audits.
+Third-party crates are checked with `cargo vet --locked` against the audit sets imported in `supply-chain/config.toml` (mozilla, google, bytecode-alliance, zcash, isrg and embark-studios). There are no publisher trust entries. A crate passes because an imported set covers it, because a recorded audit covers it, or because of an exemption that carries a note saying why.
 
-Production dependencies that no audit covers are listed here. CI fails if a `safe-to-deploy` exemption is missing from this list.
+The only production dependency of `glemo-formats` is `base64ct`, and it is unaudited. Production dependencies without an audit are listed here, and CI fails if a `safe-to-deploy` exemption is missing from this table, by name and version.
 
 | Crate | Version | Used for | Status |
 | --- | --- | --- | --- |
-| `base64ct` | 1.8.3 | unpadded base64url decoding | Unaudited. No imported audit covers it and no base audit exists to review a delta against. The decoder is covered by tests and round-trip properties. |
+| `base64ct` | 1.8.3 | unpadded base64url decoding | Unaudited. No imported audit set covers this version and none holds a full `safe-to-deploy` audit of an earlier version to review a delta against. The decoder is covered by tests and round-trip properties. |
 
-Dependencies used only to build tests carry a `safe-to-run` exemption with a note in `supply-chain/config.toml`. They are not linked into the verifier.
+The other third-party crates in the lockfile are built for tests only and are never linked into the verifier, so their criterion is `safe-to-run`. As of 2026-11-27 eleven of them are covered by imported audit sets (getrandom, num-traits, ppv-lite86, quote, r-efi, rand_chacha, rand_core, rand_xorshift, unarray, wasip2 and wit-bindgen), and the 25 others carry a noted exemption in `supply-chain/config.toml`: autocfg, bitflags, cfg-if, itoa, libc, memchr, proc-macro2, proptest, rand, regex-syntax, ryu-js, serde, serde-transcode, serde_core, serde_derive, serde_jcs, serde_json, serde_json_canonicalizer, syn (two versions), unicode-ident, zerocopy, zerocopy-derive, zmij and the r-efi 5.2.0 base of an imported delta audit.

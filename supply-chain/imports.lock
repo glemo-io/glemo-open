@@ -1,96 +1,6 @@
 
 # cargo-vet imports lock
 
-[[publisher.autocfg]]
-version = "1.5.1"
-when = "2026-05-22"
-user-id = 539
-user-login = "cuviper"
-user-name = "Josh Stone"
-
-[[publisher.cfg-if]]
-version = "1.0.5"
-when = "2026-09-16"
-user-id = 55123
-user-login = "rust-lang-owner"
-
-[[publisher.itoa]]
-version = "1.0.19"
-when = "2026-11-09"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
-[[publisher.memchr]]
-version = "2.8.3"
-when = "2026-07-08"
-user-id = 189
-user-login = "BurntSushi"
-user-name = "Andrew Gallant"
-
-[[publisher.proc-macro2]]
-version = "1.0.107"
-when = "2026-07-19"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
-[[publisher.regex-syntax]]
-version = "0.8.12"
-when = "2026-11-18"
-user-id = 189
-user-login = "BurntSushi"
-user-name = "Andrew Gallant"
-
-[[publisher.serde]]
-version = "1.0.229"
-when = "2026-07-18"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
-[[publisher.serde_core]]
-version = "1.0.229"
-when = "2026-07-18"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
-[[publisher.serde_derive]]
-version = "1.0.229"
-when = "2026-07-18"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
-[[publisher.serde_json]]
-version = "1.0.154"
-when = "2026-10-11"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
-[[publisher.syn]]
-version = "2.0.119"
-when = "2026-07-15"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
-[[publisher.syn]]
-version = "3.0.10"
-when = "2026-11-09"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
-[[publisher.unicode-ident]]
-version = "1.0.27"
-when = "2026-10-12"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
-
 [[publisher.wasip2]]
 version = "1.0.4+wasi-0.2.12"
 when = "2026-06-12"
@@ -102,13 +12,6 @@ user-name = "Alex Crichton"
 version = "0.57.1"
 when = "2026-04-17"
 trusted-publisher = "github:bytecodealliance/wit-bindgen"
-
-[[publisher.zmij]]
-version = "1.0.23"
-when = "2026-07-13"
-user-id = 3618
-user-login = "dtolnay"
-user-name = "David Tolnay"
 
 [[audits.bytecode-alliance.wildcard-audits.wasip2]]
 who = "Alex Crichton <alex@alexcrichton.com>"
