@@ -4,9 +4,10 @@ use crate::FormatError;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::mem;
 
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
-const MAX_DEPTH: usize = 128;
+const MAX_NESTING: usize = 127;
 
 /// An integer with absolute value below 2^53, the only numbers the receipt profile allows.
 ///
@@ -84,30 +85,64 @@ pub enum Value {
 
 /// Parses `bytes` as one JSON value.
 ///
-/// Besides RFC 8259 syntax, the whole input must be valid UTF-8 without a byte order mark, fewer than 128 containers
+/// Besides RFC 8259 syntax, the whole input must be valid UTF-8 without a byte order mark, at most 127 containers
 /// may be nested, object member names must be unique after unescaping, and numbers must be integers with absolute
 /// value below 2^53. `-0` is not an integer.
 ///
+/// Open containers, and values discarded on error, are kept on the heap, so the call stack `parse` uses does not grow
+/// with the nesting depth. Dropping a returned [`Value`] recurses once per nesting level.
+///
 /// # Errors
 ///
-/// Returns [`FormatError::DuplicateKey`], [`FormatError::NotInteger`] or [`FormatError::IntegerRange`] for the
-/// first violation of those rules in reading order, and [`FormatError::Json`] for any other malformed input.
+/// Returns the error for the first violation in reading order. A member name that repeats an earlier name of the
+/// same object is reported as [`FormatError::DuplicateKey`] as soon as the name is read, before its value. A number
+/// is classified once its last character is read: [`FormatError::NotInteger`] if it has a fraction or an exponent
+/// or is `-0`, otherwise [`FormatError::IntegerRange`] if its absolute value is 2^53 or more. Any other malformed
+/// input, including nesting past the limit, is [`FormatError::Json`].
 pub fn parse(bytes: &[u8]) -> Result<Value, FormatError> {
     let text = core::str::from_utf8(bytes).map_err(|_| FormatError::Json)?;
     let mut parser = Parser { text, pos: 0 };
-    parser.skip_whitespace();
-    let value = parser.value(0)?;
+    let mut open = Vec::new();
+    let result = parser.document(&mut open);
+    discard(open.into_iter().map(Open::into_value));
+    let value = result?;
     parser.skip_whitespace();
     if parser.pos == parser.text.len() {
         Ok(value)
     } else {
+        discard([value]);
         Err(FormatError::Json)
+    }
+}
+
+fn discard(values: impl IntoIterator<Item = Value>) {
+    let mut pending: Vec<Value> = values.into_iter().collect();
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(members) => pending.extend(members.into_values()),
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::String(_) => {}
+        }
     }
 }
 
 struct Parser<'a> {
     text: &'a str,
     pos: usize,
+}
+
+enum Open {
+    Array(Vec<Value>),
+    Object(BTreeMap<String, Value>, String),
+}
+
+impl Open {
+    fn into_value(self) -> Value {
+        match self {
+            Self::Array(items) => Value::Array(items),
+            Self::Object(members, _) => Value::Object(members),
+        }
+    }
 }
 
 impl Parser<'_> {
@@ -137,14 +172,90 @@ impl Parser<'_> {
         }
     }
 
-    fn value(&mut self, depth: usize) -> Result<Value, FormatError> {
+    fn document(&mut self, open: &mut Vec<Open>) -> Result<Value, FormatError> {
+        loop {
+            self.skip_whitespace();
+            let mut value = match self.peek() {
+                Some(b'[' | b'{') if open.len() == MAX_NESTING => return Err(FormatError::Json),
+                Some(b'[') => {
+                    self.pos += 1;
+                    self.skip_whitespace();
+                    if !self.eat(b']') {
+                        open.push(Open::Array(Vec::new()));
+                        continue;
+                    }
+                    Value::Array(Vec::new())
+                }
+                Some(b'{') => {
+                    self.pos += 1;
+                    self.skip_whitespace();
+                    if !self.eat(b'}') {
+                        let members = BTreeMap::new();
+                        let name = self.member_name(&members)?;
+                        open.push(Open::Object(members, name));
+                        continue;
+                    }
+                    Value::Object(BTreeMap::new())
+                }
+                _ => self.scalar()?,
+            };
+            loop {
+                self.skip_whitespace();
+                let Some(container) = open.last_mut() else {
+                    return Ok(value);
+                };
+                let closed = match container {
+                    Open::Array(items) => {
+                        items.push(value);
+                        if self.eat(b',') {
+                            None
+                        } else {
+                            self.expect(b']')?;
+                            Some(Value::Array(mem::take(items)))
+                        }
+                    }
+                    Open::Object(members, name) => {
+                        members.insert(mem::take(name), value);
+                        if self.eat(b',') {
+                            self.skip_whitespace();
+                            *name = self.member_name(members)?;
+                            None
+                        } else {
+                            self.expect(b'}')?;
+                            Some(Value::Object(mem::take(members)))
+                        }
+                    }
+                };
+                match closed {
+                    Some(closed) => {
+                        open.pop();
+                        value = closed;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+
+    fn member_name(&mut self, members: &BTreeMap<String, Value>) -> Result<String, FormatError> {
+        if self.peek() != Some(b'"') {
+            return Err(FormatError::Json);
+        }
+        let name = self.string()?;
+        if members.contains_key(&name) {
+            return Err(FormatError::DuplicateKey);
+        }
+        self.skip_whitespace();
+        self.expect(b':')?;
+        Ok(name)
+    }
+
+    fn scalar(&mut self) -> Result<Value, FormatError> {
         match self.peek() {
             Some(b'n') => self.literal("null", Value::Null),
             Some(b't') => self.literal("true", Value::Bool(true)),
             Some(b'f') => self.literal("false", Value::Bool(false)),
             Some(b'"') => self.string().map(Value::String),
-            Some(b'[') => self.array(depth),
-            Some(b'{') => self.object(depth),
             Some(b'-' | b'0'..=b'9') => self.number(),
             _ => Err(FormatError::Json),
         }
@@ -160,60 +271,6 @@ impl Parser<'_> {
             Ok(value)
         } else {
             Err(FormatError::Json)
-        }
-    }
-
-    fn array(&mut self, depth: usize) -> Result<Value, FormatError> {
-        if depth + 1 >= MAX_DEPTH {
-            return Err(FormatError::Json);
-        }
-        self.expect(b'[')?;
-        let mut items = Vec::new();
-        self.skip_whitespace();
-        if self.eat(b']') {
-            return Ok(Value::Array(items));
-        }
-        loop {
-            items.push(self.value(depth + 1)?);
-            self.skip_whitespace();
-            if self.eat(b',') {
-                self.skip_whitespace();
-            } else {
-                self.expect(b']')?;
-                return Ok(Value::Array(items));
-            }
-        }
-    }
-
-    fn object(&mut self, depth: usize) -> Result<Value, FormatError> {
-        if depth + 1 >= MAX_DEPTH {
-            return Err(FormatError::Json);
-        }
-        self.expect(b'{')?;
-        let mut members = BTreeMap::new();
-        self.skip_whitespace();
-        if self.eat(b'}') {
-            return Ok(Value::Object(members));
-        }
-        loop {
-            if self.peek() != Some(b'"') {
-                return Err(FormatError::Json);
-            }
-            let key = self.string()?;
-            self.skip_whitespace();
-            self.expect(b':')?;
-            self.skip_whitespace();
-            let member = self.value(depth + 1)?;
-            if members.insert(key, member).is_some() {
-                return Err(FormatError::DuplicateKey);
-            }
-            self.skip_whitespace();
-            if self.eat(b',') {
-                self.skip_whitespace();
-            } else {
-                self.expect(b'}')?;
-                return Ok(Value::Object(members));
-            }
         }
     }
 
