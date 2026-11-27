@@ -10,10 +10,62 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
+/// An integer with absolute value below 2^53, the only numbers the receipt profile allows.
+///
+/// Within this range the RFC 8785 number serialization is plain decimal, so a [`Value`] can always be serialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Integer(i64);
+
+impl Integer {
+    /// The largest integer, 2^53 - 1.
+    pub const MAX: Self = Self(MAX_SAFE_INTEGER);
+    /// The smallest integer, -(2^53 - 1).
+    pub const MIN: Self = Self(-MAX_SAFE_INTEGER);
+
+    /// Wraps `n` if its absolute value is below 2^53.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FormatError::IntegerRange`] otherwise.
+    pub const fn new(n: i64) -> Result<Self, FormatError> {
+        if n.unsigned_abs() > MAX_SAFE_INTEGER.unsigned_abs() {
+            Err(FormatError::IntegerRange)
+        } else {
+            Ok(Self(n))
+        }
+    }
+
+    /// The wrapped integer.
+    #[must_use]
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl TryFrom<i64> for Integer {
+    type Error = FormatError;
+
+    fn try_from(n: i64) -> Result<Self, FormatError> {
+        Self::new(n)
+    }
+}
+
+impl From<i32> for Integer {
+    fn from(n: i32) -> Self {
+        Self(i64::from(n))
+    }
+}
+
+impl From<u32> for Integer {
+    fn from(n: u32) -> Self {
+        Self(i64::from(n))
+    }
+}
+
 /// A JSON value as the receipt profile allows it.
 ///
-/// Numbers are integers only. [`parse`] never yields an [`Int`](Value::Int) outside `-(2^53 - 1)..=2^53 - 1`, and
-/// [`jcs::to_vec`](crate::jcs::to_vec) is the RFC 8785 serialization only for values within that range.
+/// Numbers are integers only, and [`Integer`] cannot hold a value outside the safe range, so every `Value` has an
+/// RFC 8785 serialization.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     /// `null`.
@@ -21,7 +73,7 @@ pub enum Value {
     /// `true` or `false`.
     Bool(bool),
     /// An integer with absolute value below 2^53.
-    Int(i64),
+    Int(Integer),
     /// A string.
     String(String),
     /// An array.
@@ -87,10 +139,10 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
     }
 
     fn visit_i64<E: de::Error>(self, v: i64) -> Result<Value, E> {
-        if v.unsigned_abs() > MAX_SAFE_INTEGER.unsigned_abs() {
-            return self.reject(FormatError::IntegerRange);
+        match Integer::new(v) {
+            Ok(n) => Ok(Value::Int(n)),
+            Err(error) => self.reject(error),
         }
-        Ok(Value::Int(v))
     }
 
     fn visit_u64<E: de::Error>(self, v: u64) -> Result<Value, E> {

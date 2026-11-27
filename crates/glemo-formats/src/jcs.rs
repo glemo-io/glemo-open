@@ -10,7 +10,8 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 /// Serializes `value` as RFC 8785 canonical JSON.
 ///
 /// Object members are sorted by the UTF-16 code units of their names. Integers are written in plain decimal, which is
-/// what the ECMAScript number serialization of RFC 8785 produces for integers with absolute value below 2^53.
+/// what the ECMAScript number serialization of RFC 8785 produces for the integers [`Integer`](crate::json::Integer)
+/// can hold.
 #[must_use]
 pub fn to_vec(value: &Value) -> Vec<u8> {
     let mut out = Vec::new();
@@ -41,7 +42,7 @@ fn write_value(out: &mut Vec<u8>, value: &Value) {
         Value::Null => out.extend_from_slice(b"null"),
         Value::Bool(true) => out.extend_from_slice(b"true"),
         Value::Bool(false) => out.extend_from_slice(b"false"),
-        Value::Int(n) => out.extend_from_slice(n.to_string().as_bytes()),
+        Value::Int(n) => out.extend_from_slice(n.get().to_string().as_bytes()),
         Value::String(s) => write_string(out, s),
         Value::Array(items) => {
             out.push(b'[');
