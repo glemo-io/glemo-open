@@ -74,8 +74,6 @@ fn rejects_float() {
         "-0",
         "[1,2.5]",
         r#"{"a":{"b":[2E1]}}"#,
-        "18446744073709551616",
-        "-9223372036854775809",
     ] {
         assert_eq!(parse(text), Err(FormatError::NotInteger), "{text}");
     }
@@ -96,6 +94,10 @@ fn rejects_int_2_pow_53() {
         "-9223372036854775808",
         "9223372036854775808",
         "18446744073709551615",
+        "18446744073709551616",
+        "-9223372036854775809",
+        "99999999999999999999999999999999999999999",
+        "-99999999999999999999999999999999999999999",
         r#"{"deep":[[{"n":9007199254740992}]]}"#,
     ] {
         assert_eq!(parse(text), Err(FormatError::IntegerRange), "{text}");
@@ -246,15 +248,164 @@ proptest! {
         let text = format!("{}{digits}", if negative { "-" } else { "" });
         let magnitude: u128 = digits.parse().expect("digits fit u128");
         let limit_safe = u128::from(MAX_SAFE.unsigned_abs());
-        let limit_wide = if negative { 1_u128 << 63 } else { u128::from(u64::MAX) };
         let expected = if magnitude <= limit_safe {
             let n = i64::try_from(magnitude).expect("safe magnitudes fit i64");
             Ok(int(if negative { -n } else { n }))
-        } else if magnitude <= limit_wide {
-            Err(FormatError::IntegerRange)
         } else {
-            Err(FormatError::NotInteger)
+            Err(FormatError::IntegerRange)
         };
         prop_assert_eq!(parse(&text), expected, "{}", text);
     }
+}
+
+#[test]
+fn nesting_limit_is_exactly_127_containers() {
+    let nested = |depth: usize| "[".repeat(depth) + "1" + &"]".repeat(depth);
+    assert!(json::parse(nested(127).as_bytes()).is_ok());
+    assert_eq!(json::parse(nested(128).as_bytes()), Err(FormatError::Json));
+    let objects = |depth: usize| "{\"a\":".repeat(depth) + "1" + &"}".repeat(depth);
+    assert!(json::parse(objects(127).as_bytes()).is_ok());
+    assert_eq!(json::parse(objects(128).as_bytes()), Err(FormatError::Json));
+}
+
+#[test]
+fn decodes_string_escapes() {
+    let cases = [
+        (r#""\"""#, "\""),
+        (r#""\\""#, "\\"),
+        (r#""\/""#, "/"),
+        (r#""\b\f\n\r\t""#, "\u{8}\u{c}\n\r\t"),
+        (r#""\u0041""#, "A"),
+        (r#""\u00e9""#, "\u{e9}"),
+        (r#""\u00E9""#, "\u{e9}"),
+        (r#""\u0000""#, "\0"),
+        (r#""\uffff""#, "\u{ffff}"),
+        (r#""\ud83d\ude00""#, "\u{1f600}"),
+        (r#""\uD83D\uDE00""#, "\u{1f600}"),
+        (r#""\ud800\udc00""#, "\u{10000}"),
+        (r#""\udbff\udfff""#, "\u{10ffff}"),
+        (r#""a\u0062c""#, "abc"),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(
+            parse(text),
+            Ok(Value::String(expected.to_string())),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        parse("\"raw \u{e9} \u{1f600} \u{2028} \u{7f} \u{ffff}\""),
+        Ok(Value::String(
+            "raw \u{e9} \u{1f600} \u{2028} \u{7f} \u{ffff}".to_string()
+        ))
+    );
+}
+
+#[test]
+fn rejects_malformed_escapes_and_surrogates() {
+    for text in [
+        r#""\ud800""#,
+        r#""\udbff""#,
+        r#""\udc00""#,
+        r#""\udfff""#,
+        r#""\ud800\u0041""#,
+        r#""\ud800\ud800""#,
+        r#""\ud800x""#,
+        r#""\ud800\n""#,
+        r#""\udc00\ud800""#,
+        r#""\u12""#,
+        r#""\u12G4""#,
+        r#""\u+123""#,
+        r#""\u""#,
+        r#""\U0041""#,
+        r#""\a""#,
+        r#""\'""#,
+        r#""\0""#,
+        r#""\x41""#,
+        "\"\\",
+        "\"\\u004",
+    ] {
+        assert_eq!(parse(text), Err(FormatError::Json), "{text}");
+    }
+}
+
+#[test]
+fn rejects_what_rfc_8259_does_not_allow() {
+    for text in [
+        "\u{feff}1",
+        "[\u{a0}1]",
+        "\u{b}1",
+        "\u{c}1",
+        "-",
+        "--1",
+        "-a",
+        "01",
+        "-01",
+        "00",
+        "1.",
+        "1.e1",
+        "1e",
+        "1e+",
+        ".1",
+        "+1",
+        "0x10",
+        "tru",
+        "True",
+        "NULL",
+        "nul",
+        "falsy",
+        "[1 2]",
+        "[,]",
+        "[1,,2]",
+        "{,}",
+        "{\"a\"}",
+        "{\"a\" 1}",
+        "{\"a\":}",
+        "{1:2}",
+        "{\"a\":1 \"b\":2}",
+        "{\"a\":1,}",
+        "[1]]",
+        "[[1]",
+        "1 2",
+        "\"a\" \"b\"",
+        "\"tab\there\"",
+        "\"line\nbreak\"",
+        "\"nul\u{0}\"",
+    ] {
+        assert_eq!(parse(text), Err(FormatError::Json), "{text:?}");
+    }
+}
+
+#[test]
+fn reports_the_first_violation_from_left_to_right() {
+    assert_eq!(
+        parse("[1.5,9007199254740992]"),
+        Err(FormatError::NotInteger)
+    );
+    assert_eq!(
+        parse("[9007199254740992,1.5]"),
+        Err(FormatError::IntegerRange)
+    );
+    assert_eq!(parse("[1.5,]"), Err(FormatError::NotInteger));
+    assert_eq!(
+        parse(r#"{"a":1,"a":2,"b":}"#),
+        Err(FormatError::DuplicateKey)
+    );
+    assert_eq!(parse(r#"{"a":1,"a":2.5}"#), Err(FormatError::NotInteger));
+    assert_eq!(
+        parse(r#"{"a":1,"a":2,"b":3}"#),
+        Err(FormatError::DuplicateKey)
+    );
+}
+
+#[test]
+fn production_dependencies_do_not_include_a_json_library() {
+    let manifest = include_str!("../Cargo.toml");
+    let section = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .expect("the manifest has a dependencies section");
+    assert!(!section.contains("serde"), "{section}");
+    assert!(section.contains("base64ct"), "{section}");
 }

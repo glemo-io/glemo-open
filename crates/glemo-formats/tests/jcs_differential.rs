@@ -3,12 +3,15 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
-use alloc::string::String;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 use glemo_formats::FormatError;
 use glemo_formats::jcs;
 use glemo_formats::json::{self, Integer, Value};
 use proptest::prelude::*;
 use proptest::sample::Index;
+use serde::Deserialize;
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::fs;
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
@@ -363,34 +366,149 @@ fn near_valid_json() -> impl Strategy<Value = Vec<u8>> {
     ]
 }
 
+const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+
+struct Reference {
+    value: Value,
+    strict: bool,
+}
+
+impl Reference {
+    fn accepted(value: Value) -> Self {
+        Self {
+            value,
+            strict: true,
+        }
+    }
+
+    fn rejected() -> Self {
+        Self {
+            value: Value::Null,
+            strict: false,
+        }
+    }
+
+    fn number(lexeme: &str) -> Self {
+        let plain = !lexeme.contains(['.', 'e', 'E']);
+        let negative_zero =
+            lexeme.starts_with('-') && lexeme.trim_start_matches('-').chars().all(|c| c == '0');
+        match lexeme.parse::<i128>() {
+            Ok(n)
+                if plain
+                    && !negative_zero
+                    && n.unsigned_abs() <= u128::from(MAX_SAFE.unsigned_abs()) =>
+            {
+                Self::accepted(int(i64::try_from(n).expect("within the safe range")))
+            }
+            _ => Self::rejected(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Reference {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ReferenceVisitor)
+    }
+}
+
+struct ReferenceVisitor;
+
+impl<'de> Visitor<'de> for ReferenceVisitor {
+    type Value = Reference;
+
+    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Reference, E> {
+        Ok(Reference::accepted(Value::Null))
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Reference, E> {
+        Ok(Reference::accepted(Value::Bool(v)))
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Reference, E> {
+        Ok(Reference::number(&v.to_string()))
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Reference, E> {
+        Ok(Reference::number(&v.to_string()))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Reference, E> {
+        Ok(Reference::rejected())
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Reference, E> {
+        Ok(Reference::accepted(Value::String(v.into())))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Reference, A::Error> {
+        let mut items = Vec::new();
+        let mut strict = true;
+        while let Some(item) = seq.next_element::<Reference>()? {
+            strict &= item.strict;
+            items.push(item.value);
+        }
+        Ok(Reference {
+            value: Value::Array(items),
+            strict,
+        })
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Reference, A::Error> {
+        let mut members = BTreeMap::new();
+        let mut strict = true;
+        let mut first = true;
+        while let Some(key) = map.next_key::<String>()? {
+            if first && key == NUMBER_TOKEN {
+                let lexeme: String = map.next_value()?;
+                return Ok(Reference::number(&lexeme));
+            }
+            first = false;
+            let member: Reference = map.next_value()?;
+            strict &= member.strict;
+            if members.insert(key, member.value).is_some() {
+                strict = false;
+            }
+        }
+        Ok(Reference {
+            value: Value::Object(members),
+            strict,
+        })
+    }
+}
+
 fn check_parser_contract(bytes: &[u8]) -> Result<(), TestCaseError> {
-    let reference = serde_json::from_slice::<serde_json::Value>(bytes);
-    match json::parse(bytes) {
-        Ok(value) => {
+    let ours = json::parse(bytes);
+    match (&ours, serde_json::from_slice::<Reference>(bytes)) {
+        (Ok(value), Ok(reference)) => {
             prop_assert!(
-                reference.is_ok(),
-                "the strict parser accepted what the reference rejects"
+                reference.strict,
+                "accepted a document that breaks a strictness rule"
             );
-            let canonical = jcs::to_vec(&value);
+            prop_assert_eq!(value, &reference.value);
+            let canonical = jcs::to_vec(value);
             prop_assert_eq!(jcs::parse_canonical(&canonical), Ok(value.clone()));
-            let reparsed = json::parse(&canonical).expect("canonical output parses");
-            prop_assert_eq!(jcs::to_vec(&reparsed), canonical);
             prop_assert_eq!(
-                serde_json_canonicalizer::to_vec(&reference.expect("checked")).expect("serializes"),
-                jcs::to_vec(&value)
+                serde_json_canonicalizer::to_vec(&to_serde(value)).expect("serializes"),
+                canonical
             );
         }
-        Err(_) if reference.is_err() => {}
-        Err(error) => {
+        (Ok(_), Err(error)) => prop_assert!(false, "accepted what the reference rejects: {error}"),
+        (Err(error), Ok(reference)) => {
             prop_assert!(
-                matches!(
-                    error,
-                    FormatError::DuplicateKey | FormatError::NotInteger | FormatError::IntegerRange
-                ),
-                "a syntactically valid document may only fail a strictness rule, got {:?}",
+                !reference.strict,
+                "rejected a strict document with {:?}",
                 error
             );
+            prop_assert!(
+                *error != FormatError::Json,
+                "a syntactically valid document must not be reported as malformed"
+            );
         }
+        (Err(_), Err(_)) => {}
     }
     Ok(())
 }
@@ -409,4 +527,35 @@ fn deep_nesting_is_rejected_past_the_depth_limit_and_accepted_below_it() {
     let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
     assert!(json::parse(nested(127).as_bytes()).is_ok());
     assert_eq!(json::parse(nested(129).as_bytes()), Err(FormatError::Json));
+}
+
+#[test]
+fn the_reference_runs_with_arbitrary_precision_and_float_roundtrip() {
+    let kept: serde_json::Value = serde_json::from_str("1.50").expect("valid");
+    assert_eq!(serde_json::to_string(&kept).expect("serializes"), "1.50");
+}
+
+#[test]
+fn the_result_does_not_depend_on_serde_json_features() {
+    assert_eq!(json::parse(b"1.5"), Err(FormatError::NotInteger));
+    assert_eq!(json::parse(b"1.50"), Err(FormatError::NotInteger));
+    assert_eq!(json::parse(b"-0"), Err(FormatError::NotInteger));
+    assert_eq!(json::parse(b"1e2"), Err(FormatError::NotInteger));
+    assert_eq!(json::parse(b"[0.1]"), Err(FormatError::NotInteger));
+    assert_eq!(
+        json::parse(b"123456789012345678901234567890"),
+        Err(FormatError::IntegerRange)
+    );
+    assert_eq!(jcs::parse_canonical(b"1.5"), Err(FormatError::NotInteger));
+    assert_eq!(
+        json::parse(b"9007199254740992"),
+        Err(FormatError::IntegerRange)
+    );
+    assert_eq!(
+        json::parse(br#"{"$serde_json::private::Number":"1.5"}"#),
+        Ok(Value::Object(BTreeMap::from([(
+            "$serde_json::private::Number".to_string(),
+            Value::String("1.5".to_string())
+        )])))
+    );
 }

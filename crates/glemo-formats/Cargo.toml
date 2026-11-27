@@ -22,7 +22,8 @@ serde_json = { version = "1.0.154", default-features = false, features = ["alloc
 [dev-dependencies]
 proptest = { version = "~1.11.0", default-features = false, features = ["std"] }
 serde_jcs = "0.4.0"
-serde_json = { version = "1.0.154", features = ["std"] }
+serde = { version = "1.0.229", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.154", features = ["std", "arbitrary_precision", "float_roundtrip"] }
 serde_json_canonicalizer = "0.4.1"
 
 [lints]
