@@ -779,6 +779,144 @@ fn nesting_beyond_the_json_limit_is_e_parse_in_a_small_stack() {
     }
 }
 
+fn rejection_of_unprotected(index: usize, raw_json: &str) -> Code {
+    let signatures: Vec<Sig> = [es256(), ml_dsa(), es256()]
+        .iter()
+        .enumerate()
+        .map(|(position, header)| {
+            let entry = sig(header);
+            if position == index {
+                entry.with_header(raw_json)
+            } else {
+                entry
+            }
+        })
+        .collect();
+    rejection(&envelope_text(CLAIMS, &signatures))
+}
+
+#[test]
+fn e_header_forbidden_for_x5c_jku_or_jwk_in_the_unprotected_header_of_any_signature() {
+    for index in 0..3 {
+        for (name, value) in [
+            ("x5c", "[\"MIIB\"]"),
+            ("x5c", "null"),
+            ("jku", "\"https://keys.example.invalid/jwks.json\""),
+            ("jwk", "{\"kty\":\"EC\"}"),
+            ("jwk", "7"),
+        ] {
+            assert_eq!(
+                rejection_of_unprotected(index, &format!("{{\"{name}\":{value}}}")),
+                Code::HeaderForbidden,
+                "{name} at index {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn e_crit_unsupported_for_crit_in_the_unprotected_header_of_any_signature() {
+    for index in 0..3 {
+        for crit in ["[\"b64\"]", "[]", "\"b64\"", "null", "7"] {
+            assert_eq!(
+                rejection_of_unprotected(index, &format!("{{\"crit\":{crit}}}")),
+                Code::CritUnsupported,
+                "{crit} at index {index}"
+            );
+        }
+    }
+}
+
+#[test]
+fn e_parse_for_a_name_in_both_the_protected_and_the_unprotected_header_of_a_signature() {
+    for index in 0..3 {
+        for name in ["alg", "kid", "typ", "cty", "x-extra"] {
+            for value in ["\"ES256\"", "\"none\"", "7", "null"] {
+                let protected = es256().set("x-extra", "1");
+                let mut signatures = vec![sig(&es256()), sig(&ml_dsa()), sig(&es256())];
+                signatures[index] = sig(&protected).with_header(&format!("{{\"{name}\":{value}}}"));
+                assert_eq!(
+                    rejection(&envelope_text(CLAIMS, &signatures)),
+                    Code::Parse,
+                    "{name}={value} at index {index}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_may_appear_in_the_unprotected_header_of_one_signature_and_the_protected_header_of_another()
+ {
+    let protected_with_extra = es256().set("x-extra", "1");
+    let envelope = parse(&envelope_text(
+        CLAIMS,
+        &[
+            sig(&es256()).with_header("{\"x-extra\":2,\"x-other\":null}"),
+            sig(&protected_with_extra),
+        ],
+    ));
+    assert!(envelope.is_ok(), "{envelope:?}");
+}
+
+#[test]
+fn unprotected_header_checks_are_ordered_forbidden_then_crit_then_overlap() {
+    assert_eq!(
+        rejection_of_unprotected(0, "{\"alg\":\"none\",\"crit\":[\"a\"],\"x5c\":[]}"),
+        Code::HeaderForbidden
+    );
+    assert_eq!(
+        rejection_of_unprotected(1, "{\"alg\":\"none\",\"crit\":[\"a\"]}"),
+        Code::CritUnsupported
+    );
+    assert_eq!(
+        rejection_of_unprotected(1, "{\"alg\":\"none\"}"),
+        Code::Parse
+    );
+}
+
+#[test]
+fn each_signature_is_checked_protected_header_first_then_unprotected_header_before_the_next_signature()
+ {
+    let wrong_typ = es256().set("typ", "\"JWT\"");
+    let envelope = envelope_text(
+        CLAIMS,
+        &[sig(&wrong_typ).with_header("{\"x5c\":[]}"), sig(&ml_dsa())],
+    );
+    assert_eq!(rejection(&envelope), Code::Typ);
+    let envelope = envelope_text(
+        CLAIMS,
+        &[
+            sig(&es256()).with_header("{\"x5c\":[]}"),
+            sig(&ml_dsa().set("typ", "\"JWT\"")),
+        ],
+    );
+    assert_eq!(rejection(&envelope), Code::HeaderForbidden);
+}
+
+#[test]
+fn step_1_still_runs_over_every_signature_before_any_unprotected_header_is_judged() {
+    let text = format!(
+        "{{\"payload\":\"{}\",\"signatures\":[{{\"protected\":\"{}\",\"header\":{{\"x5c\":[]}},\
+         \"signature\":\"AA\"}},{{\"protected\":\"A+A\",\"signature\":\"AA\"}}]}}",
+        b64(CLAIMS.as_bytes()),
+        b64(es256().json().as_bytes())
+    );
+    assert_eq!(rejection(&text), Code::Parse);
+}
+
+#[test]
+fn the_three_unprotected_members_stay_unvalidated_in_content_at_indexes_above_0() {
+    let envelope = parse(&envelope_text(
+        CLAIMS,
+        &[
+            sig(&es256()),
+            sig(&ml_dsa()).with_header("{\"disclosures\":7,\"kb_jwt\":[],\"receipts\":{}}"),
+        ],
+    ));
+    assert!(envelope.is_ok(), "{envelope:?}");
+}
+
 proptest! {
     #[test]
     fn parsing_arbitrary_bytes_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
