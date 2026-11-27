@@ -391,11 +391,37 @@ fn reports_the_first_violation_from_left_to_right() {
         parse(r#"{"a":1,"a":2,"b":}"#),
         Err(FormatError::DuplicateKey)
     );
-    assert_eq!(parse(r#"{"a":1,"a":2.5}"#), Err(FormatError::NotInteger));
     assert_eq!(
         parse(r#"{"a":1,"a":2,"b":3}"#),
         Err(FormatError::DuplicateKey)
     );
+}
+
+#[test]
+fn reports_a_duplicate_key_as_soon_as_its_name_is_read() {
+    for text in [
+        r#"{"a":1,"a":2.5}"#,
+        r#"{"a":1,"a":}"#,
+        r#"{"a":1,"a":9007199254740992}"#,
+        r#"{"a":1,"a" 1}"#,
+        r#"{"a":1,"a""#,
+        r#"[{"a":1,"a":[1.5]}]"#,
+    ] {
+        assert_eq!(parse(text), Err(FormatError::DuplicateKey), "{text}");
+    }
+    assert_eq!(parse(r#"{"a":1.5,"a":1}"#), Err(FormatError::NotInteger));
+    assert_eq!(parse(r#"{"a":1,"a"#), Err(FormatError::Json));
+}
+
+#[test]
+fn classifies_a_number_once_its_lexeme_ends() {
+    assert_eq!(parse("9007199254740992.5"), Err(FormatError::NotInteger));
+    assert_eq!(
+        parse("[99999999999999999999e1]"),
+        Err(FormatError::NotInteger)
+    );
+    assert_eq!(parse("-0.5"), Err(FormatError::NotInteger));
+    assert_eq!(parse("01.5"), Err(FormatError::Json));
 }
 
 #[test]
