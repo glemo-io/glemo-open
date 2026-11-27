@@ -6,7 +6,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use glemo_formats::FormatError;
-use glemo_formats::json::{self, Value};
+use glemo_formats::json::{self, Integer, Value};
+use proptest::prelude::*;
 use std::fs;
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
@@ -14,6 +15,10 @@ const MAX_SAFE: i64 = 9_007_199_254_740_991;
 fn vector(path: &str) -> Vec<u8> {
     fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../vectors/TV-C/").to_string() + path)
         .expect("the vector file exists")
+}
+
+fn int(n: i64) -> Value {
+    Value::Int(Integer::new(n).expect("within the safe range"))
 }
 
 fn parse(text: &str) -> Result<Value, FormatError> {
@@ -104,15 +109,15 @@ fn accepts_int_limits() {
     let Value::Object(map) = value else {
         panic!("an object")
     };
-    assert_eq!(map.get("max"), Some(&Value::Int(MAX_SAFE)));
-    assert_eq!(map.get("min"), Some(&Value::Int(-MAX_SAFE)));
-    assert_eq!(map.get("zero"), Some(&Value::Int(0)));
+    assert_eq!(map.get("max"), Some(&int(MAX_SAFE)));
+    assert_eq!(map.get("min"), Some(&int(-MAX_SAFE)));
+    assert_eq!(map.get("zero"), Some(&int(0)));
 
-    assert_eq!(parse("9007199254740991"), Ok(Value::Int(MAX_SAFE)));
-    assert_eq!(parse("-9007199254740991"), Ok(Value::Int(-MAX_SAFE)));
-    assert_eq!(parse("1"), Ok(Value::Int(1)));
-    assert_eq!(parse("-1"), Ok(Value::Int(-1)));
-    assert_eq!(parse("0"), Ok(Value::Int(0)));
+    assert_eq!(parse("9007199254740991"), Ok(int(MAX_SAFE)));
+    assert_eq!(parse("-9007199254740991"), Ok(int(-MAX_SAFE)));
+    assert_eq!(parse("1"), Ok(int(1)));
+    assert_eq!(parse("-1"), Ok(int(-1)));
+    assert_eq!(parse("0"), Ok(int(0)));
 }
 
 #[test]
@@ -129,12 +134,12 @@ fn parses_every_value_kind() {
     expected.insert("n".to_string(), Value::Null);
     expected.insert("t".to_string(), Value::Bool(true));
     expected.insert("f".to_string(), Value::Bool(false));
-    expected.insert("i".to_string(), Value::Int(-7));
+    expected.insert("i".to_string(), int(-7));
     expected.insert(
         "a".to_string(),
         Value::Array(Vec::from([
-            Value::Int(1),
-            Value::Array(Vec::from([Value::Int(2)])),
+            int(1),
+            Value::Array(Vec::from([int(2)])),
             Value::Object(BTreeMap::new()),
         ])),
     );
@@ -203,4 +208,53 @@ fn bounds_nesting_depth() {
 fn surrounding_whitespace_is_allowed_and_inner_structure_is_kept() {
     assert_eq!(parse(" \t\r\n[ ]\n"), Ok(Value::Array(Vec::new())));
     assert_eq!(parse("\"\""), Ok(Value::String(String::new())));
+}
+
+#[test]
+fn integer_new_accepts_exactly_the_safe_range() {
+    assert_eq!(Integer::new(MAX_SAFE).map(Integer::get), Ok(MAX_SAFE));
+    assert_eq!(Integer::new(-MAX_SAFE).map(Integer::get), Ok(-MAX_SAFE));
+    assert_eq!(Integer::new(0).map(Integer::get), Ok(0));
+    assert_eq!(Integer::MAX.get(), MAX_SAFE);
+    assert_eq!(Integer::MIN.get(), -MAX_SAFE);
+    for n in [
+        MAX_SAFE + 1,
+        -MAX_SAFE - 1,
+        i64::MAX,
+        i64::MIN,
+        i64::MAX - 1,
+        i64::MIN + 1,
+    ] {
+        assert_eq!(Integer::new(n), Err(FormatError::IntegerRange), "{n}");
+        assert_eq!(Integer::try_from(n), Err(FormatError::IntegerRange), "{n}");
+    }
+}
+
+#[test]
+fn integer_converts_from_small_types() {
+    assert_eq!(Integer::from(-5_i32).get(), -5);
+    assert_eq!(Integer::from(u32::MAX).get(), i64::from(u32::MAX));
+    assert_eq!(Integer::from(i32::MIN).get(), i64::from(i32::MIN));
+}
+
+proptest! {
+    #[test]
+    fn integer_literals_are_classified_by_magnitude(
+        negative in any::<bool>(),
+        digits in "[1-9][0-9]{0,24}",
+    ) {
+        let text = format!("{}{digits}", if negative { "-" } else { "" });
+        let magnitude: u128 = digits.parse().expect("digits fit u128");
+        let limit_safe = u128::from(MAX_SAFE.unsigned_abs());
+        let limit_wide = if negative { 1_u128 << 63 } else { u128::from(u64::MAX) };
+        let expected = if magnitude <= limit_safe {
+            let n = i64::try_from(magnitude).expect("safe magnitudes fit i64");
+            Ok(int(if negative { -n } else { n }))
+        } else if magnitude <= limit_wide {
+            Err(FormatError::IntegerRange)
+        } else {
+            Err(FormatError::NotInteger)
+        };
+        prop_assert_eq!(parse(&text), expected, "{}", text);
+    }
 }

@@ -7,7 +7,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use glemo_formats::FormatError;
 use glemo_formats::jcs;
-use glemo_formats::json::{self, Value};
+use glemo_formats::json::{self, Integer, Value};
 use std::fs;
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
@@ -23,6 +23,10 @@ fn vector(path: &str) -> Vec<u8> {
 fn canonical(text: &str) -> String {
     let value = json::parse(text.as_bytes()).expect("valid input");
     String::from_utf8(jcs::to_vec(&value)).expect("JCS output is UTF-8")
+}
+
+fn int(n: i64) -> Value {
+    Value::Int(Integer::new(n).expect("within the safe range"))
 }
 
 fn object(entries: &[(&str, Value)]) -> Value {
@@ -105,10 +109,10 @@ fn serializes_scalars_and_containers_without_whitespace() {
     assert_eq!(jcs::to_vec(&Value::Object(BTreeMap::new())), b"{}");
     assert_eq!(
         jcs::to_vec(&Value::Array(Vec::from([
-            Value::Int(1),
+            int(1),
             Value::Null,
             Value::Array(Vec::new()),
-            object(&[("b", Value::Int(2)), ("a", Value::Int(1))]),
+            object(&[("b", int(2)), ("a", int(1))]),
         ]))),
         br#"[1,null,[],{"a":1,"b":2}]"#
     );
@@ -125,7 +129,7 @@ fn serializes_integers_in_plain_decimal() {
         (MAX_SAFE, "9007199254740991"),
         (-MAX_SAFE, "-9007199254740991"),
     ] {
-        assert_eq!(jcs::to_vec(&Value::Int(value)), expected.as_bytes());
+        assert_eq!(jcs::to_vec(&int(value)), expected.as_bytes());
     }
 }
 
