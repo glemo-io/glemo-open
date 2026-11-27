@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::mem;
 
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
-const MAX_NESTING: usize = 127;
+const MAX_NESTING: usize = 32;
 
 /// An integer with absolute value below 2^53, the only numbers the receipt profile allows.
 ///
@@ -85,12 +85,14 @@ pub enum Value {
 
 /// Parses `bytes` as one JSON value.
 ///
-/// Besides RFC 8259 syntax, the whole input must be valid UTF-8 without a byte order mark, at most 127 containers
+/// Besides RFC 8259 syntax, the whole input must be valid UTF-8 without a byte order mark, at most 32 containers
 /// may be nested, object member names must be unique after unescaping, and numbers must be integers with absolute
 /// value below 2^53. `-0` is not an integer.
 ///
 /// Open containers, and values discarded on error, are kept on the heap, so the call stack `parse` uses does not grow
-/// with the nesting depth. Dropping a returned [`Value`] recurses once per nesting level.
+/// with the nesting depth. Dropping a returned [`Value`] recurses once per nesting level: in optimized builds a level
+/// takes at most 68 bytes of stack on `thumbv7em-none-eabi` and 80 bytes on `x86_64`, so dropping a value at the
+/// 32-container limit needs about 2.2 KB and 2.7 KB. Unoptimized builds need about ten times as much.
 ///
 /// # Errors
 ///

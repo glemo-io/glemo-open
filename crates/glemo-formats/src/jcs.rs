@@ -2,8 +2,9 @@
 
 use crate::FormatError;
 use crate::json::{self, Value};
-use alloc::string::ToString;
-use alloc::vec::Vec;
+use alloc::string::{String, ToString};
+use alloc::vec::{self, Vec};
+use core::{mem, slice};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
@@ -12,11 +13,26 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 /// Object members are sorted by the UTF-16 code units of their names. Integers are written in plain decimal, which is
 /// what the ECMAScript number serialization of RFC 8785 produces for the integers [`Integer`](crate::json::Integer)
 /// can hold.
+///
+/// Open containers are kept on the heap, so the call stack used does not grow with the nesting depth of `value`.
 #[must_use]
 pub fn to_vec(value: &Value) -> Vec<u8> {
     let mut out = Vec::new();
-    write_value(&mut out, value);
-    out
+    let mut open: Vec<Open<'_>> = Vec::new();
+    let mut next = Some(value);
+    loop {
+        if let Some(container) = next.and_then(|value| begin(&mut out, value)) {
+            open.push(container);
+        }
+        let Some(container) = open.last_mut() else {
+            return out;
+        };
+        next = container.next_child(&mut out);
+        if next.is_none() {
+            out.push(container.closer);
+            open.pop();
+        }
+    }
 }
 
 /// Parses `bytes` and checks that they already are the canonical form of what they parse to.
@@ -37,38 +53,72 @@ pub fn parse_canonical(bytes: &[u8]) -> Result<Value, FormatError> {
     }
 }
 
-fn write_value(out: &mut Vec<u8>, value: &Value) {
-    match value {
-        Value::Null => out.extend_from_slice(b"null"),
-        Value::Bool(true) => out.extend_from_slice(b"true"),
-        Value::Bool(false) => out.extend_from_slice(b"false"),
-        Value::Int(n) => out.extend_from_slice(n.get().to_string().as_bytes()),
-        Value::String(s) => write_string(out, s),
-        Value::Array(items) => {
-            out.push(b'[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push(b',');
-                }
-                write_value(out, item);
+struct Open<'a> {
+    first: bool,
+    closer: u8,
+    children: Children<'a>,
+}
+
+enum Children<'a> {
+    Array(slice::Iter<'a, Value>),
+    Object(vec::IntoIter<(&'a String, &'a Value)>),
+}
+
+impl<'a> Open<'a> {
+    fn next_child(&mut self, out: &mut Vec<u8>) -> Option<&'a Value> {
+        let (name, child) = match &mut self.children {
+            Children::Array(items) => (None, items.next()?),
+            Children::Object(members) => {
+                let (name, member) = members.next()?;
+                (Some(name), member)
             }
-            out.push(b']');
+        };
+        if !mem::replace(&mut self.first, false) {
+            out.push(b',');
         }
+        if let Some(name) = name {
+            write_string(out, name);
+            out.push(b':');
+        }
+        Some(child)
+    }
+}
+
+fn begin<'a>(out: &mut Vec<u8>, value: &'a Value) -> Option<Open<'a>> {
+    let (opener, closer, children) = match value {
+        Value::Null => {
+            out.extend_from_slice(b"null");
+            return None;
+        }
+        Value::Bool(true) => {
+            out.extend_from_slice(b"true");
+            return None;
+        }
+        Value::Bool(false) => {
+            out.extend_from_slice(b"false");
+            return None;
+        }
+        Value::Int(n) => {
+            out.extend_from_slice(n.get().to_string().as_bytes());
+            return None;
+        }
+        Value::String(s) => {
+            write_string(out, s);
+            return None;
+        }
+        Value::Array(items) => (b'[', b']', Children::Array(items.iter())),
         Value::Object(members) => {
             let mut sorted: Vec<_> = members.iter().collect();
             sorted.sort_unstable_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
-            out.push(b'{');
-            for (index, (key, member)) in sorted.into_iter().enumerate() {
-                if index > 0 {
-                    out.push(b',');
-                }
-                write_string(out, key);
-                out.push(b':');
-                write_value(out, member);
-            }
-            out.push(b'}');
+            (b'{', b'}', Children::Object(sorted.into_iter()))
         }
-    }
+    };
+    out.push(opener);
+    Some(Open {
+        first: true,
+        closer,
+        children,
+    })
 }
 
 fn write_string(out: &mut Vec<u8>, text: &str) {
