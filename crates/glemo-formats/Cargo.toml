@@ -12,12 +12,10 @@ categories = ["cryptography", "no-std", "parser-implementations"]
 
 [features]
 default = ["std"]
-std = ["base64ct/std", "serde/std", "serde_json/std"]
+std = ["base64ct/std"]
 
 [dependencies]
 base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
-serde = { version = "1.0.229", default-features = false, features = ["alloc"] }
-serde_json = { version = "1.0.154", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 proptest = { version = "~1.11.0", default-features = false, features = ["std"] }

@@ -4,11 +4,9 @@ use crate::FormatError;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::Cell;
-use core::fmt;
-use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+const MAX_DEPTH: usize = 128;
 
 /// An integer with absolute value below 2^53, the only numbers the receipt profile allows.
 ///
@@ -86,100 +84,258 @@ pub enum Value {
 
 /// Parses `bytes` as one JSON value.
 ///
-/// Besides RFC 8259 syntax, the whole input must be valid UTF-8 without a byte order mark, nesting is limited to 128
-/// levels, object member names must be unique after unescaping, and numbers must be integers with absolute value
-/// below 2^53.
+/// Besides RFC 8259 syntax, the whole input must be valid UTF-8 without a byte order mark, fewer than 128 containers
+/// may be nested, object member names must be unique after unescaping, and numbers must be integers with absolute
+/// value below 2^53. `-0` is not an integer.
 ///
 /// # Errors
 ///
 /// Returns [`FormatError::DuplicateKey`], [`FormatError::NotInteger`] or [`FormatError::IntegerRange`] for the
-/// first violation of those rules, and [`FormatError::Json`] for any other malformed input.
+/// first violation of those rules in reading order, and [`FormatError::Json`] for any other malformed input.
 pub fn parse(bytes: &[u8]) -> Result<Value, FormatError> {
-    let failure = Cell::new(None);
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-    let outcome = ValueSeed { failure: &failure }
-        .deserialize(&mut deserializer)
-        .and_then(|value| deserializer.end().map(|()| value));
-    outcome.map_err(|_| failure.get().unwrap_or(FormatError::Json))
-}
-
-#[derive(Clone, Copy)]
-struct ValueSeed<'a> {
-    failure: &'a Cell<Option<FormatError>>,
-}
-
-impl<'a> ValueSeed<'a> {
-    fn reject<T, E: de::Error>(self, error: FormatError) -> Result<T, E> {
-        self.failure.set(Some(error));
-        Err(E::custom(error))
+    let text = core::str::from_utf8(bytes).map_err(|_| FormatError::Json)?;
+    let mut parser = Parser { text, pos: 0 };
+    parser.skip_whitespace();
+    let value = parser.value(0)?;
+    parser.skip_whitespace();
+    if parser.pos == parser.text.len() {
+        Ok(value)
+    } else {
+        Err(FormatError::Json)
     }
 }
 
-impl<'de> DeserializeSeed<'de> for ValueSeed<'_> {
-    type Value = Value;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
-        deserializer.deserialize_any(self)
-    }
+struct Parser<'a> {
+    text: &'a str,
+    pos: usize,
 }
 
-impl<'de> Visitor<'de> for ValueSeed<'_> {
-    type Value = Value;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a JSON value")
+impl Parser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.pos).copied()
     }
 
-    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
-        Ok(Value::Null)
+    fn eat(&mut self, byte: u8) -> bool {
+        let found = self.peek() == Some(byte);
+        if found {
+            self.pos += 1;
+        }
+        found
     }
 
-    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Value, E> {
-        Ok(Value::Bool(v))
-    }
-
-    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Value, E> {
-        match Integer::new(v) {
-            Ok(n) => Ok(Value::Int(n)),
-            Err(error) => self.reject(error),
+    fn expect(&mut self, byte: u8) -> Result<(), FormatError> {
+        if self.eat(byte) {
+            Ok(())
+        } else {
+            Err(FormatError::Json)
         }
     }
 
-    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Value, E> {
-        match i64::try_from(v) {
-            Ok(n) => self.visit_i64(n),
-            Err(_) => self.reject(FormatError::IntegerRange),
+    fn skip_whitespace(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
         }
     }
 
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Value, E> {
-        self.reject(FormatError::NotInteger)
+    fn value(&mut self, depth: usize) -> Result<Value, FormatError> {
+        match self.peek() {
+            Some(b'n') => self.literal("null", Value::Null),
+            Some(b't') => self.literal("true", Value::Bool(true)),
+            Some(b'f') => self.literal("false", Value::Bool(false)),
+            Some(b'"') => self.string().map(Value::String),
+            Some(b'[') => self.array(depth),
+            Some(b'{') => self.object(depth),
+            Some(b'-' | b'0'..=b'9') => self.number(),
+            _ => Err(FormatError::Json),
+        }
     }
 
-    fn visit_str<E: de::Error>(self, v: &str) -> Result<Value, E> {
-        Ok(Value::String(v.into()))
+    fn literal(&mut self, word: &str, value: Value) -> Result<Value, FormatError> {
+        if self
+            .text
+            .get(self.pos..)
+            .is_some_and(|rest| rest.starts_with(word))
+        {
+            self.pos += word.len();
+            Ok(value)
+        } else {
+            Err(FormatError::Json)
+        }
     }
 
-    fn visit_string<E: de::Error>(self, v: String) -> Result<Value, E> {
-        Ok(Value::String(v))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+    fn array(&mut self, depth: usize) -> Result<Value, FormatError> {
+        if depth + 1 >= MAX_DEPTH {
+            return Err(FormatError::Json);
+        }
+        self.expect(b'[')?;
         let mut items = Vec::new();
-        while let Some(item) = seq.next_element_seed(self)? {
-            items.push(item);
+        self.skip_whitespace();
+        if self.eat(b']') {
+            return Ok(Value::Array(items));
         }
-        Ok(Value::Array(items))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let mut members = BTreeMap::new();
-        while let Some(key) = map.next_key::<String>()? {
-            let value = map.next_value_seed(self)?;
-            if members.insert(key, value).is_some() {
-                return self.reject(FormatError::DuplicateKey);
+        loop {
+            items.push(self.value(depth + 1)?);
+            self.skip_whitespace();
+            if self.eat(b',') {
+                self.skip_whitespace();
+            } else {
+                self.expect(b']')?;
+                return Ok(Value::Array(items));
             }
         }
-        Ok(Value::Object(members))
+    }
+
+    fn object(&mut self, depth: usize) -> Result<Value, FormatError> {
+        if depth + 1 >= MAX_DEPTH {
+            return Err(FormatError::Json);
+        }
+        self.expect(b'{')?;
+        let mut members = BTreeMap::new();
+        self.skip_whitespace();
+        if self.eat(b'}') {
+            return Ok(Value::Object(members));
+        }
+        loop {
+            if self.peek() != Some(b'"') {
+                return Err(FormatError::Json);
+            }
+            let key = self.string()?;
+            self.skip_whitespace();
+            self.expect(b':')?;
+            self.skip_whitespace();
+            let member = self.value(depth + 1)?;
+            if members.insert(key, member).is_some() {
+                return Err(FormatError::DuplicateKey);
+            }
+            self.skip_whitespace();
+            if self.eat(b',') {
+                self.skip_whitespace();
+            } else {
+                self.expect(b'}')?;
+                return Ok(Value::Object(members));
+            }
+        }
+    }
+
+    fn digits(&mut self) -> &str {
+        let start = self.pos;
+        while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+            self.pos += 1;
+        }
+        self.text.get(start..self.pos).unwrap_or_default()
+    }
+
+    fn number(&mut self) -> Result<Value, FormatError> {
+        let negative = self.eat(b'-');
+        let integer = self.digits();
+        if integer.is_empty() || (integer.len() > 1 && integer.starts_with('0')) {
+            return Err(FormatError::Json);
+        }
+        let mut magnitude = Some(0_u64);
+        for digit in integer.bytes() {
+            magnitude = magnitude
+                .and_then(|m| m.checked_mul(10))
+                .and_then(|m| m.checked_add(u64::from(digit - b'0')));
+        }
+        let mut fractional = false;
+        if self.eat(b'.') {
+            fractional = true;
+            if self.digits().is_empty() {
+                return Err(FormatError::Json);
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            fractional = true;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if self.digits().is_empty() {
+                return Err(FormatError::Json);
+            }
+        }
+        if fractional || (negative && magnitude == Some(0)) {
+            return Err(FormatError::NotInteger);
+        }
+        let magnitude = magnitude
+            .filter(|m| *m <= MAX_SAFE_INTEGER.unsigned_abs())
+            .and_then(|m| i64::try_from(m).ok())
+            .ok_or(FormatError::IntegerRange)?;
+        Integer::new(if negative { -magnitude } else { magnitude }).map(Value::Int)
+    }
+
+    fn string(&mut self) -> Result<String, FormatError> {
+        self.expect(b'"')?;
+        let mut out = String::new();
+        loop {
+            let start = self.pos;
+            while self
+                .peek()
+                .is_some_and(|b| b != b'"' && b != b'\\' && b >= 0x20)
+            {
+                self.pos += 1;
+            }
+            out.push_str(self.text.get(start..self.pos).ok_or(FormatError::Json)?);
+            match self.peek() {
+                Some(b'"') => {
+                    self.pos += 1;
+                    return Ok(out);
+                }
+                Some(b'\\') => {
+                    self.pos += 1;
+                    out.push(self.escape()?);
+                }
+                _ => return Err(FormatError::Json),
+            }
+        }
+    }
+
+    fn escape(&mut self) -> Result<char, FormatError> {
+        let byte = self.peek().ok_or(FormatError::Json)?;
+        self.pos += 1;
+        Ok(match byte {
+            b'"' => '"',
+            b'\\' => '\\',
+            b'/' => '/',
+            b'b' => '\u{8}',
+            b'f' => '\u{c}',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => {
+                let unit = self.hex4()?;
+                match unit {
+                    0xd800..=0xdbff => {
+                        self.expect(b'\\')?;
+                        self.expect(b'u')?;
+                        let low = self.hex4()?;
+                        if !(0xdc00..=0xdfff).contains(&low) {
+                            return Err(FormatError::Json);
+                        }
+                        let code = 0x1_0000
+                            + ((u32::from(unit) - 0xd800) << 10)
+                            + (u32::from(low) - 0xdc00);
+                        char::from_u32(code).ok_or(FormatError::Json)?
+                    }
+                    0xdc00..=0xdfff => return Err(FormatError::Json),
+                    _ => char::from_u32(u32::from(unit)).ok_or(FormatError::Json)?,
+                }
+            }
+            _ => return Err(FormatError::Json),
+        })
+    }
+
+    fn hex4(&mut self) -> Result<u16, FormatError> {
+        let mut unit = 0_u16;
+        for _ in 0..4 {
+            let digit = self
+                .peek()
+                .and_then(|b| char::from(b).to_digit(16))
+                .and_then(|d| u16::try_from(d).ok())
+                .ok_or(FormatError::Json)?;
+            self.pos += 1;
+            unit = (unit << 4) | digit;
+        }
+        Ok(unit)
     }
 }
