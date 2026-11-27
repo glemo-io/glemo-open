@@ -1,0 +1,214 @@
+//! The JWS JSON General Serialization of a receipt (RFC 7515 section 7.2.1, profile section 2.1).
+
+use crate::FormatError;
+use crate::base64url;
+use crate::header::ProtectedHeader;
+use crate::json::{self, Value};
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// The largest receipt object a verifier reads, 256 KiB (profile section 2.8).
+pub const MAX_ENVELOPE_BYTES: usize = 256 * 1024;
+
+type Members = BTreeMap<String, Value>;
+
+/// A receipt envelope after steps 1 and 2 of profile section 3.2: its structure is sound and every protected header
+/// is acceptable. No signature has been checked and the payload has not been interpreted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Envelope {
+    payload_b64: String,
+    payload: Vec<u8>,
+    signatures: Vec<Signature>,
+    unprotected: UnprotectedHeader,
+}
+
+/// One entry of `signatures`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    protected_b64: String,
+    header: ProtectedHeader,
+    signature: Vec<u8>,
+}
+
+/// The unprotected members of profile section 2.1, which a verifier reads only from `signatures[0].header`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnprotectedHeader {
+    disclosures: Option<Vec<String>>,
+    kb_jwt: Option<String>,
+    receipts: Option<Vec<String>>,
+}
+
+impl Envelope {
+    /// Parses `bytes` as a receipt and applies steps 1 and 2 of profile section 3.2.
+    ///
+    /// The size limit is checked before anything is parsed. Step 1 then runs over every signature before step 2
+    /// looks at any protected header, so a structural error is reported ahead of a header error whatever their
+    /// position. Members the profile does not define are ignored, as RFC 7515 requires. Every parser error inside the
+    /// envelope, including a number that is not a plain integer, is [`FormatError::Parse`].
+    ///
+    /// # Errors
+    ///
+    /// - [`FormatError::Size`] if `bytes` is longer than [`MAX_ENVELOPE_BYTES`].
+    /// - [`FormatError::Parse`] if the text is not one JSON object with a string `payload` and a non-empty
+    ///   `signatures` array whose entries have base64url `protected` and `signature` strings and, when present, an
+    ///   object `header`; or if `disclosures`, `kb_jwt` or `receipts` in `signatures[0].header` has the wrong type;
+    ///   or if a protected header is not valid as [`ProtectedHeader::parse`] requires.
+    /// - The header errors of [`ProtectedHeader::parse`], for the first signature that fails.
+    pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
+        if bytes.len() > MAX_ENVELOPE_BYTES {
+            return Err(FormatError::Size);
+        }
+        let Ok(Value::Object(mut members)) = json::parse(bytes) else {
+            return Err(FormatError::Parse);
+        };
+        let payload_b64 = string(members.remove("payload"))?;
+        let Some(Value::Array(entries)) = members.remove("signatures") else {
+            return Err(FormatError::Parse);
+        };
+        if entries.is_empty() {
+            return Err(FormatError::Parse);
+        }
+        let payload = decode(&payload_b64)?;
+        let mut unprotected = UnprotectedHeader::default();
+        let mut pending = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.into_iter().enumerate() {
+            let Value::Object(mut entry) = entry else {
+                return Err(FormatError::Parse);
+            };
+            let protected_b64 = string(entry.remove("protected"))?;
+            let protected = decode(&protected_b64)?;
+            let signature = decode(&string(entry.remove("signature"))?)?;
+            let header = match entry.remove("header") {
+                None => None,
+                Some(Value::Object(header)) => Some(header),
+                Some(_) => return Err(FormatError::Parse),
+            };
+            if let (0, Some(header)) = (index, header) {
+                unprotected = UnprotectedHeader::from_members(header)?;
+            }
+            pending.push((protected_b64, protected, signature));
+        }
+        let mut signatures = Vec::with_capacity(pending.len());
+        for (protected_b64, protected, signature) in pending {
+            signatures.push(Signature {
+                protected_b64,
+                header: ProtectedHeader::parse(&protected)?,
+                signature,
+            });
+        }
+        Ok(Self {
+            payload_b64,
+            payload,
+            signatures,
+            unprotected,
+        })
+    }
+
+    /// The decoded payload bytes, which step 3 parses.
+    #[must_use]
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    /// The payload exactly as it appeared in the object.
+    #[must_use]
+    pub fn payload_b64(&self) -> &str {
+        &self.payload_b64
+    }
+
+    /// The signatures in the order they appeared, never empty.
+    #[must_use]
+    pub fn signatures(&self) -> &[Signature] {
+        &self.signatures
+    }
+
+    /// The unprotected members read from `signatures[0].header`; copies at other indexes are ignored.
+    #[must_use]
+    pub fn unprotected(&self) -> &UnprotectedHeader {
+        &self.unprotected
+    }
+
+    /// The JWS signing input of signature `index`: its `protected` text, a dot and the `payload` text, as received.
+    ///
+    /// Returns `None` if there is no such signature.
+    #[must_use]
+    pub fn signing_input(&self, index: usize) -> Option<Vec<u8>> {
+        let signature = self.signatures.get(index)?;
+        let mut input =
+            Vec::with_capacity(signature.protected_b64.len() + 1 + self.payload_b64.len());
+        input.extend_from_slice(signature.protected_b64.as_bytes());
+        input.push(b'.');
+        input.extend_from_slice(self.payload_b64.as_bytes());
+        Some(input)
+    }
+}
+
+impl Signature {
+    /// The validated protected header.
+    #[must_use]
+    pub fn header(&self) -> &ProtectedHeader {
+        &self.header
+    }
+
+    /// The `protected` member exactly as it appeared in the object.
+    #[must_use]
+    pub fn protected_b64(&self) -> &str {
+        &self.protected_b64
+    }
+
+    /// The decoded signature bytes.
+    #[must_use]
+    pub fn signature(&self) -> &[u8] {
+        &self.signature
+    }
+}
+
+impl UnprotectedHeader {
+    fn from_members(mut members: Members) -> Result<Self, FormatError> {
+        Ok(Self {
+            disclosures: members.remove("disclosures").map(strings).transpose()?,
+            kb_jwt: members
+                .remove("kb_jwt")
+                .map(|value| string(Some(value)))
+                .transpose()?,
+            receipts: members.remove("receipts").map(strings).transpose()?,
+        })
+    }
+
+    /// The `disclosures` array, if present.
+    #[must_use]
+    pub fn disclosures(&self) -> Option<&[String]> {
+        self.disclosures.as_deref()
+    }
+
+    /// The `kb_jwt` string, if present.
+    #[must_use]
+    pub fn kb_jwt(&self) -> Option<&str> {
+        self.kb_jwt.as_deref()
+    }
+
+    /// The `receipts` array, if present.
+    #[must_use]
+    pub fn receipts(&self) -> Option<&[String]> {
+        self.receipts.as_deref()
+    }
+}
+
+fn string(value: Option<Value>) -> Result<String, FormatError> {
+    match value {
+        Some(Value::String(text)) => Ok(text),
+        _ => Err(FormatError::Parse),
+    }
+}
+
+fn strings(value: Value) -> Result<Vec<String>, FormatError> {
+    let Value::Array(items) = value else {
+        return Err(FormatError::Parse);
+    };
+    items.into_iter().map(|item| string(Some(item))).collect()
+}
+
+fn decode(text: &str) -> Result<Vec<u8>, FormatError> {
+    base64url::decode(text).map_err(|_| FormatError::Parse)
+}

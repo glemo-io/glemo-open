@@ -14,3 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `glemo-formats`: canonical unpadded base64url decoding, strict JSON parsing (unique keys, integers below 2^53 only) and RFC 8785 canonicalization, with conformance vectors C-001 to C-005.
 - `glemo-formats`: `json::Integer` makes the safe integer range a type invariant, so every `Value` can be canonicalized.
 - `glemo-formats`: the JSON parser is in-house, so the strictness rules no longer depend on which `serde_json` features a build enables; `base64ct` is the only production dependency.
+- `glemo-formats`: JSON nesting is capped at 32 containers, far above the 6 levels a receipt uses, so a receipt nested deeper is rejected with `E_PARSE`. Parsing, canonicalization and serialization keep their open containers on the heap, and the cap bounds the recursion left in dropping a parsed value to a few kilobytes of stack.
+- `glemo-formats`: `envelope::Envelope` parses the JWS JSON General Serialization of a receipt and applies steps 1 and 2 of verification, with the 256 KiB size limit checked before any parsing. Unprotected members (`disclosures`, `kb_jwt`, `receipts`) are read only from `signatures[0].header`.
+- `glemo-formats`: `header::ProtectedHeader` and `header::Alg` accept only the closed algorithm list (`ES256`, `ML-DSA-65`, `EdDSA`), the fixed `typ` and `cty`, and no `x5c`, `jku`, `jwk` or unsupported `crit` entry.
+- `glemo-formats`: `Code` lists every error and warning code of the profile registry, and `FormatError::code` maps each rejection to its code.
