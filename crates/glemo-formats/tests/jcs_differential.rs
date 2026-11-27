@@ -11,10 +11,11 @@ use glemo_formats::json::{self, Integer, Value};
 use proptest::prelude::*;
 use proptest::sample::Index;
 use serde::Deserialize;
-use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::fs;
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
+const MAX_NESTING: usize = 32;
 
 fn int(n: i64) -> Value {
     Value::Int(Integer::new(n).expect("within the safe range"))
@@ -407,11 +408,33 @@ impl Reference {
 
 impl<'de> Deserialize<'de> for Reference {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(ReferenceVisitor)
+        Enclosing(0).deserialize(deserializer)
     }
 }
 
-struct ReferenceVisitor;
+struct Enclosing(usize);
+
+impl<'de> DeserializeSeed<'de> for Enclosing {
+    type Value = Reference;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Reference, D::Error> {
+        deserializer.deserialize_any(ReferenceVisitor { enclosing: self.0 })
+    }
+}
+
+struct ReferenceVisitor {
+    enclosing: usize,
+}
+
+impl ReferenceVisitor {
+    fn open<E: de::Error>(&self) -> Result<Enclosing, E> {
+        if self.enclosing < MAX_NESTING {
+            Ok(Enclosing(self.enclosing + 1))
+        } else {
+            Err(E::custom("more than 32 nested containers"))
+        }
+    }
+}
 
 impl<'de> Visitor<'de> for ReferenceVisitor {
     type Value = Reference;
@@ -445,9 +468,10 @@ impl<'de> Visitor<'de> for ReferenceVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Reference, A::Error> {
+        let inner = self.open()?;
         let mut items = Vec::new();
         let mut strict = true;
-        while let Some(item) = seq.next_element::<Reference>()? {
+        while let Some(item) = seq.next_element_seed(Enclosing(inner.0))? {
             strict &= item.strict;
             items.push(item.value);
         }
@@ -466,12 +490,16 @@ impl<'de> Visitor<'de> for ReferenceVisitor {
                 let lexeme: String = map.next_value()?;
                 return Ok(Reference::number(&lexeme));
             }
+            let inner = self.open()?;
             first = false;
-            let member: Reference = map.next_value()?;
+            let member: Reference = map.next_value_seed(inner)?;
             strict &= member.strict;
             if members.insert(key, member.value).is_some() {
                 strict = false;
             }
+        }
+        if first {
+            self.open::<A::Error>()?;
         }
         Ok(Reference {
             value: Value::Object(members),
@@ -525,8 +553,13 @@ proptest! {
 #[test]
 fn deep_nesting_is_rejected_past_the_depth_limit_and_accepted_below_it() {
     let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
-    assert!(json::parse(nested(127).as_bytes()).is_ok());
-    assert_eq!(json::parse(nested(129).as_bytes()), Err(FormatError::Json));
+    assert!(json::parse(nested(MAX_NESTING).as_bytes()).is_ok());
+    assert_eq!(
+        json::parse(nested(MAX_NESTING + 1).as_bytes()),
+        Err(FormatError::Json)
+    );
+    assert!(serde_json::from_slice::<Reference>(nested(MAX_NESTING).as_bytes()).is_ok());
+    assert!(serde_json::from_slice::<Reference>(nested(MAX_NESTING + 1).as_bytes()).is_err());
 }
 
 #[test]

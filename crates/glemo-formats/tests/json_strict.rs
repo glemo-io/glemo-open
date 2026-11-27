@@ -196,10 +196,10 @@ fn rejects_invalid_utf8_and_byte_order_mark() {
 #[test]
 fn bounds_nesting_depth() {
     let nested = |depth: usize| "[".repeat(depth) + &"]".repeat(depth);
-    assert!(json::parse(nested(100).as_bytes()).is_ok());
+    assert!(json::parse(nested(30).as_bytes()).is_ok());
     assert_eq!(json::parse(nested(1000).as_bytes()), Err(FormatError::Json));
     let objects = |depth: usize| "{\"a\":".repeat(depth) + "1" + &"}".repeat(depth);
-    assert!(json::parse(objects(100).as_bytes()).is_ok());
+    assert!(json::parse(objects(30).as_bytes()).is_ok());
     assert_eq!(
         json::parse(objects(1000).as_bytes()),
         Err(FormatError::Json)
@@ -259,13 +259,13 @@ proptest! {
 }
 
 #[test]
-fn nesting_limit_is_exactly_127_containers() {
+fn nesting_limit_is_exactly_32_containers() {
     let nested = |depth: usize| "[".repeat(depth) + "1" + &"]".repeat(depth);
-    assert!(json::parse(nested(127).as_bytes()).is_ok());
-    assert_eq!(json::parse(nested(128).as_bytes()), Err(FormatError::Json));
+    assert!(json::parse(nested(32).as_bytes()).is_ok());
+    assert_eq!(json::parse(nested(33).as_bytes()), Err(FormatError::Json));
     let objects = |depth: usize| "{\"a\":".repeat(depth) + "1" + &"}".repeat(depth);
-    assert!(json::parse(objects(127).as_bytes()).is_ok());
-    assert_eq!(json::parse(objects(128).as_bytes()), Err(FormatError::Json));
+    assert!(json::parse(objects(32).as_bytes()).is_ok());
+    assert_eq!(json::parse(objects(33).as_bytes()), Err(FormatError::Json));
 }
 
 #[test]
