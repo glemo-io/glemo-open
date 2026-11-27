@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report vulnerabilities privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability**. Do not open a public issue or pull request for a suspected vulnerability.
+Report vulnerabilities privately by email to security@glemo.io. Do not open a public issue or pull request for a suspected vulnerability.
 
 Include the affected version or commit, a description of the impact, and a reproduction if you have one. A receipt that the verifier accepts and should reject, or rejects and should accept, is a security issue: attach the receipt and the trust bundle.
 

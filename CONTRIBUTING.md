@@ -49,7 +49,7 @@ By making a contribution to this project, I certify that:
     this project or the open source license(s) involved.
 ```
 
-CI fails any pull request that has a commit without a sign-off, and such pull requests are not merged.
+The CI `dco` job fails a pull request when a commit lacks a `Signed-off-by` line that matches its author's name and email, and maintainers do not merge such pull requests.
 
 ## Licence of contributions
 
