@@ -5,7 +5,7 @@ use glemo_formats::FormatError;
 use glemo_formats::json::{self, Value};
 use std::thread;
 
-const SMALL_STACK: usize = 32 * 1024;
+const SMALL_STACK: usize = 16 * 1024;
 const MAX_NESTING: usize = 127;
 const MIXED_PAIRS: usize = 63;
 
@@ -99,6 +99,30 @@ fn reports_violations_at_the_deepest_level_in_a_small_stack() {
                 FormatError::DuplicateKey,
             ),
             ("[".repeat(MAX_NESTING) + "1", FormatError::Json),
+        ]
+        .map(|(text, expected)| (json::parse(text.as_bytes()), expected))
+    });
+    for (result, expected) in results {
+        assert_eq!(result, Err(expected));
+    }
+}
+
+#[test]
+fn discards_a_deep_parsed_child_on_error_in_a_small_stack() {
+    let deep = arrays(MAX_NESTING - 1, "1");
+    let results = in_small_stack(move || {
+        [
+            (format!("[{deep},"), FormatError::Json),
+            (format!("[{deep}x"), FormatError::Json),
+            (format!("[{deep},1.5]"), FormatError::NotInteger),
+            (
+                format!("{{\"a\":{deep},\"a\":1}}"),
+                FormatError::DuplicateKey,
+            ),
+            (format!("{{\"a\":{deep},1}}"), FormatError::Json),
+            (format!("{{\"a\":{deep}"), FormatError::Json),
+            (arrays(MAX_NESTING, "1") + " x", FormatError::Json),
+            (objects(MAX_NESTING, "1") + "{}", FormatError::Json),
         ]
         .map(|(text, expected)| (json::parse(text.as_bytes()), expected))
     });
