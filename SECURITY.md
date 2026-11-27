@@ -16,7 +16,7 @@ In scope:
 - The conformance vectors, when a vector is wrong or misleading.
 - The CI and release configuration in `.github/`.
 
-Out of scope: vulnerabilities in third-party dependencies that do not affect this code (report those upstream), and the test keys under `vectors/keys/`, which are fixed, public and never used in production.
+Out of scope: vulnerabilities in third-party dependencies that do not affect this code (report those upstream), and the test keys published with the conformance vectors, which are fixed, public and never used in production.
 
 ## Supported versions
 

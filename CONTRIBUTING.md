@@ -49,7 +49,7 @@ By making a contribution to this project, I certify that:
     this project or the open source license(s) involved.
 ```
 
-Pull requests with unsigned commits are not merged.
+CI fails any pull request that has a commit without a sign-off, and such pull requests are not merged.
 
 ## Licence of contributions
 

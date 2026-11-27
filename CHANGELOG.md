@@ -10,4 +10,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Cargo workspace with `glemo-formats`, `glemo-verify-core`, `glemo-verify` and `glemo-vectors`.
 - Repository policies: governance, contribution rules with DCO, security policy and code of conduct.
-- CI: formatting, clippy, tests on the minimum supported Rust version and on stable, `no_std` builds for `wasm32-unknown-unknown` and `thumbv7em-none-eabi`, `cargo-deny`, `cargo-vet` and zizmor.
+- CI: formatting, clippy, tests on the minimum supported Rust version and on stable, `no_std` builds for `wasm32-unknown-unknown` and `thumbv7em-none-eabi`, DCO sign-off check, `cargo-deny`, `cargo-vet` and zizmor, all behind one required gate.
