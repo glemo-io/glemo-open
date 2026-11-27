@@ -20,7 +20,7 @@ serde = { version = "1.0.229", default-features = false, features = ["alloc"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+proptest = { version = "~1.11.0", default-features = false, features = ["std"] }
 serde_jcs = "0.4.0"
 serde_json = { version = "1.0.154", features = ["std"] }
 serde_json_canonicalizer = "0.4.1"
