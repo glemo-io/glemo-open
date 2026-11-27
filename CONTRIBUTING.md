@@ -1,0 +1,81 @@
+# Contributing
+
+Thank you for helping. Read the [Code of Conduct](CODE_OF_CONDUCT.md) first. Changes to the receipt profile follow the process in [GOVERNANCE.md](GOVERNANCE.md).
+
+## Developer Certificate of Origin
+
+Every commit must carry a `Signed-off-by` line, added with `git commit -s`:
+
+```
+Signed-off-by: Your Name <you@example.com>
+```
+
+The line certifies the Developer Certificate of Origin 1.1:
+
+```
+Developer Certificate of Origin
+Version 1.1
+
+Copyright (C) 2004, 2006 The Linux Foundation and its contributors.
+
+Everyone is permitted to copy and distribute verbatim copies of this
+license document, but changing it is not allowed.
+
+
+Developer's Certificate of Origin 1.1
+
+By making a contribution to this project, I certify that:
+
+(a) The contribution was created in whole or in part by me and I
+    have the right to submit it under the open source license
+    indicated in the file; or
+
+(b) The contribution is based upon previous work that, to the best
+    of my knowledge, is covered under an appropriate open source
+    license and I have the right under that license to submit that
+    work with modifications, whether created in whole or in part
+    by me, under the same open source license (unless I am
+    permitted to submit under a different license), as indicated
+    in the file; or
+
+(c) The contribution was provided directly to me by some other
+    person who certified (a), (b) or (c) and I have not modified
+    it.
+
+(d) I understand and agree that this project and the contribution
+    are public and that a record of the contribution (including all
+    personal information I submit with it, including my sign-off) is
+    maintained indefinitely and may be redistributed consistent with
+    this project or the open source license(s) involved.
+```
+
+Pull requests with unsigned commits are not merged.
+
+## Licence of contributions
+
+Code is contributed under `Apache-2.0 OR MIT`. Profile text is contributed under CC-BY-4.0, and conformance vectors and schemas under CC0-1.0.
+
+## Workflow
+
+- Branch from `main` and keep each pull request to one change.
+- Write code, comments, documentation and commit messages in English.
+- Use [Conventional Commits](https://www.conventionalcommits.org/): `feat(formats): ...`, `fix(core): ...`, `chore: ...`.
+- Write the test first, and watch it fail for the right reason.
+- Keep comments minimal and follow the language's documentation standard: rustdoc on public items, no narrative comments.
+- The core crates are `no_std`, contain no `unsafe`, perform no I/O and read no clock.
+
+## Checks
+
+CI runs these, and so should you before opening a pull request:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace
+cargo build -p glemo-formats -p glemo-verify-core --no-default-features --target wasm32-unknown-unknown
+cargo build -p glemo-formats -p glemo-verify-core --no-default-features --target thumbv7em-none-eabi
+cargo deny check
+cargo vet
+```
+
+New third-party dependencies need a justification in the pull request, a licence allowed by `deny.toml`, and an audit or an imported audit that satisfies `cargo vet`.

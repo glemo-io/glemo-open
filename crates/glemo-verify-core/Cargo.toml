@@ -1,0 +1,18 @@
+[package]
+name = "glemo-verify-core"
+description = "Deterministic offline verification core for Glemo decision receipts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["receipt", "verification", "es256", "ml-dsa"]
+categories = ["cryptography", "no-std", "authentication"]
+
+[features]
+default = ["std"]
+std = []
+
+[lints]
+workspace = true

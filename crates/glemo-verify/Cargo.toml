@@ -1,0 +1,17 @@
+[package]
+name = "glemo-verify"
+description = "Command line verifier for Glemo decision receipts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["receipt", "verification", "cli"]
+categories = ["command-line-utilities", "cryptography"]
+
+[dependencies]
+glemo-verify-core = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true
