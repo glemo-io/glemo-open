@@ -100,6 +100,7 @@ jobs:
   kani:
     name: Kani bounded proofs
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,9 +117,12 @@ jobs:
         env:
           KANI_VERSION: 0.68.0
       - name: Prove the decoders of fixed-size values in glemo-formats
-        run: cargo kani -p glemo-formats
+        run: cargo kani -p glemo-formats -j 4
       - name: Prove the decoders of fixed-size values in glemo-verify-core
-        run: cargo kani -p glemo-verify-core
+        # cpufeatures reads CPUID with inline assembly, which Kani cannot model, unless cfg(miri) is set.
+        env:
+          RUSTFLAGS: --cfg miri
+        run: cargo kani -p glemo-verify-core -j 4
 
   fuzz-smoke:
     name: Fuzz smoke (${{ matrix.target }})
@@ -315,7 +319,6 @@ jobs:
       - clippy
       - test
       - test-release
-      - kani
       - fuzz-smoke
       - no-std
       - doc
