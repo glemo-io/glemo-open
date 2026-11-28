@@ -947,8 +947,9 @@ fn a_file_that_breaks_a_profile_rule_before_its_syntax_error_is_still_not_well_f
 #[cfg(unix)]
 #[test]
 fn a_named_pipe_is_an_input_error_and_never_blocks() {
+    use core::time::Duration;
     use std::process::Child;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     fn finish(mut child: Child, what: &str) -> Output {
         let started = Instant::now();
