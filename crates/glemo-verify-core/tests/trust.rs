@@ -947,17 +947,36 @@ fn a_single_changed_byte_never_yields_a_bundle() {
     }
 }
 
-/// The RFC 7638 thumbprint of the Ed25519 key whose `x` is 32 bytes of `n` (RFC 8037 section 2).
-fn eddsa_kid(n: u8) -> String {
-    let canonical = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#, b64(&[n; 32]));
+/// The public key of the Ed25519 secret key made of 32 bytes `n`, for the `n` the tests use.
+fn eddsa_x(n: u8) -> [u8; 32] {
+    let text = match n {
+        7 => "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+        8 => "1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca",
+        9 => "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+        42 => "197f6b23e16c8532c6abc838facd5ea789be0c76b2920334039bfa8b3d368d61",
+        43 => "4508a07aa941707f3eb2db94c8897a80b2c1197476b6de213ac273df7d86c4ff",
+        44 => "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+        45 => "a87b8a99bd88a69686c994a80b629d8154871aa295540834c01d79f4f916502f",
+        _ => panic!("no Ed25519 key for {n}"),
+    };
+    common::hex(text).try_into().expect("32 bytes")
+}
+
+/// The RFC 7638 thumbprint of an Ed25519 key (RFC 8037 section 2).
+fn eddsa_thumbprint(x: &[u8; 32]) -> String {
+    let canonical = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#, b64(x));
     b64(&Sha256::digest(canonical.as_bytes()))
+}
+
+fn eddsa_kid(n: u8) -> String {
+    eddsa_thumbprint(&eddsa_x(n))
 }
 
 fn eddsa_entry(n: u8) -> Value {
     json!({
         "kid": eddsa_kid(n),
         "alg": "EdDSA",
-        "jwk": {"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "x": b64(&[n; 32])},
+        "jwk": {"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "x": b64(&eddsa_x(n))},
         "nbf": CANDIDATE_IAT - 86_400,
         "exp": CANDIDATE_IAT + 365 * 86_400,
         "revoked_at": null,
@@ -1381,6 +1400,15 @@ fn an_ed25519_entry_is_validated_even_though_no_backend_loads_it() {
         &roots,
     ))
     .expect("a well-formed Ed25519 entry");
+    let mut declared = eddsa_entry(7);
+    declared["jwk"]["use"] = "sig".into();
+    declared["jwk"]["key_ops"] = json!(["verify"]);
+    declared["jwk"]["kid"] = eddsa_kid(7).into();
+    verify(&signed(
+        &with(next_payload(), "/issuers/0/keys/0", declared),
+        &roots,
+    ))
+    .expect("an entry that declares use, key_ops and its own kid");
 
     let cases: Vec<(&str, Value, Code, &str)> = vec![
         (
@@ -1391,7 +1419,7 @@ fn an_ed25519_entry_is_validated_even_though_no_backend_loads_it() {
         ),
         (
             "a thumbprint over another key",
-            ed25519(7, |jwk, _| jwk["x"] = b64(&[9; 32]).into()),
+            ed25519(7, |jwk, _| jwk["x"] = b64(&eddsa_x(9)).into()),
             Code::KeyUnknown,
             "/issuers/0/keys/0/kid",
         ),
@@ -1409,13 +1437,15 @@ fn an_ed25519_entry_is_validated_even_though_no_backend_loads_it() {
         ),
         (
             "an x of 31 bytes",
-            ed25519(7, |jwk, _| jwk["x"] = b64(&[7; 31]).into()),
+            ed25519(7, |jwk, _| jwk["x"] = b64(&eddsa_x(7)[..31]).into()),
             Code::KeyUnknown,
             "/issuers/0/keys/0/jwk",
         ),
         (
             "an x with padding",
-            ed25519(7, |jwk, _| jwk["x"] = format!("{}=", b64(&[7; 32])).into()),
+            ed25519(7, |jwk, _| {
+                jwk["x"] = format!("{}=", b64(&eddsa_x(7))).into();
+            }),
             Code::KeyUnknown,
             "/issuers/0/keys/0/jwk",
         ),
@@ -1430,6 +1460,75 @@ fn an_ed25519_entry_is_validated_even_though_no_backend_loads_it() {
         (
             "the private member d",
             ed25519(7, |jwk, _| jwk["d"] = b64(&[1; 32]).into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "a use other than sig",
+            ed25519(7, |jwk, _| jwk["use"] = "enc".into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "key_ops without verify",
+            ed25519(7, |jwk, _| jwk["key_ops"] = json!(["sign"])),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "key_ops that repeat a value",
+            ed25519(7, |jwk, _| jwk["key_ops"] = json!(["verify", "verify"])),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "a use that is not a string",
+            ed25519(7, |jwk, _| jwk["use"] = 1.into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "a jwk kid member that is not the thumbprint",
+            ed25519(7, |jwk, _| jwk["kid"] = eddsa_kid(8).into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "a jwk kid member that is not a string",
+            ed25519(7, |jwk, _| jwk["kid"] = 1.into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "an x that is not a point of the curve",
+            ed25519(7, |jwk, kid| {
+                let mut x = [0u8; 32];
+                x[0] = 2;
+                jwk["x"] = b64(&x).into();
+                *kid = eddsa_thumbprint(&x).into();
+            }),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "an x that is the identity with the sign bit",
+            ed25519(7, |jwk, kid| {
+                let mut x = [0u8; 32];
+                x[0] = 1;
+                x[31] = 0x80;
+                jwk["x"] = b64(&x).into();
+                *kid = eddsa_thumbprint(&x).into();
+            }),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "an x whose y is not below the field prime",
+            ed25519(7, |jwk, kid| {
+                let x = [0xff; 32];
+                jwk["x"] = b64(&x).into();
+                *kid = eddsa_thumbprint(&x).into();
+            }),
             Code::KeyUnknown,
             "/issuers/0/keys/0/jwk",
         ),
