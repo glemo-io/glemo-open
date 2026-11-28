@@ -492,8 +492,9 @@ fn valid_receipts_that_other_vectors_alter() {
 #[test]
 fn steps_8_to_14_report_skipped_without_inputs() {
     let report = accepted("R-001");
+    let disclosures = step(&report, "disclosures");
+    assert_eq!(disclosures.status, CheckStatus::Pass);
     for id in [
-        "disclosures",
         "key_binding",
         "attestations",
         "policy_document",
@@ -529,12 +530,152 @@ fn steps_8_to_14_report_skipped_without_inputs() {
     assert_eq!(report.profile, "glemo-receipt/1.0");
 }
 
+fn header_disclosures(receipt: &[u8]) -> Vec<String> {
+    let object: Value = serde_json::from_slice(receipt).expect("a receipt");
+    object["signatures"][0]["header"]["disclosures"]
+        .as_array()
+        .expect("disclosures")
+        .iter()
+        .map(|text| text.as_str().expect("a string").to_owned())
+        .collect()
+}
+
+fn with_header_disclosures(receipt: &[u8], disclosures: &[String]) -> Vec<u8> {
+    let mut object: Value = serde_json::from_slice(receipt).expect("a receipt");
+    object["signatures"][0]["header"]["disclosures"] = disclosures.into();
+    serde_json::to_vec(&object).expect("JSON")
+}
+
+fn disclosure_text(array: &Value) -> String {
+    common::b64(serde_json::to_string(array).expect("JSON").as_bytes())
+}
+
 #[test]
-fn a_receipt_that_carries_its_disclosures_is_reported_with_them_unapplied() {
+fn the_disclosures_a_receipt_carries_are_verified_and_applied() {
     let report = accepted("R-001");
     let check = step(&report, "disclosures");
-    assert_eq!(check.status, CheckStatus::Skipped);
-    assert!(check.detail.contains("not applied"), "{}", check.detail);
+    assert_eq!(check.status, CheckStatus::Pass);
+    let json: Value = serde_json::from_str(&report.to_json()).expect("JSON");
+    let claims = &json["claims"];
+    assert!(claims.get("_sd").is_none() && claims.get("_sd_alg").is_none());
+    assert!(
+        claims["sub"]
+            .as_str()
+            .is_some_and(|sub| sub.starts_with("urn:glemo:sub:")),
+        "sub is disclosed: {}",
+        claims["sub"]
+    );
+    assert_eq!(claims["evidence"][0]["selectors"][0]["value"], 3_600_000);
+    assert!(claims["evidence"][0]["selectors"][0].get("_sd").is_none());
+    assert_eq!(claims["evidence"][1]["selectors"][0]["value"], 96_000);
+}
+
+#[test]
+fn a_corrupted_carried_disclosure_is_a_digest_error_whatever_the_corruption() {
+    let vector = case("R-001");
+    let carried = header_disclosures(&vector.receipt);
+    assert_eq!(carried.len(), 4);
+    for index in 0..carried.len() {
+        for position in (0..carried[index].len()).step_by(5) {
+            let mut text = carried[index].clone().into_bytes();
+            text[position] = if text[position] == b'A' { b'B' } else { b'A' };
+            let mut changed = carried.clone();
+            changed[index] = String::from_utf8(text).expect("ASCII");
+            let mut copy = case("R-001");
+            copy.receipt = with_header_disclosures(&vector.receipt, &changed);
+            let report = run(&copy);
+            assert_eq!(report.result, Result3::Invalid, "{index} {position}");
+            assert_eq!(
+                failing(&report).first(),
+                Some(&("disclosures", Code::DisclosureDigest)),
+                "{index} {position}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_repeated_a_missing_and_an_extra_disclosure_are_digest_errors() {
+    let vector = case("R-001");
+    let carried = header_disclosures(&vector.receipt);
+    let mut repeated = carried.clone();
+    repeated.push(carried[0].clone());
+    let extra = disclosure_text(&serde_json::json!(["c2FsdHNhbHRzYWx0c2FsdA", "extra", 1]));
+    let mut with_extra = carried.clone();
+    with_extra.push(extra);
+    let array_element = disclosure_text(&serde_json::json!(["c2FsdHNhbHRzYWx0c2FsdA", 1]));
+    let mut with_element = carried.clone();
+    with_element.push(array_element);
+    for changed in [
+        repeated,
+        with_extra,
+        with_element,
+        Vec::from(["!!".to_owned()]),
+    ] {
+        let mut copy = case("R-001");
+        copy.receipt = with_header_disclosures(&vector.receipt, &changed);
+        let report = run(&copy);
+        assert_eq!(report.result, Result3::Invalid, "{changed:?}");
+        assert_eq!(
+            failing(&report).first(),
+            Some(&("disclosures", Code::DisclosureDigest))
+        );
+    }
+    let mut none = case("R-001");
+    none.receipt = with_header_disclosures(&vector.receipt, &[]);
+    let report = run(&none);
+    assert_eq!(
+        report.result,
+        Result3::Valid,
+        "digests with no disclosure are decoys"
+    );
+    let json: Value = serde_json::from_str(&report.to_json()).expect("JSON");
+    assert!(json["claims"].get("sub").is_none());
+}
+
+#[test]
+fn disclosures_the_caller_supplies_take_the_same_path_as_the_carried_ones() {
+    let vector = case("R-001");
+    let carried: Vec<Disclosure> = header_disclosures(&vector.receipt)
+        .into_iter()
+        .map(Disclosure::new)
+        .collect();
+    let mut inputs = Inputs::new(&vector.bundle);
+    inputs.disclosures = Some(&carried);
+    let report = verify_receipt(&vector.receipt, &inputs, &vector.options);
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+
+    let mut bare = case("R-001");
+    bare.receipt = with_header_disclosures(&vector.receipt, &[]);
+    let report = verify_receipt(&bare.receipt, &inputs, &bare.options);
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    assert_eq!(
+        serde_json::from_str::<Value>(&report.to_json()).expect("JSON")["claims"]["evidence"][0]["selectors"]
+            [0]["value"],
+        3_600_000
+    );
+
+    let stray = [Disclosure::new(disclosure_text(&serde_json::json!([
+        "c2FsdHNhbHRzYWx0c2FsdA",
+        "stray",
+        1
+    ])))];
+    inputs.disclosures = Some(&stray);
+    let report = verify_receipt(&vector.receipt, &inputs, &vector.options);
+    assert_eq!(report.code(), Some(Code::DisclosureDigest));
+}
+
+#[test]
+fn inclusion_receipts_attached_to_the_receipt_are_an_input_this_version_does_not_verify() {
+    let vector = case("R-001");
+    let mut object: Value = serde_json::from_slice(&vector.receipt).expect("a receipt");
+    object["signatures"][0]["header"]["receipts"] = serde_json::json!(["AAAA"]);
+    let mut attached = case("R-001");
+    attached.receipt = serde_json::to_vec(&object).expect("JSON");
+    let report = run(&attached);
+    assert_eq!(report.result, Result3::Indeterminate);
+    assert_eq!(step(&report, "inclusion").status, CheckStatus::Unsupported);
+    assert_eq!(report.exit_code(), 2);
 }
 
 #[test]
@@ -563,12 +704,10 @@ fn a_required_state_or_inclusion_that_cannot_be_checked_is_indeterminate() {
 #[test]
 fn an_input_of_a_step_this_version_does_not_perform_is_never_ignored_into_valid() {
     let bundle_case = case("R-001");
-    let disclosures = [Disclosure::new("WyJzYWx0Iiwic3ViIiwidmFsdWUiXQ")];
     let proofs = [SmtProof::new(vec![0xA0])];
     let attestation: &[u8] = &[0xD2, 0x84];
     let attestations = [attestation];
     for (id, fill) in [
-        ("disclosures", 0),
         ("key_binding", 1),
         ("status", 2),
         ("inclusion", 3),
@@ -579,7 +718,6 @@ fn an_input_of_a_step_this_version_does_not_perform_is_never_ignored_into_valid(
     ] {
         let mut inputs = Inputs::new(&bundle_case.bundle);
         match fill {
-            0 => inputs.disclosures = Some(&disclosures),
             1 => inputs.kb_jwt = Some("eyJhbGciOiJFUzI1NiJ9.e30.AA"),
             2 => inputs.status_list_token = Some(b"token"),
             3 => inputs.checkpoint = Some(b"checkpoint"),

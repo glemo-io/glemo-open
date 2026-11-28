@@ -22,6 +22,9 @@ pub(crate) enum DecisionSignature {
     Absent,
     /// Well-formed and low-S, but over another message.
     OverAnotherMessage,
+    /// Valid, with a `pq_sig` by the post-quantum decider key that is well-formed but over another message.
+    #[cfg(test)]
+    PostQuantumOverAnotherMessage,
 }
 
 /// What the bytes of a receipt signature are.
@@ -73,6 +76,8 @@ pub(crate) struct Receipt<'k> {
     pub(crate) claims: Value,
     pub(crate) disclosures: Vec<String>,
     pub(crate) decider: Option<&'k Signer>,
+    /// The post-quantum key of the decider, which adds a `pq_sig` to `decision.signature`.
+    pub(crate) decider_pq: Option<&'k Signer>,
     pub(crate) decision_signature: DecisionSignature,
     pub(crate) signatures: Vec<SigPlan<'k>>,
     pub(crate) padding: usize,
@@ -116,6 +121,19 @@ impl Receipt<'_> {
         let signature = decider.sign(&message);
         self.claims["decision"]["signature"] =
             json!({"alg": decider.alg, "kid": decider.kid, "sig": b64(&signature)});
+        if let Some(pq) = self.decider_pq {
+            let header = json!({"alg": pq.alg, "kid": pq.kid, "typ": DECISION_TYP});
+            let pq_input = format!("{}.{}", b64(&jcs(&header)), b64(&jcs(&input)));
+            #[cfg(test)]
+            let pq_message = match self.decision_signature {
+                DecisionSignature::PostQuantumOverAnotherMessage => b"another decision".to_vec(),
+                _ => pq_input.into_bytes(),
+            };
+            #[cfg(not(test))]
+            let pq_message = pq_input.into_bytes();
+            self.claims["decision"]["signature"]["pq_sig"] =
+                json!({"alg": pq.alg, "kid": pq.kid, "sig": b64(&pq.sign(&pq_message))});
+        }
     }
 
     /// The JSON bytes of the receipt: the payload is the JCS form of the claims and every signature is made now.

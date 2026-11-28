@@ -946,6 +946,8 @@ mod variants {
     //! of the verifier that the vectors do not reach.
 
     use super::*;
+    use crate::keys::Signer;
+    use crate::receipt::{Disclosure, hash_b64};
     use glemo_formats::Code;
     use glemo_verify_core::{CheckStatus, Result3};
 
@@ -1221,6 +1223,564 @@ mod variants {
                 }
             }
         }
+    }
+
+    fn cosigner_bundle(keys: &Keys, role: &str, tweak: impl FnOnce(&mut Value)) -> Bundle {
+        bundle_with(keys, BUNDLE_IAT, |p| {
+            p["deciders"][0]["keys"]
+                .as_array_mut()
+                .expect("an array")
+                .retain(|entry| entry["kid"] != keys.cosigner.kid.as_str());
+            let mut entry = keys.cosigner.entry(KEY_NBF, KEY_EXP);
+            tweak(&mut entry);
+            set(
+                p,
+                "/cosigners",
+                json!([{"id": "cosigner-bank-a", "role": role, "keys": [entry]}]),
+            );
+        })
+    }
+
+    fn cosigned<'k>(cx: &Ctx<'k>, n: u64, role: &str) -> Receipt<'k> {
+        let keys: &'k Keys = cx.keys;
+        let mut r = decision_receipt(keys, &Spec::new(n));
+        set(
+            &mut r.claims,
+            "/sig_policy/cosigners",
+            json!([{"alg": "ES256", "kid": keys.cosigner.kid, "role": role, "required": true}]),
+        );
+        r.signatures.push(SigPlan::new(&keys.cosigner));
+        r
+    }
+
+    #[test]
+    fn a_cosigner_key_resolves_in_the_cosigner_registry_under_its_role() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let vector =
+            on(&cx, cosigned(&cx, 120, "bank")).with_bundle(cosigner_bundle(&keys, "bank", |_| {}));
+        let report = verify(&vector, |_| {});
+        assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+        assert!(warnings(&report).is_empty());
+
+        let vector = on(&cx, cosigned(&cx, 121, "bank")).with_bundle(cosigner_bundle(
+            &keys,
+            "auditor",
+            |_| {},
+        ));
+        let report = verify(&vector, |_| {});
+        assert_eq!(failure(&report), Some(("keys", Code::KeyUnknown)));
+    }
+
+    #[test]
+    fn a_decider_key_never_satisfies_a_cosigner() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = cx.decision(122);
+        set(
+            &mut r.claims,
+            "/sig_policy/cosigners",
+            json!([{"alg": "ES256", "kid": keys.decider_alt.kid, "role": "bank", "required": true}]),
+        );
+        r.signatures.push(SigPlan::new(&keys.decider_alt));
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
+        assert_eq!(failure(&report), Some(("keys", Code::KeyUnknown)));
+    }
+
+    #[test]
+    fn the_signature_of_the_decision_signer_is_not_a_cosignature() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = cx.decision(123);
+        set(
+            &mut r.claims,
+            "/sig_policy/cosigners",
+            json!([{"alg": "ES256", "kid": keys.decider.kid, "role": "executor", "required": true}]),
+        );
+        r.signatures.push(SigPlan::new(&keys.decider));
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
+        assert_eq!(failure(&report), Some(("sig_policy", Code::SigPolicyUnmet)));
+    }
+
+    #[test]
+    fn one_key_never_satisfies_two_cosigner_entries_or_a_signer() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = cx.decision(124);
+        set(
+            &mut r.claims,
+            "/sig_policy/cosigners",
+            json!([
+                {"alg": "ES256", "kid": keys.cosigner.kid, "role": "bank", "required": true},
+                {"alg": "ES256", "kid": keys.cosigner.kid, "role": "auditor", "required": true}
+            ]),
+        );
+        r.signatures.push(SigPlan::new(&keys.cosigner));
+        r.signatures.push(SigPlan::new(&keys.cosigner));
+        let vector = on(&cx, r).with_bundle(cosigner_bundle(&keys, "bank", |_| {}));
+        let report = verify(&vector, |_| {});
+        assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
+        assert_eq!(failure(&report), Some(("sig_policy", Code::SigPolicyUnmet)));
+
+        let mut r = cx.decision(125);
+        set(
+            &mut r.claims,
+            "/sig_policy/cosigners",
+            json!([{"alg": "ES256", "kid": keys.issuer_es256.kid, "role": "bank", "required": true}]),
+        );
+        r.signatures.push(SigPlan::new(&keys.issuer_es256));
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(failure(&report), Some(("sig_policy", Code::SigPolicyUnmet)));
+    }
+
+    #[test]
+    fn a_cosigner_signature_that_is_repeated_is_unexpected() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = cosigned(&cx, 126, "bank");
+        r.signatures.push(SigPlan::new(&keys.cosigner));
+        let vector = on(&cx, r).with_bundle(cosigner_bundle(&keys, "bank", |_| {}));
+        let report = verify(&vector, |_| {});
+        assert_eq!(failure(&report), Some(("sig_policy", Code::SigUnexpected)));
+    }
+
+    #[test]
+    fn the_issuer_scope_is_an_exact_set_without_repeats() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let scope = |names: &[&str]| Value::Array(names.iter().map(|n| (*n).into()).collect());
+        let mut r = decision_receipt(&keys, &spec(130, |s| s.mode = "issuer_verdict"));
+        set(
+            &mut r.claims,
+            "/sig_policy/issuer_scope",
+            scope(&[
+                "header",
+                "header",
+                "evidence",
+                "policy",
+                "nullifiers",
+                "status",
+                "sub",
+                "aud",
+            ]),
+        );
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
+        assert_eq!(
+            failure(&report),
+            Some(("decision_signer", Code::IssuerScope))
+        );
+
+        let mut r = cx.decision(131);
+        set(
+            &mut r.claims,
+            "/sig_policy/issuer_scope",
+            scope(&[
+                "header",
+                "header",
+                "evidence",
+                "policy",
+                "nullifiers",
+                "status",
+                "sub",
+            ]),
+        );
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
+        assert_eq!(
+            failure(&report),
+            Some(("decision_signer", Code::IssuerScope))
+        );
+
+        let mut r = cx.decision(132);
+        set(
+            &mut r.claims,
+            "/sig_policy/issuer_scope",
+            scope(&[
+                "aud",
+                "sub",
+                "status",
+                "nullifiers",
+                "policy",
+                "evidence",
+                "header",
+            ]),
+        );
+        assert_eq!(verify(&on(&cx, r), |_| {}).result, Result3::Valid);
+    }
+
+    #[test]
+    fn the_signatures_are_the_classical_one_first_and_ml_dsa_65_second() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = cx.decision(133);
+        set(
+            &mut r.claims,
+            "/sig_policy/required_algs",
+            json!(["ML-DSA-65", "ES256"]),
+        );
+        let signers = r.claims["sig_policy"]["signers"].clone();
+        set(
+            &mut r.claims,
+            "/sig_policy/signers",
+            json!([signers[1].clone(), signers[0].clone()]),
+        );
+        r.signatures.swap(0, 1);
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
+        assert_eq!(failure(&report), Some(("sig_policy", Code::SigPolicyUnmet)));
+    }
+
+    #[test]
+    fn an_authorization_receipt_has_no_issuer_scope_that_includes_a_decision() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = authorization_receipt(&keys, 134);
+        set(
+            &mut r.claims,
+            "/sig_policy/issuer_scope",
+            json!(["decision"]),
+        );
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
+        assert_eq!(
+            failure(&report),
+            Some(("decision_signer", Code::IssuerScope))
+        );
+
+        let mut r = authorization_receipt(&keys, 135);
+        set(
+            &mut r.claims,
+            "/sig_policy/decision_signer",
+            json!({"alg": "ES256", "kid": keys.decider.kid, "operator_id": "unknown-operator", "required": true}),
+        );
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(failure(&report), Some(("payload", Code::Schema)));
+    }
+
+    #[test]
+    fn a_key_that_is_not_yet_valid_at_iat_is_rejected_and_one_valid_from_iat_is_not() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        for (nbf, valid) in [(IAT + 1, false), (IAT, true)] {
+            let issuer = bundle_with(&keys, BUNDLE_IAT, |p| {
+                set(p, "/issuers/0/keys/0/nbf", nbf);
+            });
+            let report = verify(&on(&cx, cx.decision(140)).with_bundle(issuer), |_| {});
+            if valid {
+                assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+            } else {
+                assert_eq!(failure(&report), Some(("keys", Code::KeyNotValidAtIat)));
+            }
+            let decider = bundle_with(&keys, BUNDLE_IAT, |p| {
+                set(p, "/deciders/0/keys/0/nbf", nbf);
+            });
+            let report = verify(&on(&cx, cx.decision(141)).with_bundle(decider), |_| {});
+            if valid {
+                assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+            } else {
+                assert_eq!(
+                    failure(&report),
+                    Some(("decision_signer", Code::DecisionKeyNotValidAtIat))
+                );
+            }
+            let cosigner = cosigner_bundle(&keys, "bank", |entry| {
+                entry["nbf"] = nbf.into();
+            });
+            let report = verify(
+                &on(&cx, cosigned(&cx, 142, "bank")).with_bundle(cosigner),
+                |_| {},
+            );
+            if valid {
+                assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+            } else {
+                assert_eq!(failure(&report), Some(("keys", Code::KeyNotValidAtIat)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_post_quantum_decision_signature_is_verified_whenever_it_is_present() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let pq = Signer::ml_dsa("decider/bank-a-pq");
+        let held = |keys: &Keys| {
+            bundle_with(keys, BUNDLE_IAT, |p| {
+                p["deciders"][0]["keys"]
+                    .as_array_mut()
+                    .expect("an array")
+                    .push(pq.entry(KEY_NBF, KEY_EXP));
+            })
+        };
+
+        let mut r = cx.decision(150);
+        r.decider_pq = Some(&pq);
+        set(
+            &mut r.claims,
+            "/sig_policy/decision_signer/pq_alg",
+            "ML-DSA-65",
+        );
+        let report = verify(&on(&cx, r).with_bundle(held(&keys)), |_| {});
+        assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+
+        let mut r = cx.decision(151);
+        r.decider_pq = Some(&pq);
+        r.decision_signature = DecisionSignature::PostQuantumOverAnotherMessage;
+        let report = verify(&on(&cx, r).with_bundle(held(&keys)), |_| {});
+        assert_eq!(
+            failure(&report),
+            Some(("decision_signer", Code::DecisionSigInvalid))
+        );
+
+        let mut r = cx.decision(152);
+        r.decider_pq = Some(&pq);
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(
+            failure(&report),
+            Some(("decision_signer", Code::DecisionKeyUnknown))
+        );
+    }
+
+    #[test]
+    fn a_decision_signature_of_another_algorithm_than_the_decision_signer_declares_is_a_mismatch() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let pq = Signer::ml_dsa("decider/bank-a-pq");
+        let held = bundle_with(&keys, BUNDLE_IAT, |p| {
+            p["deciders"][0]["keys"]
+                .as_array_mut()
+                .expect("an array")
+                .push(pq.entry(KEY_NBF, KEY_EXP));
+        });
+        let mut r = cx.decision(153);
+        r.decider = Some(&pq);
+        set(&mut r.claims, "/decision/signed_by", pq.kid.clone());
+        set(
+            &mut r.claims,
+            "/sig_policy/decision_signer/kid",
+            pq.kid.clone(),
+        );
+        let report = verify(&on(&cx, r).with_bundle(held), |_| {});
+        assert_eq!(
+            failure(&report),
+            Some(("decision_signer", Code::DecisionSignerMismatch))
+        );
+    }
+
+    #[test]
+    fn an_eddsa_signer_fails_closed_at_the_key_before_any_signature_is_verified() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let x = b64(&[
+            0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+            0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+            0x66, 0x66, 0x66, 0x66,
+        ]);
+        let kid = b64(&Sha256::digest(
+            format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#).as_bytes(),
+        ));
+        let held = bundle_with(&keys, BUNDLE_IAT, |p| {
+            let mut entry = p["issuers"][0]["keys"][0].clone();
+            entry["kid"] = kid.clone().into();
+            entry["alg"] = "EdDSA".into();
+            entry["jwk"] = json!({"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "x": x});
+            set(p, "/issuers/0/keys/0", entry);
+        });
+        let mut r = cx.decision(154);
+        set(
+            &mut r.claims,
+            "/sig_policy/required_algs",
+            json!(["EdDSA", "ML-DSA-65"]),
+        );
+        set(
+            &mut r.claims,
+            "/sig_policy/signers/0",
+            json!({"alg": "EdDSA", "kid": kid}),
+        );
+        r.signatures[0] = SigPlan::new(&keys.issuer_es256)
+            .set("alg", "EdDSA")
+            .set("kid", kid.clone());
+        let report = verify(&on(&cx, r).with_bundle(held), |_| {});
+        assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
+        assert_eq!(failure(&report), Some(("keys", Code::KeyUnknown)));
+        assert!(
+            report
+                .checks
+                .iter()
+                .all(|check| !check.id.starts_with("signature."))
+        );
+    }
+
+    fn custom_disclosure(array: &Value) -> Disclosure {
+        let encoded = b64(serde_json::to_string(array).expect("JSON").as_bytes());
+        Disclosure {
+            digest: hash_b64(encoded.as_bytes()),
+            encoded,
+        }
+    }
+
+    fn salt(bytes: usize) -> String {
+        b64(&vec![7_u8; bytes])
+    }
+
+    fn disclosed<'k>(cx: &Ctx<'k>, n: u64, extra: &[&Disclosure]) -> Receipt<'k> {
+        let mut r = decision_receipt(cx.keys, &Spec::new(n));
+        for disclosure in extra {
+            r.claims["_sd"]
+                .as_array_mut()
+                .expect("an array")
+                .push(disclosure.digest.clone().into());
+            r.disclosures.push(disclosure.encoded.clone());
+        }
+        r
+    }
+
+    #[test]
+    fn a_disclosed_claim_that_collides_with_a_plain_claim_or_another_disclosure_is_rejected() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let on_aud = custom_disclosure(&json!([salt(16), "aud", "urn:glemo:tenant:other"]));
+        let on_sd = custom_disclosure(&json!([salt(16), "_sd", []]));
+        let first = custom_disclosure(&json!([salt(16), "posture", {"risk_state": "normal"}]));
+        let second = custom_disclosure(&json!([salt(17), "posture", {"risk_state": "normal"}]));
+        for (n, extra) in [
+            (160, vec![&on_aud]),
+            (161, vec![&on_sd]),
+            (162, vec![&first, &second]),
+        ] {
+            let report = verify(&on(&cx, disclosed(&cx, n, &extra)), |_| {});
+            assert_eq!(report.result, Result3::Invalid, "{n}: {:?}", report.checks);
+            assert_eq!(
+                failure(&report),
+                Some(("disclosures", Code::DisclosureCollision)),
+                "{n}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_salt_below_128_bits_is_a_warning() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let short = custom_disclosure(&json!([salt(8), "posture", {"risk_state": "normal"}]));
+        let report = verify(&on(&cx, disclosed(&cx, 163, &[&short])), |_| {});
+        assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+        assert_eq!(warnings(&report), [("disclosures", Code::SaltShort)]);
+    }
+
+    #[test]
+    fn an_element_disclosure_in_an_object_digest_is_rejected() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let element = custom_disclosure(&json!([salt(16), "posture"]));
+        let report = verify(&on(&cx, disclosed(&cx, 164, &[&element])), |_| {});
+        assert_eq!(
+            failure(&report),
+            Some(("disclosures", Code::DisclosureDigest))
+        );
+        let wrong = custom_disclosure(&json!([salt(16), "posture", 1, 2]));
+        let report = verify(&on(&cx, disclosed(&cx, 165, &[&wrong])), |_| {});
+        assert_eq!(
+            failure(&report),
+            Some(("disclosures", Code::DisclosureDigest))
+        );
+    }
+
+    #[test]
+    fn a_disclosed_value_is_checked_with_the_validator_of_its_claim() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let cases = [
+            ("sub", json!("alice")),
+            ("agent", json!({"id": "not a uri"})),
+            ("delegator", json!({"type": 7})),
+            ("posture", json!("calm")),
+        ];
+        for (n, (name, value)) in (170..).zip(cases) {
+            let bad = custom_disclosure(&json!([salt(16), name, value]));
+            let mut r = disclosed(&cx, n, &[]);
+            if name == "sub" {
+                let replaced = r.disclosures.pop().expect("the sub disclosure");
+                let replaced = Value::from(hash_b64(replaced.as_bytes()));
+                r.claims["_sd"]
+                    .as_array_mut()
+                    .expect("an array")
+                    .retain(|digest| *digest != replaced);
+            }
+            r.claims["_sd"]
+                .as_array_mut()
+                .expect("an array")
+                .push(bad.digest.clone().into());
+            r.disclosures.push(bad.encoded.clone());
+            let report = verify(&on(&cx, r), |_| {});
+            assert_eq!(
+                report.result,
+                Result3::Invalid,
+                "{name}: {:?}",
+                report.checks
+            );
+            assert_eq!(
+                failure(&report),
+                Some(("disclosures", Code::Schema)),
+                "{name}"
+            );
+        }
+        let mut r = disclosed(&cx, 180, &[]);
+        let mismatched = custom_disclosure(&json!([salt(16), "value", "text"]));
+        r.claims["evidence"][0]["selectors"][0]["_sd"] = json!([mismatched.digest]);
+        r.disclosures[0] = mismatched.encoded;
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(failure(&report), Some(("disclosures", Code::Schema)));
     }
 
     #[test]

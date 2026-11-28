@@ -439,3 +439,22 @@ fn decision_signer_members_belong_to_decision_receipts_only() {
     }
     assert!(Claims::from_value(&decision()).is_ok());
 }
+
+#[test]
+fn a_decision_signer_belongs_to_decision_receipts_only() {
+    let signer = raw(&format!(
+        r#"{{"alg":"ES256","kid":"{}","operator_id":"tenant-a","required":true}}"#,
+        h(27)
+    ));
+    let findings = match Claims::from_value(&with(
+        authorization(),
+        "/sig_policy/decision_signer",
+        signer,
+    )) {
+        Ok(_) => panic!("a decision signer was accepted in an authorization receipt"),
+        Err(findings) => findings,
+    };
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, Code::Schema);
+    assert_eq!(findings[0].path, "/sig_policy/decision_signer");
+}

@@ -1170,3 +1170,64 @@ proptest! {
         let _ = BundleClaims::parse(&bytes);
     }
 }
+
+fn cosigner_entry() -> Value {
+    json!({"id": "cosigner-bank-a", "role": "bank", "keys": [key(16)]})
+}
+
+#[test]
+fn cosigners_are_an_optional_registry_of_keys_by_role() {
+    let bundle = parse(&without(payload(), "/cosigners")).expect("a bundle without cosigners");
+    assert!(!bundle.unknown.contains_key("cosigners"));
+    let bundle = parse(&with(payload(), "/cosigners", json!([cosigner_entry()])))
+        .expect("a bundle with a cosigner");
+    assert!(
+        !bundle.unknown.contains_key("cosigners"),
+        "cosigners is a member of the profile and not an unknown one"
+    );
+    assert_eq!(
+        rejection(&with(payload(), "/cosigners", json!(7))),
+        schema("/cosigners")
+    );
+    let twin = with(
+        payload(),
+        "/cosigners",
+        json!([
+            cosigner_entry(),
+            {"id": "cosigner-bank-a", "role": "auditor", "keys": [key(17)]}
+        ]),
+    );
+    assert_eq!(rejection(&twin), schema("/cosigners/1/id"));
+    for member in ["id", "role", "keys"] {
+        let pointer = format!("/cosigners/0/{member}");
+        let value = with(payload(), "/cosigners", json!([cosigner_entry()]));
+        assert_eq!(rejection(&without(value, &pointer)), schema(&pointer));
+    }
+    let value = with(payload(), "/cosigners", json!([cosigner_entry()]));
+    assert_eq!(
+        rejection(&with(value, "/cosigners/0/role", "banker".into())),
+        (Code::EnumUnknown, "/cosigners/0/role".into())
+    );
+}
+
+#[test]
+fn a_kid_of_a_cosigner_is_unique_in_the_whole_bundle() {
+    for (list, holder) in [
+        ("/deciders/0/keys/0", key(15)),
+        ("/issuers/0/keys/0", key(3)),
+        ("/witnesses/0/keys/0", key(6)),
+    ] {
+        let entry = json!({"id": "cosigner-bank-a", "role": "bank", "keys": [holder]});
+        let value = with(payload(), "/cosigners", json!([entry]));
+        assert_eq!(
+            rejection(&value),
+            schema("/cosigners/0/keys/0/kid"),
+            "{list}"
+        );
+    }
+    let entry = json!({"id": "cosigner-bank-a", "role": "bank", "keys": [key(16), key(16)]});
+    assert_eq!(
+        rejection(&with(payload(), "/cosigners", json!([entry]))),
+        schema("/cosigners/0/keys/1/kid")
+    );
+}
