@@ -18,6 +18,7 @@ pub(crate) enum Kind {
 }
 
 const MANIFEST: &str = "MANIFEST.json";
+const README: &str = "README.md";
 
 const SUITES: [(&str, Kind); 4] = [
     ("TV-C", Kind::Canonical),
@@ -26,8 +27,9 @@ const SUITES: [(&str, Kind); 4] = [
     ("fixtures", Kind::Fixture),
 ];
 
-/// A vector: its name, the files of its `input` and `expected` directories by path from the vector, and the paths
-/// in those directories that are not regular files, which no vector has.
+/// A vector: its name, the files of its `input` and `expected` directories by path from the vector, and why each
+/// entry that no vector has is wrong: anything in the vector directory besides `input/`, `expected/` and `README.md`,
+/// and anything in `input/` or `expected/` that is not a regular file.
 #[derive(Debug)]
 pub(crate) struct Vector {
     pub(crate) name: String,
@@ -101,12 +103,38 @@ pub(crate) fn from_directory(root: &Path) -> Result<Corpus, Failure> {
         }
         let mut entries = list(&directory)?;
         entries.sort();
-        for entry in entries.into_iter().filter(|entry| entry.is_dir()) {
+        for entry in entries {
             let name = entry
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned());
             let Some(name) = name else { continue };
+            if !entry.is_dir() {
+                if name == README && entry.is_file() {
+                    continue;
+                }
+                return Err(Failure::input(format!(
+                    "{suite}/{name} is not a conformance vector"
+                )));
+            }
             let mut vector = Vector::new(suite, kind, &name);
+            let mut owned = list(&entry)?;
+            owned.sort();
+            for path in owned {
+                let leaf = path
+                    .file_name()
+                    .map(|leaf| leaf.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let known = match leaf.as_str() {
+                    "input" | "expected" => path.is_dir(),
+                    README => path.is_file(),
+                    _ => false,
+                };
+                if !known {
+                    vector
+                        .strays
+                        .push(format!("{leaf} is not part of a vector"));
+                }
+            }
             for part in ["input", "expected"] {
                 let folder = entry.join(part);
                 if !folder.is_dir() {
@@ -125,7 +153,9 @@ pub(crate) fn from_directory(root: &Path) -> Result<Corpus, Failure> {
                         let bytes = input::read(&file, "vector file")?;
                         vector.files.insert(format!("{part}/{leaf}"), bytes);
                     } else {
-                        vector.strays.push(format!("{part}/{leaf}"));
+                        vector
+                            .strays
+                            .push(format!("{part}/{leaf} is not a regular file"));
                     }
                 }
             }

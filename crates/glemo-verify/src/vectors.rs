@@ -126,7 +126,7 @@ fn matches(pattern: &str, name: &str) -> bool {
 
 fn check(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
     if let Some(stray) = vector.strays.first() {
-        return Err(format!("{stray} is not a regular file"));
+        return Err(stray.clone());
     }
     match vector.kind {
         Kind::Canonical => {
