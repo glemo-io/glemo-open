@@ -1,6 +1,7 @@
 #!/bin/sh
 # Writes the seed corpus of every fuzz target from the conformance vectors, so that the fuzzer starts from valid
-# receipts and trust bundles. Usage: fuzz/seed.sh [seed directory, default fuzz/seeds]
+# receipts and trust bundles, and creates the working corpus fuzz/corpus/<target> that libFuzzer requires and adds
+# new inputs to, keeping what an earlier run left there. Usage: fuzz/seed.sh [seed directory, default fuzz/seeds]
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,7 +20,7 @@ decode_payload() {
 
 for target in envelope json_jcs trust_bundle disclosures verify_receipt; do
   rm -rf "${corpus:?}/$target"
-  mkdir -p "$corpus/$target"
+  mkdir -p "$corpus/$target" "$root/fuzz/corpus/$target"
 done
 
 n=0
