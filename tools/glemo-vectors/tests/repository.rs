@@ -93,3 +93,42 @@ fn every_excluded_mutant_is_listed_with_its_reason_and_matched_exactly() {
         .collect();
     assert_eq!(excluded_patterns(), expected);
 }
+
+fn dated_nightlies(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("nightly") {
+        let tail = &rest[at..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(tail.len());
+        found.push(tail[..end].to_owned());
+        rest = &tail[end..];
+    }
+    found
+}
+
+#[test]
+fn every_fuzz_command_names_the_same_dated_nightly() {
+    let mut toolchains = BTreeSet::new();
+    for (path, count) in [
+        (".github/workflows/ci.yml", 1),
+        (".github/workflows/fuzz.yml", 1),
+        ("CONTRIBUTING.md", 2),
+        ("README.md", 1),
+    ] {
+        let found = dated_nightlies(&read(path));
+        assert_eq!(found.len(), count, "{path}: {found:?}");
+        toolchains.extend(found);
+    }
+    assert_eq!(toolchains.len(), 1, "{toolchains:?}");
+    let toolchain = toolchains.pop_first().expect("one toolchain");
+    let date = toolchain
+        .strip_prefix("nightly-")
+        .unwrap_or_else(|| panic!("{toolchain} names no date"));
+    let shape: String = date
+        .chars()
+        .map(|c| if c.is_ascii_digit() { 'd' } else { c })
+        .collect();
+    assert_eq!(shape, "dddd-dd-dd", "{toolchain}");
+}
