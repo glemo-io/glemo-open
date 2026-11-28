@@ -26,12 +26,14 @@ const SUITES: [(&str, Kind); 4] = [
     ("fixtures", Kind::Fixture),
 ];
 
-/// A vector: its name and the files of its `input` and `expected` directories, by path from the vector.
+/// A vector: its name, the files of its `input` and `expected` directories by path from the vector, and the paths
+/// in those directories that are not regular files, which no vector has.
 #[derive(Debug)]
 pub(crate) struct Vector {
     pub(crate) name: String,
     pub(crate) kind: Kind,
     pub(crate) files: BTreeMap<String, Vec<u8>>,
+    pub(crate) strays: Vec<String>,
 }
 
 impl Vector {
@@ -44,6 +46,7 @@ impl Vector {
             name,
             kind,
             files: BTreeMap::new(),
+            strays: Vec::new(),
         }
     }
 }
@@ -109,15 +112,21 @@ pub(crate) fn from_directory(root: &Path) -> Result<Corpus, Failure> {
                 if !folder.is_dir() {
                     continue;
                 }
-                for file in list(&folder)?.into_iter().filter(|file| file.is_file()) {
+                let mut files = list(&folder)?;
+                files.sort();
+                for file in files {
                     let Some(leaf) = file
                         .file_name()
                         .map(|leaf| leaf.to_string_lossy().into_owned())
                     else {
                         continue;
                     };
-                    let bytes = input::read(&file, "vector file")?;
-                    vector.files.insert(format!("{part}/{leaf}"), bytes);
+                    if file.is_file() {
+                        let bytes = input::read(&file, "vector file")?;
+                        vector.files.insert(format!("{part}/{leaf}"), bytes);
+                    } else {
+                        vector.strays.push(format!("{part}/{leaf}"));
+                    }
                 }
             }
             vectors.push(vector);

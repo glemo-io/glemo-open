@@ -125,20 +125,24 @@ fn matches(pattern: &str, name: &str) -> bool {
 }
 
 fn check(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
+    if let Some(stray) = vector.strays.first() {
+        return Err(format!("{stray} is not a regular file"));
+    }
     match vector.kind {
         Kind::Canonical => {
-            known_inputs(vector, &["payload.json"])?;
+            known_files(vector, &["payload.json"], &["canonical.json", "error"])?;
             canonical(vector)
         }
         Kind::TrustBundle => {
-            known_inputs(
+            known_files(
                 vector,
                 &["current.json", "candidate.json", "pin", "options.json"],
+                &["payload_hash", "warnings", "error", "exit_code"],
             )?;
             trust_bundle(vector, listed)
         }
         Kind::Receipt | Kind::Fixture => {
-            known_inputs(
+            known_files(
                 vector,
                 &[
                     "receipt.json",
@@ -147,17 +151,23 @@ fn check(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
                     "options.json",
                     "prev.json",
                 ],
+                &["report.json", "exit_code"],
             )?;
             receipt(vector, listed)
         }
     }
 }
 
-fn known_inputs(vector: &Vector, known: &[&str]) -> Result<(), String> {
+fn known_files(vector: &Vector, inputs: &[&str], expected: &[&str]) -> Result<(), String> {
     for path in vector.files.keys() {
         if let Some(name) = path.strip_prefix("input/") {
-            if !known.contains(&name) {
+            if !inputs.contains(&name) {
                 return Err(format!("unknown input file {name}"));
+            }
+        }
+        if let Some(name) = path.strip_prefix("expected/") {
+            if !expected.contains(&name) {
+                return Err(format!("unknown expected file {name}"));
             }
         }
     }

@@ -55,7 +55,7 @@ The command line program `glemo-verify` adds `clap` (with `clap_builder`, `clap_
 | `hmac` | 0.13.0 | dependency of rfc6979, a feature of ecdsa; the verifier does not sign | Unaudited. No imported audit set covers this version. |
 | `hybrid-array` | 0.4.15 | fixed-size arrays of the RustCrypto crates | Unaudited. No imported audit set covers this version. |
 | `keccak` | 0.2.2 | Keccak permutation of shake | Unaudited. No imported audit set covers this version. |
-| `libc` | 0.2.191 | hardware feature detection of cpufeatures, linked on aarch64 targets only | Unaudited. No imported audit set covers this version. Not linked for x86_64, `wasm32-unknown-unknown` or `thumbv7em-none-eabi`. |
+| `libc` | 0.2.191 | the `O_NONBLOCK` constant that `glemo-verify` passes to `open` on Unix, and hardware feature detection of cpufeatures, linked on aarch64 targets only | Unaudited. No imported audit set covers this version. Not a dependency of `glemo-formats` or `glemo-verify-core` on x86_64, `wasm32-unknown-unknown` or `thumbv7em-none-eabi`. |
 | `ml-dsa` | 0.1.2 | ML-DSA-65 signature verification | Unaudited. No imported audit set covers this version. |
 | `module-lattice` | 0.2.4 | lattice arithmetic of ml-dsa | Unaudited. No imported audit set covers this version. |
 | `p256` | 0.14.0 | P-256 arithmetic of ES256 | Unaudited. No imported audit set covers this version. |

@@ -1,9 +1,8 @@
 //! Reading input files and the clock.
 
 use crate::output::Failure;
-use glemo_formats::FormatError;
 use glemo_formats::json;
-use std::fs::File;
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,15 +13,23 @@ pub(crate) const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Reads the regular file at `path`, which is described to the user as `what`.
 ///
-/// The file is opened first and its type and size are read from the open handle, so what is checked is what is read.
+/// The path is examined before it is opened, so a named pipe is refused without being opened. The file is then opened
+/// without blocking, and the open handle must be the file that was examined, so what is checked is what is read.
 pub(crate) fn read(path: &Path, what: &str) -> Result<Vec<u8>, Failure> {
     let unreadable = |reason: &dyn core::fmt::Display| {
         Failure::input(format!("cannot read {what} {}: {reason}", path.display()))
     };
-    let file = File::open(path).map_err(|error| unreadable(&error))?;
+    let examined = fs::metadata(path).map_err(|error| unreadable(&error))?;
+    if !examined.is_file() {
+        return Err(unreadable(&"not a regular file"));
+    }
+    let file = open(path).map_err(|error| unreadable(&error))?;
     let metadata = file.metadata().map_err(|error| unreadable(&error))?;
     if !metadata.is_file() {
         return Err(unreadable(&"not a regular file"));
+    }
+    if !same_file(&examined, &metadata) {
+        return Err(unreadable(&"the file changed while it was being opened"));
     }
     let too_large = || unreadable(&format!("larger than {MAX_INPUT_BYTES} bytes"));
     if metadata.len() > MAX_INPUT_BYTES {
@@ -38,13 +45,38 @@ pub(crate) fn read(path: &Path, what: &str) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
+#[cfg(unix)]
+fn open(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().read(true).open(path)
+}
+
+#[cfg(unix)]
+fn same_file(left: &Metadata, right: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(_left: &Metadata, _right: &Metadata) -> bool {
+    true
+}
+
 /// Reads a file that must be well-formed JSON, as the strict parser of the core reads it.
 ///
-/// Only the syntax is judged here: JSON that breaks a rule of the profile (a repeated key, a float, a number beyond
-/// 2^53) is well-formed and is judged by the verification.
+/// Only the syntax is judged here, over the whole input: JSON that breaks a rule of the profile (a repeated key, a
+/// float, a number beyond 2^53) is well-formed and is judged by the verification.
 pub(crate) fn read_json(path: &Path, what: &str) -> Result<Vec<u8>, Failure> {
     let bytes = read(path, what)?;
-    if json::parse(&bytes) == Err(FormatError::Json) {
+    if !json::is_well_formed(&bytes) {
         return Err(Failure::input(format!(
             "cannot read {what} {}: not well-formed JSON",
             path.display()

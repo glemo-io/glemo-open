@@ -1065,13 +1065,18 @@ fn add_holder_bound_fixtures(corpus: &mut Corpus, keys: &Keys) {
         let dir = format!("fixtures/{name}");
         let mut options = Options::at(NOW);
         options.i_am_audience = audience;
+        let held = if audience {
+            "the clock and `i_am_audience`"
+        } else {
+            "the clock"
+        };
         let mut vector = fixture_vector(&receipt, &bundle);
         vector.options = options;
         let report = report(&vector);
         corpus.insert(
             format!("{dir}/README.md"),
             format!(
-                "# {name}\n\nA fixture of the key binding rule of step 9 of the receipt verification, not a vector of the profile's list.\n\n{description}\n\n`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds the clock and the audience. `expected/report.json` is the report of the verifier and `expected/exit_code` its exit code.\n\nThe keys are derived from public seeds and are not production keys.\n\nLicence: CC0-1.0.\n"
+                "# {name}\n\nA fixture of the key binding rule of step 9 of the receipt verification, not a vector of the profile's list.\n\n{description}\n\n`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds {held}. `expected/report.json` is the report of the verifier and `expected/exit_code` its exit code.\n\nThe keys are derived from public seeds and are not production keys.\n\nLicence: CC0-1.0.\n"
             ),
         );
         corpus.insert(

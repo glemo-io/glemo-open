@@ -179,7 +179,7 @@ notes = "Production dependency of glemo-verify-core, required by shake. On 2026-
 [[exemptions.libc]]
 version = "0.2.191"
 criteria = "safe-to-deploy"
-notes = "Production dependency of glemo-verify-core through cpufeatures, linked only on aarch64 Linux and Android, aarch64 Apple and loongarch64 Linux targets, not on x86_64, wasm32-unknown-unknown or thumbv7em-none-eabi. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+notes = "Production dependency of glemo-verify-core through cpufeatures, linked only on aarch64 Linux and Android, aarch64 Apple and loongarch64 Linux targets, not on x86_64, wasm32-unknown-unknown or thumbv7em-none-eabi, and of glemo-verify on Unix for the O_NONBLOCK constant. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
 
 [[exemptions.memchr]]
 version = "2.8.3"

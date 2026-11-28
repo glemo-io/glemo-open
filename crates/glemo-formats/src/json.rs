@@ -102,8 +102,28 @@ pub enum Value {
 /// or is `-0`, otherwise [`FormatError::IntegerRange`] if its absolute value is 2^53 or more. Any other malformed
 /// input, including nesting past the limit, is [`FormatError::Json`].
 pub fn parse(bytes: &[u8]) -> Result<Value, FormatError> {
+    read(bytes, true)
+}
+
+/// Whether `bytes` is one well-formed JSON text, judged by syntax alone.
+///
+/// The input must be valid UTF-8 without a byte order mark, and at most 32 containers may be nested, as for
+/// [`parse`]. The rules that [`parse`] adds to RFC 8259 are not applied: a repeated member name, a number with a
+/// fraction or an exponent and an integer of 2^53 or more are all well-formed here. Unlike [`parse`], which reports
+/// the first violation of any kind, this reads the whole input, so a syntax error after such a number or name is
+/// still found.
+#[must_use]
+pub fn is_well_formed(bytes: &[u8]) -> bool {
+    read(bytes, false).is_ok()
+}
+
+fn read(bytes: &[u8], strict: bool) -> Result<Value, FormatError> {
     let text = core::str::from_utf8(bytes).map_err(|_| FormatError::Json)?;
-    let mut parser = Parser { text, pos: 0 };
+    let mut parser = Parser {
+        text,
+        pos: 0,
+        strict,
+    };
     let mut open = Vec::new();
     let result = parser.document(&mut open);
     discard(open.into_iter().map(Open::into_value));
@@ -131,6 +151,7 @@ fn discard(values: impl IntoIterator<Item = Value>) {
 struct Parser<'a> {
     text: &'a str,
     pos: usize,
+    strict: bool,
 }
 
 enum Open {
@@ -244,7 +265,7 @@ impl Parser<'_> {
             return Err(FormatError::Json);
         }
         let name = self.string()?;
-        if members.contains_key(&name) {
+        if self.strict && members.contains_key(&name) {
             return Err(FormatError::DuplicateKey);
         }
         self.skip_whitespace();
@@ -314,13 +335,23 @@ impl Parser<'_> {
             }
         }
         if fractional || (negative && magnitude == Some(0)) {
-            return Err(FormatError::NotInteger);
+            return self.violation(FormatError::NotInteger);
         }
         let magnitude = magnitude
             .filter(|m| *m <= MAX_SAFE_INTEGER.unsigned_abs())
-            .and_then(|m| i64::try_from(m).ok())
-            .ok_or(FormatError::IntegerRange)?;
+            .and_then(|m| i64::try_from(m).ok());
+        let Some(magnitude) = magnitude else {
+            return self.violation(FormatError::IntegerRange);
+        };
         Integer::new(if negative { -magnitude } else { magnitude }).map(Value::Int)
+    }
+
+    fn violation(&self, error: FormatError) -> Result<Value, FormatError> {
+        if self.strict {
+            Err(error)
+        } else {
+            Ok(Value::Null)
+        }
     }
 
     fn string(&mut self) -> Result<String, FormatError> {

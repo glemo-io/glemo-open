@@ -45,7 +45,10 @@ fn table(root: &Path) -> io::Result<String> {
                 }
                 for file in sorted(&dir)? {
                     if !file.is_file() {
-                        continue;
+                        return Err(io::Error::other(format!(
+                            "{} is not a regular file",
+                            file.display()
+                        )));
                     }
                     let key = format!("{suite}/{}/{part}/{}", name(&vector), name(&file));
                     let path = fs::canonicalize(&file)?;
