@@ -458,3 +458,31 @@ fn a_decision_signer_belongs_to_decision_receipts_only() {
     assert_eq!(findings[0].code, Code::Schema);
     assert_eq!(findings[0].path, "/sig_policy/decision_signer");
 }
+
+#[test]
+fn a_dkim_attestation_needs_the_dkim_member() {
+    let dkim = format!(
+        r#","dkim":{{"domain":"mail.example","selector":"s","key_hash":"{}"}}"#,
+        h(39)
+    );
+    let verifier = [attestor("dkim-verifier", "operator-a", "none", 7)];
+    let complete = with(
+        decision(),
+        "/evidence/0",
+        evidence("dkim", "cryptographic", &verifier, &dkim),
+    );
+    assert_eq!(codes(&complete), []);
+    let missing = with(
+        decision(),
+        "/evidence/0",
+        evidence("dkim", "cryptographic", &verifier, ""),
+    );
+    let findings = Claims::from_value(&missing).expect_err("no dkim member");
+    assert_eq!(
+        findings
+            .iter()
+            .map(|finding| (finding.code, finding.path.as_str()))
+            .collect::<Vec<_>>(),
+        [(Code::Schema, "/evidence/0/source/dkim")]
+    );
+}
