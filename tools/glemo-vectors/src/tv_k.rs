@@ -1,19 +1,19 @@
-//! The conformance vectors K-001 to K-007 of profile section 6.6, generated from fixed public seeds.
-//!
-//! Every key is derived from `SHA-256` of a public label, ES256 signs with RFC 6979 and ML-DSA-65 signs in its
-//! deterministic variant, so running the generator again writes the same bytes.
+//! The conformance vectors K-001 to K-007 of profile section 6.6: the acceptance of a trust bundle against the bundle
+//! already held, with real ES256 and ML-DSA-65 signatures from the fixed public seeds.
 
-use super::b64;
-use super::bundle::{
-    CANDIDATE_IAT, CURRENT_VERSION, LIFETIME, NOW, Roots, Sig, TYP, current, envelope, payload,
-    payload_hash, signed,
-};
+use crate::bundle::{LIFETIME, Roots, Sig, TYP, envelope, payload, payload_hash, signed};
+use crate::corpus::Corpus;
+use crate::keys::b64;
+use crate::manifest::{Entry, Expectation};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::fs;
-use std::path::Path;
 
-pub(crate) enum Expected {
+const CURRENT_VERSION: u64 = 17;
+const CURRENT_IAT: u64 = 1_793_000_000;
+const CANDIDATE_IAT: u64 = 1_795_000_000;
+const NOW: u64 = 1_795_700_000;
+
+enum Expected {
     Accepted {
         payload_hash: String,
         warnings: &'static [&'static str],
@@ -23,16 +23,16 @@ pub(crate) enum Expected {
     },
 }
 
-pub(crate) struct Vector {
-    pub(crate) id: &'static str,
-    pub(crate) title: &'static str,
-    pub(crate) reference: &'static str,
-    pub(crate) current: Vec<u8>,
-    pub(crate) pin: String,
-    pub(crate) candidate: Vec<u8>,
-    pub(crate) now: u64,
-    pub(crate) historical: bool,
-    pub(crate) expected: Expected,
+struct Vector {
+    id: &'static str,
+    title: &'static str,
+    reference: &'static str,
+    current: Vec<u8>,
+    pin: String,
+    candidate: Vec<u8>,
+    now: u64,
+    historical: bool,
+    expected: Expected,
 }
 
 fn candidate_payload(version: u64) -> Value {
@@ -40,7 +40,9 @@ fn candidate_payload(version: u64) -> Value {
 }
 
 fn base(id: &'static str, title: &'static str, reference: &'static str) -> Vector {
-    let (held, current) = current();
+    let roots = Roots::new("a");
+    let held = payload(CURRENT_VERSION, CURRENT_IAT, &roots);
+    let current = signed(&held, &roots);
     let payload = candidate_payload(CURRENT_VERSION + 1);
     Vector {
         id,
@@ -48,7 +50,7 @@ fn base(id: &'static str, title: &'static str, reference: &'static str) -> Vecto
         reference,
         current,
         pin: b64(&payload_hash(&held)),
-        candidate: signed(&payload, &Roots::new("a")),
+        candidate: signed(&payload, &roots),
         now: NOW,
         historical: false,
         expected: Expected::Accepted {
@@ -63,7 +65,7 @@ fn rejected(mut vector: Vector, code: &'static str) -> Vector {
     vector
 }
 
-pub(crate) fn all() -> Vec<Vector> {
+fn all() -> Vec<Vector> {
     let roots = Roots::new("a");
     let next = candidate_payload(CURRENT_VERSION + 1);
 
@@ -143,51 +145,9 @@ pub(crate) fn all() -> Vec<Vector> {
     vec![k001, k002, k003, k004, k005, k006, k007]
 }
 
-impl Vector {
-    pub(crate) fn files(&self) -> Vec<(String, Vec<u8>)> {
-        let id = self.id;
-        let mut files = vec![
-            (format!("{id}/README.md"), self.readme().into_bytes()),
-            (format!("{id}/input/current.json"), self.current.clone()),
-            (format!("{id}/input/pin"), self.pin.clone().into_bytes()),
-            (format!("{id}/input/candidate.json"), self.candidate.clone()),
-            (
-                format!("{id}/input/options.json"),
-                format!(
-                    "{{\"historical\":{},\"now\":{}}}\n",
-                    self.historical, self.now
-                )
-                .into_bytes(),
-            ),
-        ];
-        match &self.expected {
-            Expected::Accepted {
-                payload_hash,
-                warnings,
-            } => {
-                files.push((format!("{id}/expected/exit_code"), b"0\n".to_vec()));
-                files.push((
-                    format!("{id}/expected/payload_hash"),
-                    format!("{payload_hash}\n").into_bytes(),
-                ));
-                if !warnings.is_empty() {
-                    files.push((
-                        format!("{id}/expected/warnings"),
-                        format!("{}\n", warnings.join("\n")).into_bytes(),
-                    ));
-                }
-            }
-            Expected::Rejected { code } => {
-                files.push((format!("{id}/expected/exit_code"), b"4\n".to_vec()));
-                files.push((
-                    format!("{id}/expected/error"),
-                    format!("{code}\n").into_bytes(),
-                ));
-            }
-        }
-        files
-    }
+const README: &str = "# TV-K: trust bundle vectors\n\nVectors K-001 to K-007 exercise the acceptance of a trust bundle against the bundle already held. Each vector has `input/current.json` (the held bundle), `input/pin` (the SHA-256 of its payload, the anchor it was accepted against), `input/candidate.json` (the bundle to verify), `input/options.json` (the clock `now` in Unix seconds and the `historical` mode), `expected/` and a `README.md`, and an entry in `../MANIFEST.json`. Every vector carries `expected/exit_code`: 0 for an accepted candidate, which also carries `expected/payload_hash` and, when it raises one, `expected/warnings`, and 4 for a rejected candidate, which carries `expected/error` with the profile error code.\n\nThe keys are derived from public seeds and are not production keys; `../keys` publishes them. `cargo run -p glemo-vectors -- generate --out vectors` rewrites the directory from the same seeds, byte for byte.\n\nLicence: CC0-1.0.\n";
 
+impl Vector {
     fn readme(&self) -> String {
         let outcome = match &self.expected {
             Expected::Accepted { warnings: [], .. } => {
@@ -207,12 +167,59 @@ impl Vector {
     }
 }
 
-pub(crate) fn write_all(root: &Path) {
+pub(crate) fn add(corpus: &mut Corpus, entries: &mut Vec<Entry>) {
+    corpus.insert("TV-K/README.md", README);
     for vector in all() {
-        for (path, bytes) in vector.files() {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().expect("a parent directory")).expect("a directory");
-            fs::write(path, bytes).expect("a vector file");
-        }
+        let id = vector.id;
+        corpus.insert(format!("TV-K/{id}/README.md"), vector.readme());
+        corpus.insert(
+            format!("TV-K/{id}/input/current.json"),
+            vector.current.clone(),
+        );
+        corpus.insert(format!("TV-K/{id}/input/pin"), vector.pin.clone());
+        corpus.insert(
+            format!("TV-K/{id}/input/candidate.json"),
+            vector.candidate.clone(),
+        );
+        corpus.insert(
+            format!("TV-K/{id}/input/options.json"),
+            format!(
+                "{{\"historical\":{},\"now\":{}}}\n",
+                vector.historical, vector.now
+            ),
+        );
+        let expectation = match &vector.expected {
+            Expected::Accepted {
+                payload_hash,
+                warnings,
+            } => {
+                corpus.insert(format!("TV-K/{id}/expected/exit_code"), "0\n");
+                corpus.insert(
+                    format!("TV-K/{id}/expected/payload_hash"),
+                    format!("{payload_hash}\n"),
+                );
+                if !warnings.is_empty() {
+                    corpus.insert(
+                        format!("TV-K/{id}/expected/warnings"),
+                        format!("{}\n", warnings.join("\n")),
+                    );
+                }
+                Expectation::valid().warns(warnings)
+            }
+            Expected::Rejected { code } => {
+                corpus.insert(format!("TV-K/{id}/expected/exit_code"), "4\n");
+                corpus.insert(format!("TV-K/{id}/expected/error"), format!("{code}\n"));
+                Expectation::trust_error(code)
+            }
+        };
+        entries.push(Entry {
+            id: id.to_owned(),
+            suite: "TV-K",
+            title: vector.title.to_owned(),
+            section: "3.3.2".to_owned(),
+            command: Some("trust update"),
+            expectation: Some(expectation),
+            deferred: None,
+        });
     }
 }

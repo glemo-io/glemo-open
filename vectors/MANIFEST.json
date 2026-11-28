@@ -1,0 +1,762 @@
+{
+  "description": "Expectations of the Glemo conformance vectors, written from the profile text and not copied from the output of a verifier. result is valid, invalid or indeterminate for a report, and trust_error for a trust bundle that is not accepted. code is the first fatal check in the order of section 3.2, and null when none fails. warnings are the warning codes the vector is meant to raise. A verifier that is given only the inputs of a vector also reports W_STATUS_UNKNOWN and W_INCLUSION_UNKNOWN when it reaches steps 10 and 11 (section 3.8), and those two are left out of warnings; a verifier agrees with a vector when its result, its first fatal code, its exit code and its other warnings, as a set, are the ones listed. A deferred vector has no directory: the slice that owns it is named.",
+  "format": 1,
+  "licence": "CC0-1.0",
+  "profile": "glemo-receipt/1.0",
+  "vectors": [
+    {
+      "code": null,
+      "command": null,
+      "exit_code": null,
+      "id": "C-001",
+      "path": "TV-C/C-001",
+      "result": "valid",
+      "section": "1.6, 3.2 step 3",
+      "suite": "TV-C",
+      "title": "JCS key order by UTF-16 code units",
+      "warnings": []
+    },
+    {
+      "code": null,
+      "command": null,
+      "exit_code": null,
+      "id": "C-002",
+      "path": "TV-C/C-002",
+      "result": "valid",
+      "section": "1.6, 3.2 step 3",
+      "suite": "TV-C",
+      "title": "Integers at the range limits are accepted",
+      "warnings": []
+    },
+    {
+      "code": "E_CANON",
+      "command": null,
+      "exit_code": null,
+      "id": "C-003",
+      "path": "TV-C/C-003",
+      "result": "invalid",
+      "section": "1.6, 3.2 step 3",
+      "suite": "TV-C",
+      "title": "Integer 2^53 is rejected",
+      "warnings": []
+    },
+    {
+      "code": "E_CANON",
+      "command": null,
+      "exit_code": null,
+      "id": "C-004",
+      "path": "TV-C/C-004",
+      "result": "invalid",
+      "section": "1.6, 3.2 step 3",
+      "suite": "TV-C",
+      "title": "A float is rejected",
+      "warnings": []
+    },
+    {
+      "code": "E_CANON",
+      "command": null,
+      "exit_code": null,
+      "id": "C-005",
+      "path": "TV-C/C-005",
+      "result": "invalid",
+      "section": "1.6, 3.2 step 3",
+      "suite": "TV-C",
+      "title": "A payload that is not the canonical form is rejected",
+      "warnings": []
+    },
+    {
+      "code": null,
+      "command": "trust update",
+      "exit_code": 0,
+      "id": "K-001",
+      "path": "TV-K/K-001",
+      "result": "valid",
+      "section": "3.3.2",
+      "suite": "TV-K",
+      "title": "A valid bundle",
+      "warnings": []
+    },
+    {
+      "code": "E_KEY_UNKNOWN",
+      "command": "trust update",
+      "exit_code": 4,
+      "id": "K-002",
+      "path": "TV-K/K-002",
+      "result": "trust_error",
+      "section": "3.3.2",
+      "suite": "TV-K",
+      "title": "A bundle signed by keys that are not root keys",
+      "warnings": []
+    },
+    {
+      "code": "E_REPLAY",
+      "command": "trust update",
+      "exit_code": 4,
+      "id": "K-003",
+      "path": "TV-K/K-003",
+      "result": "trust_error",
+      "section": "3.3.2",
+      "suite": "TV-K",
+      "title": "A bundle with a lower version",
+      "warnings": []
+    },
+    {
+      "code": "E_TIME_EXP",
+      "command": "trust update",
+      "exit_code": 4,
+      "id": "K-004",
+      "path": "TV-K/K-004",
+      "result": "trust_error",
+      "section": "3.3.2",
+      "suite": "TV-K",
+      "title": "An expired bundle in operational mode",
+      "warnings": []
+    },
+    {
+      "code": null,
+      "command": "trust update",
+      "exit_code": 0,
+      "id": "K-005",
+      "path": "TV-K/K-005",
+      "result": "valid",
+      "section": "3.3.2",
+      "suite": "TV-K",
+      "title": "An expired bundle in historical mode",
+      "warnings": [
+        "W_BUNDLE_EXPIRED"
+      ]
+    },
+    {
+      "code": "E_ALG_MISMATCH",
+      "command": "trust update",
+      "exit_code": 4,
+      "id": "K-006",
+      "path": "TV-K/K-006",
+      "result": "trust_error",
+      "section": "3.3.2",
+      "suite": "TV-K",
+      "title": "A key whose alg differs from the header",
+      "warnings": []
+    },
+    {
+      "code": "E_KEY_UNKNOWN",
+      "command": "trust update",
+      "exit_code": 4,
+      "id": "K-007",
+      "path": "TV-K/K-007",
+      "result": "trust_error",
+      "section": "3.3.2",
+      "suite": "TV-K",
+      "title": "A kid that is not the thumbprint of its key",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-001",
+      "path": "TV-R/R-001",
+      "result": "valid",
+      "section": "9.1, 3.2 steps 1 to 7",
+      "suite": "TV-R",
+      "title": "A decision receipt that reports MET on two sources",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-002",
+      "path": "TV-R/R-002",
+      "result": "valid",
+      "section": "9.1, 3.2 steps 1 to 7",
+      "suite": "TV-R",
+      "title": "A decision receipt that reports NOT_MET with one reason code",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-003",
+      "path": "TV-R/R-003",
+      "result": "valid",
+      "section": "2.5.3, 3.2 steps 1 to 7",
+      "suite": "TV-R",
+      "title": "A decision receipt that reports NOT_CHECKABLE",
+      "warnings": []
+    },
+    {
+      "code": "E_REASON_REQUIRED",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-004",
+      "path": "TV-R/R-004",
+      "result": "invalid",
+      "section": "2.5.3, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "NOT_MET without a reason code",
+      "warnings": []
+    },
+    {
+      "code": "E_SIG_INVALID",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-005",
+      "path": "TV-R/R-005",
+      "result": "invalid",
+      "section": "3.2 step 6",
+      "suite": "TV-R",
+      "title": "An ES256 signature that does not verify",
+      "warnings": []
+    },
+    {
+      "code": "E_SIG_INVALID",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-006",
+      "path": "TV-R/R-006",
+      "result": "invalid",
+      "section": "3.2 step 6",
+      "suite": "TV-R",
+      "title": "An ML-DSA-65 signature that does not verify",
+      "warnings": []
+    },
+    {
+      "code": "E_SIG_POLICY_UNMET",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-007",
+      "path": "TV-R/R-007",
+      "result": "invalid",
+      "section": "3.2 step 4",
+      "suite": "TV-R",
+      "title": "The ML-DSA-65 signature is removed",
+      "warnings": []
+    },
+    {
+      "code": "E_ALG_NOT_ALLOWED",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-008",
+      "path": "TV-R/R-008",
+      "result": "invalid",
+      "section": "3.1.2, 3.2 step 2",
+      "suite": "TV-R",
+      "title": "The ES256 signature is replaced by a valid ES384 signature",
+      "warnings": []
+    },
+    {
+      "code": "E_SIG_POLICY_UNMET",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-009",
+      "path": "TV-R/R-009",
+      "result": "invalid",
+      "section": "2.5.8, 3.2 step 4",
+      "suite": "TV-R",
+      "title": "The kid is another valid key of the same algorithm",
+      "warnings": []
+    },
+    {
+      "code": "E_TYP",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-010",
+      "path": "TV-R/R-010",
+      "result": "invalid",
+      "section": "2.2, 3.2 step 2",
+      "suite": "TV-R",
+      "title": "A protected header with another typ",
+      "warnings": []
+    },
+    {
+      "code": "E_HEADER_FORBIDDEN",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-011",
+      "path": "TV-R/R-011",
+      "result": "invalid",
+      "section": "2.2, 3.2 step 2",
+      "suite": "TV-R",
+      "title": "A protected header with x5c",
+      "warnings": []
+    },
+    {
+      "code": "E_CRIT_UNSUPPORTED",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-012",
+      "path": "TV-R/R-012",
+      "result": "invalid",
+      "section": "2.2, 3.2 step 2",
+      "suite": "TV-R",
+      "title": "A protected header with a crit entry nobody understands",
+      "warnings": []
+    },
+    {
+      "code": "E_CRIT_UNSUPPORTED",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-013",
+      "path": "TV-R/R-013",
+      "result": "invalid",
+      "section": "1.5, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "A crit_claims entry nobody understands",
+      "warnings": []
+    },
+    {
+      "code": "E_PROFILE_UNSUPPORTED",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-014",
+      "path": "TV-R/R-014",
+      "result": "invalid",
+      "section": "1.4, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "Another major version of the profile",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-015",
+      "path": "TV-R/R-015",
+      "result": "valid",
+      "section": "1.4, 1.5, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "A higher minor version with a claim the verifier does not know",
+      "warnings": []
+    },
+    {
+      "code": "E_TIME_IAT_FUTURE",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-016",
+      "path": "TV-R/R-016",
+      "result": "invalid",
+      "section": "3.2 step 7",
+      "suite": "TV-R",
+      "title": "An iat in the future beyond the skew",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-017",
+      "path": "TV-R/R-017",
+      "result": "valid",
+      "section": "3.2 step 7",
+      "suite": "TV-R",
+      "title": "An iat in the future within the skew",
+      "warnings": []
+    },
+    {
+      "code": "E_TIME_EXP",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-018",
+      "path": "TV-R/R-018",
+      "result": "invalid",
+      "section": "3.2 step 7, 3.6",
+      "suite": "TV-R",
+      "title": "An expired receipt in operational mode",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-019",
+      "path": "TV-R/R-019",
+      "result": "valid",
+      "section": "3.2 step 7, 3.6",
+      "suite": "TV-R",
+      "title": "An expired receipt in historical mode",
+      "warnings": [
+        "W_EXPIRED"
+      ]
+    },
+    {
+      "code": "E_SCHEMA",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-020",
+      "path": "TV-R/R-020",
+      "result": "invalid",
+      "section": "2.5.4, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "An authorization receipt without a mandate",
+      "warnings": []
+    },
+    {
+      "code": "E_SCHEMA",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-021",
+      "path": "TV-R/R-021",
+      "result": "invalid",
+      "section": "2.5.4, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "A decision receipt with a mandate",
+      "warnings": []
+    },
+    {
+      "code": "E_TRUST_LEVEL_INCONSISTENT",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-022",
+      "path": "TV-R/R-022",
+      "result": "invalid",
+      "section": "2.6.5, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "The api mode with the trust level cryptographic",
+      "warnings": []
+    },
+    {
+      "code": "E_ATTESTOR_SET",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-023",
+      "path": "TV-R/R-023",
+      "result": "invalid",
+      "section": "2.5.1, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "A two-attestor source with two K",
+      "warnings": []
+    },
+    {
+      "code": "E_ATTESTOR_SET",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-024",
+      "path": "TV-R/R-024",
+      "result": "invalid",
+      "section": "2.5.1, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "A two-attestor source with one operator",
+      "warnings": []
+    },
+    {
+      "code": "E_SIG_HIGH_S",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-025",
+      "path": "TV-R/R-025",
+      "result": "invalid",
+      "section": "3.1.1 step 6, 3.2 step 6",
+      "suite": "TV-R",
+      "title": "An ES256 signature with a high s",
+      "warnings": []
+    },
+    {
+      "code": "E_KEY_NOT_VALID_AT_IAT",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-026",
+      "path": "TV-R/R-026",
+      "result": "invalid",
+      "section": "3.2 step 5",
+      "suite": "TV-R",
+      "title": "A key that expired before iat",
+      "warnings": []
+    },
+    {
+      "code": "E_KEY_REVOKED",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-027",
+      "path": "TV-R/R-027",
+      "result": "invalid",
+      "section": "3.2 step 5",
+      "suite": "TV-R",
+      "title": "A key revoked before iat",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-028",
+      "path": "TV-R/R-028",
+      "result": "valid",
+      "section": "3.2 step 5, 3.5",
+      "suite": "TV-R",
+      "title": "A key revoked after iat, without an inclusion receipt",
+      "warnings": [
+        "W_KEY_REVOKED_AFTER_IAT"
+      ]
+    },
+    {
+      "code": "E_KEY_REVOKED",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-029",
+      "path": "TV-R/R-029",
+      "result": "invalid",
+      "section": "3.2 step 5, 3.5",
+      "suite": "TV-R",
+      "title": "A key revoked after iat, with strict revocation",
+      "warnings": []
+    },
+    {
+      "command": "receipt",
+      "deferred": {
+        "reason": "needs the inclusion receipt and the checkpoint of the log, which step 11 verifies",
+        "slice": "3, transparency log"
+      },
+      "id": "R-030",
+      "section": "3.2 step 5, 3.5",
+      "suite": "TV-R",
+      "title": "A key revoked after iat, with an inclusion receipt that orders the receipt first"
+    },
+    {
+      "code": "E_HASH_ALG",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-031",
+      "path": "TV-R/R-031",
+      "result": "invalid",
+      "section": "1.2, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "A hash algorithm other than sha-256",
+      "warnings": []
+    },
+    {
+      "code": "E_SIZE",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-032",
+      "path": "TV-R/R-032",
+      "result": "invalid",
+      "section": "2.8, 3.2 step 1",
+      "suite": "TV-R",
+      "title": "A receipt object of more than 256 KiB",
+      "warnings": []
+    },
+    {
+      "code": "E_SIG_POLICY_UNMET",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-033",
+      "path": "TV-R/R-033",
+      "result": "invalid",
+      "section": "2.5.8, 3.2 steps 4 and 6",
+      "suite": "TV-R",
+      "title": "A required cosigner is missing",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-034",
+      "path": "TV-R/R-034",
+      "result": "valid",
+      "section": "2.5.8, 3.2 step 6",
+      "suite": "TV-R",
+      "title": "An optional cosigner whose signature is invalid",
+      "warnings": [
+        "W_COSIGNER_INVALID"
+      ]
+    },
+    {
+      "command": "mandate",
+      "deferred": {
+        "reason": "belongs to the mandate profile, which the specification lists under TV-M",
+        "slice": "6, mandates"
+      },
+      "id": "R-035",
+      "section": "2.5.8, 3.2 step 4",
+      "suite": "TV-R",
+      "title": "min_pq_from in the future with no post-quantum signature"
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-036",
+      "path": "TV-R/R-036",
+      "result": "valid",
+      "section": "2.4, 3.2 step 15",
+      "suite": "TV-R",
+      "title": "A prev hash that is not the previous receipt",
+      "warnings": [
+        "W_PREV_MISMATCH"
+      ]
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-037",
+      "path": "TV-R/R-037",
+      "result": "valid",
+      "section": "1.5, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "A private claim in ext",
+      "warnings": []
+    },
+    {
+      "code": "E_SCHEMA",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-038",
+      "path": "TV-R/R-038",
+      "result": "invalid",
+      "section": "2.7.2, 3.2 step 3",
+      "suite": "TV-R",
+      "title": "A selector path with a wildcard",
+      "warnings": []
+    },
+    {
+      "code": "E_DECISION_SIGNER_POLICY",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-039",
+      "path": "TV-R/R-039",
+      "result": "invalid",
+      "section": "2.5.8, 3.2 step 4b",
+      "suite": "TV-R",
+      "title": "A client_runtime decision without a decision signer",
+      "warnings": []
+    },
+    {
+      "code": "E_DECISION_SIGNER_MISMATCH",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-040",
+      "path": "TV-R/R-040",
+      "result": "invalid",
+      "section": "2.5.3, 3.2 step 4b",
+      "suite": "TV-R",
+      "title": "decision.signed_by is not the declared decision signer",
+      "warnings": []
+    },
+    {
+      "code": "E_DECISION_SIGNER_MISSING",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-041",
+      "path": "TV-R/R-041",
+      "result": "invalid",
+      "section": "2.5.3, 3.2 step 4b",
+      "suite": "TV-R",
+      "title": "A declared decision signer without a decision signature",
+      "warnings": []
+    },
+    {
+      "code": "E_DECISION_KEY_UNKNOWN",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-042",
+      "path": "TV-R/R-042",
+      "result": "invalid",
+      "section": "3.2 step 4b",
+      "suite": "TV-R",
+      "title": "The decision key has no decision-signer purpose in the trust bundle",
+      "warnings": []
+    },
+    {
+      "code": "E_ISSUER_SCOPE",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-043",
+      "path": "TV-R/R-043",
+      "result": "invalid",
+      "section": "2.5.8, 3.2 step 4b",
+      "suite": "TV-R",
+      "title": "The issuer scope includes decision in client_runtime mode",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "https://issuer.glemo.io"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-044",
+      "path": "TV-R/R-044",
+      "result": "valid",
+      "section": "2.5.3, 3.2 step 4b",
+      "suite": "TV-R",
+      "title": "A well-formed issuer_verdict decision",
+      "warnings": [
+        "W_MODE_ISSUER_VERDICT"
+      ]
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "R-045",
+      "path": "TV-R/R-045",
+      "result": "valid",
+      "section": "3.2 step 4b",
+      "suite": "TV-R",
+      "title": "A valid client_runtime decision names the bank as the asserter",
+      "warnings": []
+    },
+    {
+      "code": "E_DECISION_SIG_INVALID",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-046",
+      "path": "TV-R/R-046",
+      "result": "invalid",
+      "section": "3.2 step 4b",
+      "suite": "TV-R",
+      "title": "A decision signature that does not verify",
+      "warnings": []
+    },
+    {
+      "code": "E_SIG_POLICY_UNMET",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "R-047",
+      "path": "TV-R/R-047",
+      "result": "invalid",
+      "section": "2.1, 2.5.3, 3.2 step 4",
+      "suite": "TV-R",
+      "title": "A third signature that is the decider's",
+      "warnings": []
+    }
+  ]
+}

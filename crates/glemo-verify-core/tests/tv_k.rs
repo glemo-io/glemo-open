@@ -1,12 +1,12 @@
 //! Conformance vectors K-001 to K-007 of profile section 6.6: the acceptance of a trust bundle against the bundle
 //! already held, with real ES256 and ML-DSA-65 signatures.
 //!
-//! The vectors live in `vectors/TV-K` and are read from disk; a last test checks that they are what the fixed public
-//! seeds generate.
+//! The vectors live in `vectors/TV-K` and are read from disk. The emitter in `tools/glemo-vectors` generates them from
+//! the fixed public seeds, and its tests check that what is committed is what it generates.
 
 mod common;
 
-use common::{b64, b64_decode, vectors_k};
+use common::{b64, b64_decode};
 use glemo_verify_core::trust::TrustBundle;
 use std::fs;
 use std::path::PathBuf;
@@ -99,44 +99,4 @@ fn k_006_key_alg_differs_from_the_header() {
 #[test]
 fn k_007_kid_is_not_the_thumbprint() {
     run("K-007");
-}
-
-#[test]
-fn the_committed_vectors_are_the_generated_ones() {
-    if std::env::var_os("GLEMO_WRITE_VECTORS").is_some() {
-        vectors_k::write_all(&root());
-    }
-    let mut expected = Vec::new();
-    for vector in vectors_k::all() {
-        for (path, bytes) in vector.files() {
-            expected.push(path.clone());
-            let on_disk = fs::read(root().join(&path)).unwrap_or_default();
-            assert!(on_disk == bytes, "{path} differs from the generated vector");
-        }
-    }
-    let mut files = Vec::new();
-    for entry in walk(&root()) {
-        files.push(entry);
-    }
-    files.retain(|path| path != "README.md");
-    files.sort();
-    expected.sort();
-    assert_eq!(files, expected, "the directory holds exactly the vectors");
-}
-
-fn walk(dir: &std::path::Path) -> Vec<String> {
-    fn visit(base: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
-        for entry in fs::read_dir(dir).expect("a directory") {
-            let path = entry.expect("an entry").path();
-            if path.is_dir() {
-                visit(base, &path, out);
-            } else {
-                let relative = path.strip_prefix(base).expect("under the base");
-                out.push(relative.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    let mut out = Vec::new();
-    visit(dir, dir, &mut out);
-    out
 }
