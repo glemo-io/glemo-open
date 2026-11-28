@@ -1,0 +1,1488 @@
+//! The command line of `glemo-verify`, exercised through the real binary (profile sections 3.8, 6.4 and 6.5).
+//!
+//! Every test starts the program that Cargo built, with files on disk, and reads its exit status and its output. The
+//! expectations are the exit codes of profile section 6.4 and the frozen files of the conformance vectors in
+//! `vectors`; the reports are compared with what the verification core returns for the same inputs.
+
+#![allow(clippy::integer_division_remainder_used)]
+
+use glemo_formats::base64url;
+use glemo_verify_core::trust::TrustBundle;
+use glemo_verify_core::{
+    CheckStatus, Disclosure, Inputs, Report, SmtProof, VerifyOptions, verify_receipt,
+};
+use serde_json::Value;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+fn binary() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_glemo-verify"))
+}
+
+fn run<I, S>(args: I) -> Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    binary().args(args).output().expect("the binary starts")
+}
+
+fn code(output: &Output) -> i32 {
+    output.status.code().expect("the process exited by itself")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).expect("UTF-8 on stdout")
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn vectors() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors")
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("cli")
+        .join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("a scratch directory");
+    dir
+}
+
+fn text(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|_| panic!("{} is readable", path.display()))
+}
+
+fn vector_dirs(suite: &str) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(vectors().join(suite))
+        .expect("the suite exists")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+struct Case {
+    dir: PathBuf,
+    now: u64,
+    skew: u32,
+    historical: bool,
+    strict_revocation: bool,
+}
+
+impl Case {
+    fn new(dir: PathBuf) -> Self {
+        let options: Value =
+            serde_json::from_slice(&fs::read(dir.join("input/options.json")).expect("options"))
+                .expect("options.json is JSON");
+        Self {
+            now: options["now"].as_u64().expect("now"),
+            skew: u32::try_from(options["max_skew"].as_u64().unwrap_or(300)).expect("a skew"),
+            historical: options["historical"].as_bool().expect("historical"),
+            strict_revocation: options["strict_revocation"].as_bool().unwrap_or(false),
+            dir,
+        }
+    }
+
+    fn vector(id: &str) -> Self {
+        Self::new(vectors().join("TV-R").join(id))
+    }
+
+    fn input(&self, name: &str) -> PathBuf {
+        self.dir.join("input").join(name)
+    }
+
+    fn pin(&self) -> String {
+        text(&self.input("pin")).trim().to_owned()
+    }
+
+    fn args(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = vec![
+            "receipt".into(),
+            self.input("receipt.json").into(),
+            "--trust".into(),
+            self.input("trust.json").into(),
+            "--trust-pin".into(),
+            self.pin().into(),
+            "--now".into(),
+            self.now.to_string().into(),
+            "--skew".into(),
+            self.skew.to_string().into(),
+        ];
+        if self.historical {
+            args.push("--historical".into());
+        }
+        if self.strict_revocation {
+            args.push("--strict-revocation".into());
+        }
+        if self.input("prev.json").exists() {
+            args.push("--prev".into());
+            args.push(self.input("prev.json").into());
+        }
+        args
+    }
+
+    fn bundle(&self) -> TrustBundle {
+        let pin: [u8; 32] = base64url::decode(&self.pin())
+            .expect("a pin")
+            .try_into()
+            .expect("32 bytes");
+        TrustBundle::from_anchor(&fs::read(self.input("trust.json")).expect("trust"), &pin)
+            .expect("the pinned bundle")
+    }
+
+    fn options(&self) -> VerifyOptions {
+        let mut options = VerifyOptions::new(self.now);
+        options.max_skew = self.skew;
+        options.historical = self.historical;
+        options.strict_revocation = self.strict_revocation;
+        options
+    }
+
+    fn core<'a>(
+        &self,
+        bundle: &'a TrustBundle,
+        prev: Option<&'a [u8]>,
+        edit: impl FnOnce(&mut Inputs<'a>, &mut VerifyOptions),
+    ) -> Report {
+        let mut inputs = Inputs::new(bundle);
+        inputs.prev_receipt = prev;
+        let mut options = self.options();
+        edit(&mut inputs, &mut options);
+        verify_receipt(
+            &fs::read(self.input("receipt.json")).expect("receipt"),
+            &inputs,
+            &options,
+        )
+    }
+
+    fn report(&self) -> Report {
+        let bundle = self.bundle();
+        let prev = fs::read(self.input("prev.json")).ok();
+        self.core(&bundle, prev.as_deref(), |_, _| {})
+    }
+}
+
+fn expected_exit(dir: &Path) -> i32 {
+    text(&dir.join("expected/exit_code"))
+        .trim()
+        .parse()
+        .expect("an exit code")
+}
+
+fn with(case: &Case, extra: &[&str]) -> Vec<OsString> {
+    let mut args = case.args();
+    args.extend(extra.iter().map(OsString::from));
+    args
+}
+
+#[test]
+fn exit_0_valid() {
+    let case = Case::vector("R-001");
+    let output = run(case.args());
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(report["result"], "valid");
+}
+
+#[test]
+fn exit_1_invalid() {
+    let case = Case::vector("R-004");
+    let output = run(case.args());
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(report["result"], "invalid");
+}
+
+#[test]
+fn exit_2_indeterminate() {
+    let case = Case::vector("R-001");
+    let output = run(with(&case, &["--require-status"]));
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(report["result"], "indeterminate");
+}
+
+#[test]
+fn exit_3_unreadable_input() {
+    let case = Case::vector("R-001");
+    let dir = scratch("unreadable");
+    let mut args = case.args();
+    args[1] = dir.join("missing.json").into();
+    let output = run(&args);
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr(&output).contains("missing.json"),
+        "{}",
+        stderr(&output)
+    );
+
+    let mut args = case.args();
+    args[3] = dir.join("missing-trust.json").into();
+    let output = run(&args);
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+
+    let output = run(with(
+        &case,
+        &["--prev", &dir.join("missing-prev.json").to_string_lossy()],
+    ));
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+}
+
+#[test]
+fn exit_4_bad_trust_bundle() {
+    let case = Case::vector("R-001");
+    let dir = scratch("bad-trust");
+
+    let mut args = case.args();
+    args[5] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
+    let output = run(&args);
+    assert_eq!(
+        code(&output),
+        4,
+        "a pin that is not the bundle: {}",
+        stderr(&output)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr(&output).contains("E_KEY_UNKNOWN"),
+        "{}",
+        stderr(&output)
+    );
+
+    let garbage = dir.join("garbage.json");
+    fs::write(&garbage, "this is not a trust bundle").expect("write");
+    let mut args = case.args();
+    args[3] = garbage.into();
+    assert_eq!(code(&run(&args)), 4, "a file that is not a bundle");
+
+    let output = run(with(&case, &["--now", "1900000000"]));
+    assert_eq!(code(&output), 4, "an expired bundle in operational mode");
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(report["result"], "invalid");
+    let trust = report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|check| check["id"] == "trust_bundle")
+        .expect("the trust bundle check");
+    assert_eq!(trust["code"], "E_TIME_EXP");
+}
+
+#[test]
+fn a_trust_bundle_without_a_pin_is_a_trust_error_that_says_why() {
+    let case = Case::vector("R-001");
+    let mut args = case.args();
+    args.drain(4..6);
+    let output = run(&args);
+    assert_eq!(code(&output), 4, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    let message = stderr(&output);
+    assert!(message.contains("--trust-pin"), "{message}");
+    assert!(message.contains("pin"), "{message}");
+}
+
+#[test]
+fn exit_64_usage() {
+    let case = Case::vector("R-001");
+    let missing = "/nonexistent/receipt.json";
+    let cases: Vec<(&str, Vec<OsString>)> = vec![
+        ("no arguments", vec![]),
+        ("an unknown command", vec!["verify".into()]),
+        ("a command without its file", vec!["receipt".into()]),
+        (
+            "receipt without a trust bundle",
+            vec!["receipt".into(), missing.into()],
+        ),
+        ("jcs without a file", vec!["jcs".into()]),
+        ("trust without a subcommand", vec!["trust".into()]),
+        ("vectors without a subcommand", vec!["vectors".into()]),
+        ("an unknown flag", with(&case, &["--bogus"])),
+        ("a flag without its value", with(&case, &["--prev"])),
+        (
+            "a clock that is not a number",
+            with(&case, &["--now", "yesterday"]),
+        ),
+        ("a negative skew", with(&case, &["--skew", "-1"])),
+        ("a pin that is not a hash", {
+            let mut args = case.args();
+            args[5] = "not-a-pin".into();
+            args
+        }),
+        ("an unknown format", with(&case, &["--format", "xml"])),
+        (
+            "the sarif format of a later slice",
+            with(&case, &["--format", "sarif"]),
+        ),
+        ("--online", with(&case, &["--online"])),
+        (
+            "--online with a receipt that does not exist",
+            vec![
+                "receipt".into(),
+                missing.into(),
+                "--trust".into(),
+                missing.into(),
+                "--online".into(),
+            ],
+        ),
+        (
+            "a key-binding JWT without --aud and --nonce",
+            with(&case, &["--kb-jwt", missing]),
+        ),
+        (
+            "--aud without a key-binding JWT",
+            with(&case, &["--aud", "x", "--nonce", "y"]),
+        ),
+        (
+            "--reexecute without an engine and a policy",
+            with(&case, &["--reexecute"]),
+        ),
+        (
+            "--engine without --reexecute",
+            with(&case, &["--engine", missing, "--policy", missing]),
+        ),
+        (
+            "an unknown vectors flag",
+            vec!["vectors".into(), "run".into(), "--bogus".into()],
+        ),
+        (
+            "trust update without --against",
+            vec!["trust".into(), "update".into(), missing.into()],
+        ),
+    ];
+    for (what, args) in cases {
+        let output = run(&args);
+        assert_eq!(code(&output), 64, "{what}: {}", stderr(&output));
+        assert!(output.stdout.is_empty(), "{what}: nothing on stdout");
+        assert!(!stderr(&output).is_empty(), "{what}: a message on stderr");
+    }
+}
+
+#[test]
+fn online_and_sarif_say_that_they_are_not_available() {
+    let case = Case::vector("R-001");
+    let output = run(with(&case, &["--online"]));
+    assert!(stderr(&output).contains("--online"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("not available"),
+        "{}",
+        stderr(&output)
+    );
+    let output = run(with(&case, &["--format", "sarif"]));
+    assert!(stderr(&output).contains("sarif"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("not available"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn no_other_exit_code_is_ever_used() {
+    let allowed = [0, 1, 2, 3, 4, 64];
+    for dir in vector_dirs("TV-R") {
+        let output = run(Case::new(dir.clone()).args());
+        assert!(allowed.contains(&code(&output)), "{}", dir.display());
+    }
+    for args in [
+        vec!["--version"],
+        vec!["--help"],
+        vec!["receipt", "--help"],
+        vec!["trust", "show", "--help"],
+        vec!["bogus"],
+    ] {
+        assert!(allowed.contains(&code(&run(&args))), "{args:?}");
+    }
+}
+
+#[test]
+fn every_receipt_vector_has_the_exit_code_it_expects_and_the_frozen_report() {
+    let dirs = vector_dirs("TV-R");
+    assert_eq!(dirs.len(), 45);
+    for dir in dirs {
+        let case = Case::new(dir.clone());
+        let output = run(case.args());
+        assert_eq!(
+            code(&output),
+            expected_exit(&dir),
+            "{}: {}",
+            dir.display(),
+            stderr(&output)
+        );
+        assert_eq!(
+            output.stdout,
+            fs::read(dir.join("expected/report.json")).expect("a frozen report"),
+            "{}",
+            dir.display()
+        );
+    }
+}
+
+#[test]
+fn the_authorization_fixture_and_the_disclosure_fixtures_have_their_frozen_reports() {
+    let dirs = vector_dirs("fixtures");
+    assert_eq!(dirs.len(), 5);
+    for dir in dirs {
+        let output = run(Case::new(dir.clone()).args());
+        assert_eq!(
+            output.stdout,
+            fs::read(dir.join("expected/report.json")).expect("a frozen report"),
+            "{}",
+            dir.display()
+        );
+    }
+}
+
+#[test]
+fn json_output_equals_core_report() {
+    let case = Case::vector("R-001");
+    let output = run(case.args());
+    assert_eq!(stdout(&output), case.report().to_json());
+
+    let output = run(with(&case, &["--format", "json"]));
+    assert_eq!(stdout(&output), case.report().to_json());
+
+    let bundle = case.bundle();
+    let required = case.core(&bundle, None, |_, options| options.require_status = true);
+    let output = run(with(&case, &["--require-status"]));
+    assert_eq!(stdout(&output), required.to_json());
+
+    let output = run(with(&case, &["--require-inclusion", "--require-witnessed"]));
+    let both = case.core(&bundle, None, |_, options| {
+        options.require_inclusion = true;
+        options.require_witnessed = true;
+    });
+    assert_eq!(stdout(&output), both.to_json());
+
+    let case = Case::vector("R-036");
+    assert!(case.input("prev.json").exists());
+    let output = run(case.args());
+    assert_eq!(stdout(&output), case.report().to_json());
+}
+
+#[test]
+fn the_json_report_does_not_depend_on_the_working_directory_or_the_path_spelling() {
+    let case = Case::vector("R-001");
+    let direct = run(case.args());
+    let dir = scratch("relative");
+    for name in ["receipt.json", "trust.json"] {
+        fs::copy(case.input(name), dir.join(name)).expect("copy");
+    }
+    let output = binary()
+        .current_dir(&dir)
+        .args([
+            "receipt",
+            "receipt.json",
+            "--trust",
+            "trust.json",
+            "--trust-pin",
+            &case.pin(),
+            "--now",
+            &case.now.to_string(),
+        ])
+        .output()
+        .expect("the binary starts");
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(output.stdout, direct.stdout);
+    assert_eq!(output.stdout, case.report().to_json().into_bytes());
+}
+
+#[test]
+fn text_output_has_one_line_per_check_and_the_result() {
+    for id in ["R-001", "R-004", "R-019"] {
+        let case = Case::vector(id);
+        let report = case.report();
+        let output = run(with(&case, &["--format", "text"]));
+        assert_eq!(code(&output), i32::from(report.exit_code()), "{id}");
+        assert!(output.stderr.is_empty(), "{id}: {}", stderr(&output));
+        let text = stdout(&output);
+        assert!(text.ends_with('\n'), "{id}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), report.checks.len() + 1, "{id}: {text}");
+        for (line, check) in lines.iter().zip(&report.checks) {
+            let mut expected = format!("{} {}", check.status.as_str(), check.id);
+            if let Some(code) = check.code {
+                expected.push_str(&format!(" {code}"));
+            }
+            expected.push_str(&format!(": {}", check.detail));
+            assert_eq!(*line, expected, "{id}");
+        }
+        assert_eq!(
+            lines.last().copied(),
+            Some(format!("result: {}", report.result.as_str()).as_str()),
+            "{id}"
+        );
+        assert!(!text.starts_with('{'), "{id}: not JSON");
+    }
+}
+
+#[test]
+fn text_output_names_the_failed_check_and_its_code() {
+    let case = Case::vector("R-004");
+    let report = case.report();
+    let failed = report
+        .checks
+        .iter()
+        .find(|check| check.status == CheckStatus::Fail)
+        .expect("a failed check");
+    let output = run(with(&case, &["--format", "text"]));
+    let text = stdout(&output);
+    let code = failed.code.expect("a code").as_str();
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with(&format!("fail {} {code}: ", failed.id))),
+        "{text}"
+    );
+    assert!(text.ends_with("result: invalid\n"), "{text}");
+}
+
+#[test]
+fn inputs_of_later_slices_are_passed_to_the_core_and_never_ignored() {
+    let case = Case::vector("R-001");
+    let dir = scratch("later-inputs");
+    let file = |name: &str, contents: &[u8]| {
+        let path = dir.join(name);
+        fs::write(&path, contents).expect("write");
+        path
+    };
+    let tsl = file("status.bin", b"a status list token");
+    let checkpoint = file("checkpoint.json", b"{\"checkpoint\":1}");
+    let inclusion = file("inclusion.cose", b"an inclusion receipt");
+    let attestation_a = file("a.cose", b"first attestation");
+    let attestation_b = file("b.cose", b"second attestation");
+    let policy = file("policy.json", b"{\"policy\":1}");
+    let engine = file("engine.wasm", b"\0asm");
+    let proof_a = file("p1.cbor", b"first proof");
+    let proof_b = file("p2.cbor", b"second proof");
+    let kb = file("kb.txt", b"a.key.binding\n");
+    let bundle = case.bundle();
+    let attestations: [&[u8]; 2] = [b"first attestation", b"second attestation"];
+    let proofs = [
+        SmtProof::new(b"first proof".to_vec()),
+        SmtProof::new(b"second proof".to_vec()),
+    ];
+    let argument = |path: &Path| path.to_string_lossy().into_owned();
+
+    let attempts: Vec<(&str, Vec<String>, Report)> = vec![
+        (
+            "--status-list",
+            vec!["--status-list".into(), argument(&tsl)],
+            case.core(&bundle, None, |inputs, _| {
+                inputs.status_list_token = Some(b"a status list token");
+            }),
+        ),
+        (
+            "--checkpoint",
+            vec!["--checkpoint".into(), argument(&checkpoint)],
+            case.core(&bundle, None, |inputs, _| {
+                inputs.checkpoint = Some(b"{\"checkpoint\":1}");
+            }),
+        ),
+        (
+            "--inclusion",
+            vec!["--inclusion".into(), argument(&inclusion)],
+            case.core(&bundle, None, |inputs, _| {
+                inputs.inclusion_receipt = Some(b"an inclusion receipt");
+            }),
+        ),
+        (
+            "--attestation twice",
+            vec![
+                "--attestation".into(),
+                argument(&attestation_a),
+                "--attestation".into(),
+                argument(&attestation_b),
+            ],
+            case.core(&bundle, None, |inputs, _| {
+                inputs.attestations = &attestations;
+            }),
+        ),
+        (
+            "--policy",
+            vec!["--policy".into(), argument(&policy)],
+            case.core(&bundle, None, |inputs, _| {
+                inputs.policy_document = Some(b"{\"policy\":1}");
+            }),
+        ),
+        (
+            "--policy --engine --reexecute",
+            vec![
+                "--policy".into(),
+                argument(&policy),
+                "--engine".into(),
+                argument(&engine),
+                "--reexecute".into(),
+            ],
+            case.core(&bundle, None, |inputs, _| {
+                inputs.policy_document = Some(b"{\"policy\":1}");
+            }),
+        ),
+        (
+            "--nullifier-proof twice",
+            vec![
+                "--nullifier-proof".into(),
+                argument(&proof_a),
+                "--nullifier-proof".into(),
+                argument(&proof_b),
+            ],
+            case.core(&bundle, None, |inputs, _| {
+                inputs.nullifier_proofs = &proofs;
+            }),
+        ),
+        (
+            "--kb-jwt --aud --nonce",
+            vec![
+                "--kb-jwt".into(),
+                argument(&kb),
+                "--aud".into(),
+                "https://bank.example".into(),
+                "--nonce".into(),
+                "n-0S6".into(),
+            ],
+            case.core(&bundle, None, |inputs, options| {
+                inputs.kb_jwt = Some("a.key.binding");
+                options.expected_aud = Some("https://bank.example".into());
+                options.expected_nonce = Some("n-0S6".into());
+            }),
+        ),
+    ];
+    for (flag, extra, expected) in attempts {
+        let mut args = case.args();
+        args.extend(extra.into_iter().map(OsString::from));
+        let output = run(&args);
+        assert_eq!(code(&output), 2, "{flag}: {}", stderr(&output));
+        assert_eq!(stdout(&output), expected.to_json(), "{flag}");
+        assert!(
+            expected
+                .checks
+                .iter()
+                .any(|check| check.status == CheckStatus::Unsupported),
+            "{flag}: the core says that the input is not verified"
+        );
+    }
+}
+
+#[test]
+fn disclosures_are_read_from_a_list_or_from_a_receipt_and_verified() {
+    let case = Case::vector("R-001");
+    let dir = scratch("disclosures");
+    let bundle = case.bundle();
+
+    let from_receipt = run(with(
+        &case,
+        &[
+            "--disclosures",
+            &case.input("receipt.json").to_string_lossy(),
+        ],
+    ));
+    assert_eq!(code(&from_receipt), 0, "{}", stderr(&from_receipt));
+    assert_eq!(stdout(&from_receipt), case.report().to_json());
+
+    let stray = dir.join("stray.json");
+    fs::write(&stray, "[\"WyJzYWx0IiwibmFtZSIsInZhbHVlIl0\"]").expect("write");
+    let output = run(with(&case, &["--disclosures", &stray.to_string_lossy()]));
+    assert_ne!(
+        stdout(&output),
+        case.report().to_json(),
+        "the stray disclosure is applied"
+    );
+    let supplied = [Disclosure::new("WyJzYWx0IiwibmFtZSIsInZhbHVlIl0")];
+    let core = case.core(&bundle, None, |inputs, _| {
+        inputs.disclosures = Some(&supplied);
+    });
+    assert_eq!(stdout(&output), core.to_json());
+    assert_eq!(code(&output), i32::from(core.exit_code()));
+    assert_eq!(code(&output), 1);
+    assert!(
+        stdout(&output).contains("E_DISCLOSURE_DIGEST"),
+        "{}",
+        stdout(&output)
+    );
+
+    for (what, contents) in [
+        ("a list that is not JSON", "[\"abc\""),
+        ("a number", "17"),
+        ("a list with a number in it", "[\"abc\", 1]"),
+        ("an object that is not a receipt", "{}"),
+    ] {
+        let file = dir.join("bad.json");
+        fs::write(&file, contents).expect("write");
+        let output = run(with(&case, &["--disclosures", &file.to_string_lossy()]));
+        assert_eq!(code(&output), 3, "{what}: {}", stderr(&output));
+        assert!(output.stdout.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_clock_is_taken_from_the_system_only_when_now_is_not_given() {
+    let case = Case::vector("R-001");
+    let mut args = case.args();
+    args.drain(6..8);
+    let seconds = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("a clock after 1970")
+            .as_secs()
+    };
+    let before = seconds();
+    let output = run(&args);
+    let after = seconds();
+    let bundle = case.bundle();
+    let candidates: Vec<String> = (before..=after)
+        .map(|now| {
+            let mut options = case.options();
+            options.now = now;
+            let inputs = Inputs::new(&bundle);
+            verify_receipt(
+                &fs::read(case.input("receipt.json")).expect("receipt"),
+                &inputs,
+                &options,
+            )
+            .to_json()
+        })
+        .collect();
+    assert!(
+        candidates.contains(&stdout(&output)),
+        "the report is the core's report at a time between {before} and {after}: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn files_that_cannot_be_read_are_input_errors() {
+    let case = Case::vector("R-001");
+    let dir = scratch("files");
+
+    let directory = dir.join("a-directory");
+    fs::create_dir(&directory).expect("mkdir");
+    let mut args = case.args();
+    args[1] = directory.clone().into();
+    let output = run(&args);
+    assert_eq!(
+        code(&output),
+        3,
+        "a directory as the receipt: {}",
+        stderr(&output)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr(&output).contains("a-directory"),
+        "{}",
+        stderr(&output)
+    );
+
+    let mut args = case.args();
+    args[3] = directory.into();
+    assert_eq!(code(&run(&args)), 3, "a directory as the bundle");
+
+    let oversized = dir.join("oversized.json");
+    fs::File::create(&oversized)
+        .expect("create")
+        .set_len(MAX_INPUT_BYTES + 1)
+        .expect("a sparse file");
+    let mut args = case.args();
+    args[1] = oversized.clone().into();
+    let output = run(&args);
+    assert_eq!(
+        code(&output),
+        3,
+        "an oversized receipt: {}",
+        stderr(&output)
+    );
+    assert!(stderr(&output).contains("larger"), "{}", stderr(&output));
+
+    let mut args = case.args();
+    args[3] = oversized.clone().into();
+    assert_eq!(code(&run(&args)), 3, "an oversized bundle");
+
+    let output = run(["jcs".as_ref(), oversized.as_os_str()]);
+    assert_eq!(code(&output), 3, "an oversized file to canonicalize");
+
+    let at_the_limit = dir.join("limit.json");
+    fs::File::create(&at_the_limit)
+        .expect("create")
+        .set_len(MAX_INPUT_BYTES)
+        .expect("a sparse file");
+    let mut args = case.args();
+    args[1] = at_the_limit.into();
+    let output = run(&args);
+    assert_eq!(
+        code(&output),
+        1,
+        "a receipt of the largest size that is read is judged by the core, which rejects it as too big: {}",
+        stderr(&output)
+    );
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(report["checks"][0]["code"], "E_SIZE");
+}
+
+#[test]
+fn a_receipt_that_is_not_json_is_judged_by_the_core() {
+    let case = Case::vector("R-001");
+    let dir = scratch("not-json");
+    let file = dir.join("receipt.json");
+    fs::write(&file, b"\xff\xfe not a receipt").expect("write");
+    let mut args = case.args();
+    args[1] = file.into();
+    let output = run(&args);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(report["result"], "invalid");
+    assert_eq!(report["checks"][0]["code"], "E_PARSE");
+}
+
+#[cfg(unix)]
+#[test]
+fn paths_that_are_not_utf8_are_accepted_and_reported_without_a_panic() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let case = Case::vector("R-001");
+    let dir = scratch("non-utf8");
+    let odd = dir.join(OsStr::from_bytes(b"receipt-\xff\xfe.json"));
+    fs::copy(case.input("receipt.json"), &odd).expect("copy");
+    let mut args = case.args();
+    args[1] = odd.into();
+    let output = run(&args);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(output.stdout, case.report().to_json().into_bytes());
+
+    let missing = dir.join(OsStr::from_bytes(b"missing-\xc3\x28.json"));
+    let mut args = case.args();
+    args[1] = missing.into();
+    let output = run(&args);
+    assert_eq!(code(&output), 3);
+    assert!(!stderr(&output).contains("panicked"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("missing-"), "{}", stderr(&output));
+
+    let mut args = case.args();
+    args.push("--kb-jwt".into());
+    args.push(OsStr::from_bytes(b"kb.txt").into());
+    args.push("--aud".into());
+    args.push(OsStr::from_bytes(b"bank-\xff").into());
+    args.push("--nonce".into());
+    args.push("n".into());
+    let output = run(&args);
+    assert_eq!(
+        code(&output),
+        64,
+        "a value that is not UTF-8: {}",
+        stderr(&output)
+    );
+    assert!(!stderr(&output).contains("panicked"), "{}", stderr(&output));
+
+    let output = run([OsStr::new("jcs"), OsStr::from_bytes(b"\xff\xff")]);
+    assert_eq!(code(&output), 3);
+}
+
+#[test]
+fn a_dash_is_a_file_name_and_standard_input_is_never_read() {
+    let case = Case::vector("R-001");
+    let mut args = case.args();
+    args[1] = "-".into();
+    let mut child = binary()
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+    let receipt = fs::read(case.input("receipt.json")).expect("receipt");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let _ = stdin.write_all(&receipt);
+    drop(stdin);
+    let output = child.wait_with_output().expect("the binary ends");
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn jcs_prints_the_canonical_bytes() {
+    let output = run([
+        OsStr::new("jcs"),
+        vectors().join("TV-C/C-001/input/payload.json").as_os_str(),
+    ]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        output.stdout,
+        fs::read(vectors().join("TV-C/C-001/expected/canonical.json")).expect("canonical")
+    );
+    assert!(output.stderr.is_empty());
+
+    let output = run([
+        OsStr::new("jcs"),
+        vectors().join("TV-C/C-005/input/payload.json").as_os_str(),
+    ]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output), "{\"a\":2,\"b\":1}");
+}
+
+#[test]
+fn jcs_rejects_what_the_profile_rejects_with_an_input_error() {
+    for id in ["C-003", "C-004"] {
+        let dir = vectors().join("TV-C").join(id);
+        let output = run([
+            OsStr::new("jcs"),
+            dir.join("input/payload.json").as_os_str(),
+        ]);
+        assert_eq!(code(&output), 3, "{id}: {}", stderr(&output));
+        assert!(output.stdout.is_empty(), "{id}");
+        assert!(
+            stderr(&output).contains("E_CANON"),
+            "{id}: {}",
+            stderr(&output)
+        );
+    }
+    let dir = scratch("jcs");
+    let file = dir.join("broken.json");
+    fs::write(&file, "{\"a\":").expect("write");
+    let output = run([OsStr::new("jcs"), file.as_os_str()]);
+    assert_eq!(code(&output), 3);
+    assert!(stderr(&output).contains("E_PARSE"), "{}", stderr(&output));
+}
+
+#[test]
+fn trust_show_prints_the_bundle_and_says_whether_it_is_anchored() {
+    let case = Case::vector("R-001");
+    let trust = case.input("trust.json");
+    let output = run([OsStr::new("trust"), OsStr::new("show"), trust.as_os_str()]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let shown = stdout(&output);
+    let claims = case.bundle();
+    assert!(shown.contains("profile: glemo-trust-bundle/1.0"), "{shown}");
+    assert!(
+        shown.contains(&format!("version: {}", claims.version())),
+        "{shown}"
+    );
+    assert!(shown.contains(&format!("iat: {}", claims.iat())), "{shown}");
+    assert!(shown.contains(&format!("exp: {}", claims.exp())), "{shown}");
+    assert!(
+        shown.contains(&format!(
+            "pin: {}",
+            base64url::encode(&claims.payload_hash())
+        )),
+        "{shown}"
+    );
+    assert!(shown.contains("anchored: no"), "{shown}");
+    for root in &claims.claims().root_keys {
+        assert!(shown.contains(&root.kid), "{shown}");
+    }
+
+    let output = run([
+        OsStr::new("trust"),
+        OsStr::new("show"),
+        trust.as_os_str(),
+        OsStr::new("--trust-pin"),
+        OsStr::new(&case.pin()),
+    ]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("anchored: yes"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn trust_show_exits_4_for_a_bundle_it_cannot_accept_and_3_for_a_file_it_cannot_read() {
+    let case = Case::vector("R-001");
+    let dir = scratch("trust-show");
+    let trust = case.input("trust.json");
+    let output = run([
+        OsStr::new("trust"),
+        OsStr::new("show"),
+        trust.as_os_str(),
+        OsStr::new("--trust-pin"),
+        OsStr::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+    ]);
+    assert_eq!(code(&output), 4, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+
+    let garbage = dir.join("garbage.json");
+    fs::write(&garbage, "{}").expect("write");
+    let output = run([OsStr::new("trust"), OsStr::new("show"), garbage.as_os_str()]);
+    assert_eq!(code(&output), 4, "{}", stderr(&output));
+
+    let output = run([
+        OsStr::new("trust"),
+        OsStr::new("show"),
+        dir.join("missing.json").as_os_str(),
+    ]);
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+}
+
+fn update_args(dir: &Path) -> Vec<OsString> {
+    let options: Value =
+        serde_json::from_slice(&fs::read(dir.join("input/options.json")).expect("options"))
+            .expect("options.json is JSON");
+    let mut args: Vec<OsString> = vec![
+        "trust".into(),
+        "update".into(),
+        dir.join("input/candidate.json").into(),
+        "--against".into(),
+        dir.join("input/current.json").into(),
+        "--trust-pin".into(),
+        text(&dir.join("input/pin")).trim().into(),
+        "--now".into(),
+        options["now"].as_u64().expect("now").to_string().into(),
+    ];
+    if options["historical"].as_bool().expect("historical") {
+        args.push("--historical".into());
+    }
+    args
+}
+
+#[test]
+fn trust_update_reproduces_every_trust_bundle_vector() {
+    let dirs = vector_dirs("TV-K");
+    assert_eq!(dirs.len(), 7);
+    for dir in dirs {
+        let output = run(update_args(&dir));
+        let expected = expected_exit(&dir);
+        assert_eq!(
+            code(&output),
+            expected,
+            "{}: {}",
+            dir.display(),
+            stderr(&output)
+        );
+        if expected == 0 {
+            let shown = stdout(&output);
+            let hash = text(&dir.join("expected/payload_hash"));
+            assert!(
+                shown
+                    .lines()
+                    .any(|line| line == format!("pin: {}", hash.trim())),
+                "{}: {shown}",
+                dir.display()
+            );
+            let warnings: Vec<String> = fs::read_to_string(dir.join("expected/warnings"))
+                .unwrap_or_default()
+                .lines()
+                .map(|code| format!("warning: {code}"))
+                .collect();
+            let printed: Vec<String> = shown
+                .lines()
+                .filter(|line| line.starts_with("warning: "))
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(printed, warnings, "{}", dir.display());
+            assert!(shown.starts_with("accepted\n"), "{shown}");
+            assert!(output.stderr.is_empty());
+        } else {
+            assert!(output.stdout.is_empty(), "{}", dir.display());
+            let error = text(&dir.join("expected/error"));
+            assert!(
+                stderr(&output).contains(error.trim()),
+                "{}: {}",
+                dir.display(),
+                stderr(&output)
+            );
+        }
+    }
+}
+
+#[test]
+fn trust_update_needs_a_pin_for_the_bundle_it_holds() {
+    let dir = vectors().join("TV-K/K-001");
+    let mut args = update_args(&dir);
+    args.drain(5..7);
+    let output = run(&args);
+    assert_eq!(code(&output), 4, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("--trust-pin"),
+        "{}",
+        stderr(&output)
+    );
+
+    let scratch = scratch("update");
+    let mut args = update_args(&dir);
+    args[2] = scratch.join("missing.json").into();
+    assert_eq!(code(&run(&args)), 3);
+    let mut args = update_args(&dir);
+    args[4] = scratch.join("missing.json").into();
+    assert_eq!(code(&run(&args)), 3);
+}
+
+#[test]
+fn vectors_run_passes_embedded_corpus() {
+    let output = run(["vectors", "run"]);
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    let shown = stdout(&output);
+    let lines: Vec<&str> = shown.lines().collect();
+    let total = 45 + 7 + 5 + 5;
+    assert_eq!(lines.len(), total + 1, "{shown}");
+    assert_eq!(
+        lines.last().copied(),
+        Some(format!("{total} passed, 0 failed").as_str())
+    );
+    for name in [
+        "TV-R-001",
+        "TV-R-047",
+        "TV-K-001",
+        "TV-K-007",
+        "TV-C-001",
+        "TV-C-005",
+        "fixtures/authorization-receipt-with-mandate",
+    ] {
+        assert!(
+            lines.contains(&format!("ok {name}").as_str()),
+            "{name} is listed: {shown}"
+        );
+    }
+    assert!(!shown.contains("TV-R-030"), "R-030 is deferred");
+    assert!(!shown.contains("TV-R-035"), "R-035 is deferred");
+}
+
+#[test]
+fn vectors_run_filters_by_name_with_a_glob() {
+    let output = run(["vectors", "run", "--filter", "TV-R-*"]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output).lines().count(), 45 + 1);
+    assert!(stdout(&output).ends_with("45 passed, 0 failed\n"));
+
+    let output = run(["vectors", "run", "--filter", "TV-K-00?"]);
+    assert_eq!(code(&output), 0);
+    assert!(stdout(&output).ends_with("7 passed, 0 failed\n"));
+
+    let output = run(["vectors", "run", "--filter", "TV-C-001"]);
+    assert_eq!(code(&output), 0);
+    assert_eq!(stdout(&output), "ok TV-C-001\n1 passed, 0 failed\n");
+
+    let output = run(["vectors", "run", "--filter", "fixtures/*"]);
+    assert_eq!(code(&output), 0);
+    assert!(stdout(&output).ends_with("5 passed, 0 failed\n"));
+
+    let output = run(["vectors", "run", "--filter", "TV-X-*"]);
+    assert_eq!(
+        code(&output),
+        64,
+        "a filter that matches nothing is a usage error"
+    );
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).contains("TV-X-*"), "{}", stderr(&output));
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("mkdir");
+    for entry in fs::read_dir(from).expect("read_dir") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("copy");
+        }
+    }
+}
+
+fn corrupted(name: &str) -> PathBuf {
+    let corpus = scratch(name).join("vectors");
+    copy_tree(&vectors(), &corpus);
+    corpus
+}
+
+fn run_corpus(corpus: &Path, filter: &str) -> Output {
+    run([
+        OsStr::new("vectors"),
+        OsStr::new("run"),
+        OsStr::new("--corpus"),
+        corpus.as_os_str(),
+        OsStr::new("--filter"),
+        OsStr::new(filter),
+    ])
+}
+
+#[test]
+fn vectors_run_over_a_directory_passes_the_committed_corpus() {
+    let corpus = corrupted("copy");
+    let output = run_corpus(&corpus, "*");
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+    assert!(
+        stdout(&output).ends_with("62 passed, 0 failed\n"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(stdout(&output), stdout(&run(["vectors", "run"])));
+}
+
+#[test]
+fn vectors_run_fails_when_a_vector_differs() {
+    let corpus = corrupted("differs");
+    let report = corpus.join("TV-R/R-001/expected/report.json");
+    let mut bytes = fs::read(&report).expect("report");
+    bytes[10] ^= 1;
+    fs::write(&report, bytes).expect("write");
+    let output = run_corpus(&corpus, "*");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    let shown = stdout(&output);
+    assert!(shown.contains("FAIL TV-R-001: "), "{shown}");
+    assert!(shown.contains("ok TV-R-002"), "{shown}");
+    assert!(shown.ends_with("61 passed, 1 failed\n"), "{shown}");
+}
+
+#[test]
+fn vectors_run_fails_on_each_kind_of_difference() {
+    let corpus = corrupted("kinds");
+    fs::write(corpus.join("TV-R/R-002/expected/exit_code"), "1\n").expect("write");
+    fs::write(corpus.join("TV-K/K-001/expected/payload_hash"), "AAAA\n").expect("write");
+    fs::write(corpus.join("TV-K/K-002/expected/error"), "E_REPLAY\n").expect("write");
+    fs::write(corpus.join("TV-K/K-003/expected/exit_code"), "0\n").expect("write");
+    fs::write(corpus.join("TV-K/K-005/expected/warnings"), "W_EXPIRED\n").expect("write");
+    fs::write(corpus.join("TV-C/C-001/expected/canonical.json"), "{}").expect("write");
+    fs::write(corpus.join("TV-C/C-003/expected/error"), "E_SIZE\n").expect("write");
+    fs::remove_file(corpus.join("TV-R/R-003/expected/report.json")).expect("remove");
+    let receipt = corpus.join("TV-R/R-001/input/receipt.json");
+    let mut bytes = fs::read(&receipt).expect("receipt");
+    let middle = bytes.len() / 2;
+    bytes[middle] = if bytes[middle] == b'a' { b'b' } else { b'a' };
+    fs::write(&receipt, bytes).expect("write");
+    fs::write(
+        corpus.join("fixtures/disclosure-repeated/expected/report.json"),
+        "{}",
+    )
+    .expect("write");
+
+    let output = run_corpus(&corpus, "*");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    let shown = stdout(&output);
+    for name in [
+        "TV-R-002",
+        "TV-K-001",
+        "TV-K-002",
+        "TV-K-003",
+        "TV-K-005",
+        "TV-C-001",
+        "TV-C-003",
+        "TV-R-001",
+        "TV-R-003",
+        "fixtures/disclosure-repeated",
+    ] {
+        assert!(shown.contains(&format!("FAIL {name}: ")), "{name}: {shown}");
+    }
+    assert!(shown.ends_with("52 passed, 10 failed\n"), "{shown}");
+}
+
+#[test]
+fn vectors_run_over_a_directory_that_is_not_a_corpus_is_an_input_error() {
+    let dir = scratch("empty-corpus");
+    let output = run_corpus(&dir, "*");
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    let output = run_corpus(&dir.join("missing"), "*");
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+}
+
+#[test]
+fn version_flag_prints_the_version() {
+    let output = run(["--version"]);
+    assert_eq!(code(&output), 0);
+    assert_eq!(
+        stdout(&output).trim_end(),
+        format!("glemo-verify {}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn help_lists_every_command_and_exits_zero() {
+    let output = run(["--help"]);
+    assert_eq!(code(&output), 0);
+    assert!(output.stderr.is_empty());
+    let help = stdout(&output);
+    for word in ["Usage", "receipt", "jcs", "trust", "vectors"] {
+        assert!(help.contains(word), "{word}: {help}");
+    }
+    let output = run(["receipt", "--help"]);
+    assert_eq!(code(&output), 0);
+    let help = stdout(&output);
+    for flag in [
+        "--trust",
+        "--trust-pin",
+        "--now",
+        "--skew",
+        "--historical",
+        "--strict-revocation",
+        "--prev",
+        "--format",
+        "--disclosures",
+        "--status-list",
+        "--checkpoint",
+        "--inclusion",
+        "--attestation",
+        "--policy",
+        "--engine",
+        "--reexecute",
+        "--nullifier-proof",
+        "--kb-jwt",
+        "--aud",
+        "--nonce",
+        "--require-inclusion",
+        "--require-witnessed",
+        "--require-status",
+    ] {
+        assert!(help.contains(flag), "{flag}: {help}");
+    }
+}
+
+fn unshare_flags() -> Option<&'static [&'static str]> {
+    [&["-n"][..], &["-Urn"][..]].into_iter().find(|flags| {
+        Command::new("unshare")
+            .args(*flags)
+            .arg("true")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
+#[test]
+fn no_network_syscalls() {
+    let Some(flags) = unshare_flags() else {
+        eprintln!("skipped: no network namespace can be created here (unshare -n, unshare -Urn)");
+        return;
+    };
+    let interfaces = Command::new("unshare")
+        .args(flags)
+        .args(["cat", "/proc/net/dev"])
+        .output()
+        .expect("unshare starts");
+    let listing = String::from_utf8_lossy(&interfaces.stdout);
+    let names: Vec<&str> = listing
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split(':').next())
+        .map(str::trim)
+        .collect();
+    assert!(
+        names.iter().all(|name| *name == "lo"),
+        "the namespace has no interface but loopback: {names:?}"
+    );
+
+    let case = Case::vector("R-001");
+    let mut command = Command::new("unshare");
+    command.args(flags).arg(env!("CARGO_BIN_EXE_glemo-verify"));
+    let output = command.args(case.args()).output().expect("unshare starts");
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(output.stdout, case.report().to_json().into_bytes());
+
+    let output = Command::new("unshare")
+        .args(flags)
+        .arg(env!("CARGO_BIN_EXE_glemo-verify"))
+        .args(["vectors", "run"])
+        .output()
+        .expect("unshare starts");
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+}
+
+#[test]
+fn no_networking_crate_is_in_the_dependency_tree() {
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "tree",
+            "--package",
+            "glemo-verify",
+            "--edges",
+            "normal,build",
+            "--target",
+            "all",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+            "--locked",
+            "--offline",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("cargo starts");
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let tree = stdout(&output);
+    let names: Vec<&str> = tree
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert!(
+        names.contains(&"clap"),
+        "the tree is the one of the binary: {names:?}"
+    );
+    assert!(names.contains(&"glemo-verify-core"), "{names:?}");
+    for banned in [
+        "async-std",
+        "attohttpc",
+        "curl",
+        "curl-sys",
+        "h2",
+        "hickory-resolver",
+        "http",
+        "hyper",
+        "hyper-util",
+        "isahc",
+        "mio",
+        "minreq",
+        "native-tls",
+        "openssl",
+        "openssl-sys",
+        "reqwest",
+        "rustls",
+        "smol",
+        "socket2",
+        "surf",
+        "tiny_http",
+        "tokio",
+        "tungstenite",
+        "ureq",
+        "url",
+        "webpki",
+    ] {
+        assert!(
+            !names.contains(&banned),
+            "{banned} is in the dependency tree"
+        );
+    }
+}
+
+#[test]
+fn no_networking_api_is_used_by_the_sources() {
+    let mut sources = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("build.rs")];
+    let mut pending = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                sources.push(path);
+            }
+        }
+    }
+    assert!(sources.len() >= 6, "the sources are found: {sources:?}");
+    for source in sources {
+        let contents = text(&source);
+        for api in [
+            "std::net",
+            "TcpStream",
+            "TcpListener",
+            "UdpSocket",
+            "ToSocketAddrs",
+            "UnixStream",
+            "UnixListener",
+            "UnixDatagram",
+            "libc::socket",
+        ] {
+            assert!(!contents.contains(api), "{} uses {api}", source.display());
+        }
+    }
+}

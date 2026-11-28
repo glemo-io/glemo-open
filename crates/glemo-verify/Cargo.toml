@@ -13,5 +13,9 @@ categories = ["command-line-utilities", "cryptography"]
 [dependencies]
 glemo-verify-core = { workspace = true, features = ["std"] }
 
+[dev-dependencies]
+glemo-formats = { workspace = true, features = ["std"] }
+serde_json = { version = "1.0.154", features = ["std"] }
+
 [lints]
 workspace = true
