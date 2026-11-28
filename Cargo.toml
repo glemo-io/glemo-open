@@ -16,6 +16,7 @@ repository = "https://github.com/glemo-io/glemo-open"
 readme = "README.md"
 
 [workspace.dependencies]
+glemo-formats = { version = "0.1.0", path = "crates/glemo-formats", default-features = false }
 glemo-verify-core = { version = "0.1.0", path = "crates/glemo-verify-core", default-features = false }
 
 [profile.release]
