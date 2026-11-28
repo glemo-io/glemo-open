@@ -675,7 +675,7 @@ impl Run {
         opts: &VerifyOptions,
     ) -> Flow {
         let header = envelope.unprotected();
-        self.disclosures(envelope, inputs)?;
+        self.disclosures(envelope, inputs, opts)?;
 
         if inputs.kb_jwt.is_some() || header.kb_jwt().is_some() {
             self.unsupported("key_binding", "the key-binding JWT");
@@ -777,7 +777,12 @@ impl Run {
     }
 
     /// Step 8.
-    fn disclosures(&mut self, envelope: &Envelope, inputs: &Inputs<'_>) -> Flow {
+    fn disclosures(
+        &mut self,
+        envelope: &Envelope,
+        inputs: &Inputs<'_>,
+        opts: &VerifyOptions,
+    ) -> Flow {
         const ID: &str = "disclosures";
         let carried = envelope.unprotected().disclosures().unwrap_or(&[]);
         let supplied: Vec<&str> = inputs
@@ -790,18 +795,16 @@ impl Run {
             Ok(texts) => texts,
             Err(rejection) => return Err(self.fail(ID, rejection.code, rejection.detail)),
         };
-        if texts.is_empty() {
-            self.skip(ID, None, "no disclosures were given");
-            return Ok(());
-        }
         let Some(root) = self.claims.take() else {
             return Err(self.fail(ID, Code::Parse, "the payload is not available"));
         };
-        match disclosure::apply(&root, &texts) {
+        match disclosure::apply(&root, &texts, u64::from(opts.max_skew)) {
             Ok(applied) => {
                 self.claims = Some(applied.claims);
                 let count = texts.len();
-                if applied.short_salt {
+                if count == 0 {
+                    self.skip(ID, None, "no disclosures were given");
+                } else if applied.short_salt {
                     self.warn(
                         ID,
                         Code::SaltShort,

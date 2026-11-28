@@ -5,13 +5,14 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use glemo_formats::claims::{Agent, Authorization, Delegator, Finding, Posture, is_pseudonym};
+use glemo_formats::claims::Claims;
 use glemo_formats::json::{self, Value};
 use glemo_formats::{Code, base64url};
 use sha2::{Digest, Sha256};
 
 const MAX_NESTING: usize = 32;
 const MIN_SALT_BYTES: usize = 16;
+const TOP_LEVEL_DISCLOSABLE: [&str; 5] = ["sub", "agent", "delegator", "posture", "authorization"];
 
 /// Why the disclosures were rejected.
 pub(crate) struct Rejection {
@@ -80,11 +81,16 @@ pub(crate) fn merge<'a>(
 /// Checks `texts` against the digests in `root` and applies them.
 ///
 /// Every disclosure is the base64url text of a JSON array of 3 elements for a member of an object or 2 for an element
-/// of an array; its digest, the SHA-256 of the text, appears exactly once among the `_sd` arrays and the `"..."`
-/// placeholders of the payload and of the disclosed values; the name it discloses does not collide with a member that
-/// is already there; and a disclosed value is valid as the claim it discloses. `_sd`, `_sd_alg` and `"..."` do not
-/// appear in the result.
-pub(crate) fn apply(root: &Value, texts: &[&str]) -> Result<Applied, Rejection> {
+/// of an array; its digest, the SHA-256 of the text, appears exactly once among the `_sd` arrays of the payload, and
+/// no digest of the payload, disclosed or not, appears twice. A disclosure is allowed only where the profile has one:
+/// the claims `sub`, `agent`, `delegator`, `posture` and `authorization` of the top level and the `value` of a
+/// selector; `_sd` and `"..."` anywhere else are `E_SCHEMA`, with or without a disclosure. The name does not collide
+/// with a member that is already there. `_sd`, `_sd_alg` and `"..."` do not appear in the result, which is the payload
+/// with the disclosed values in place, with no disclosure at all as well.
+///
+/// The claims that result are validated as step 3 validates a payload, with the disclosed claims in the clear, so that
+/// a claim obeys the same rules, the ones of its kind included, whether it is plain or disclosed.
+pub(crate) fn apply(root: &Value, texts: &[&str], max_skew: u64) -> Result<Applied, Rejection> {
     let mut disclosures = BTreeMap::new();
     let mut short_salt = false;
     for text in texts {
@@ -92,9 +98,11 @@ pub(crate) fn apply(root: &Value, texts: &[&str]) -> Result<Applied, Rejection> 
         short_salt |= short;
         disclosures.insert(digest, disclosure);
     }
+    no_digest_repeats(root)?;
     let mut run = Run {
         disclosures,
         used: BTreeSet::new(),
+        top: Vec::new(),
     };
     let claims = run.rebuild(root, Site::Top, 1)?;
     if run.used.len() != run.disclosures.len() {
@@ -103,7 +111,68 @@ pub(crate) fn apply(root: &Value, texts: &[&str]) -> Result<Applied, Rejection> 
             "a disclosure has no digest in the payload",
         );
     }
+    let mut plain = root.clone();
+    if let Value::Object(members) = &mut plain {
+        members.extend(run.top);
+    }
+    if let Err(findings) = Claims::from_value_with_skew(&plain, max_skew) {
+        let first = findings.first();
+        return reject(
+            first.map_or(Code::Schema, |finding| finding.code),
+            format!(
+                "{}: {}",
+                first.map_or("", |finding| finding.path.as_str()),
+                first.map_or("a disclosed claim is not valid", |finding| finding.detail)
+            ),
+        );
+    }
     Ok(Applied { claims, short_salt })
+}
+
+/// The digests of the payload, those of the `_sd` arrays and those of the `"..."` placeholders, each appear once.
+fn no_digest_repeats(root: &Value) -> Result<(), Rejection> {
+    let repeated = || {
+        reject(
+            Code::DisclosureDigest,
+            "a digest appears more than once in the payload",
+        )
+    };
+    let mut seen = BTreeSet::new();
+    let mut pending = Vec::from([root]);
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Object(members) => {
+                for (name, member) in members {
+                    match (name.as_str(), member) {
+                        ("_sd", Value::Array(listed)) => {
+                            for digest in listed {
+                                if let Value::String(digest) = digest {
+                                    if !seen.insert(digest.as_str()) {
+                                        return repeated();
+                                    }
+                                }
+                            }
+                        }
+                        _ => pending.push(member),
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    match placeholder(item) {
+                        Some(digest) => {
+                            if !seen.insert(digest) {
+                                return repeated();
+                            }
+                        }
+                        None => pending.push(item),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn read(text: &str) -> Result<(String, Disclosure, bool), Rejection> {
@@ -149,6 +218,8 @@ fn read(text: &str) -> Result<(String, Disclosure, bool), Rejection> {
 struct Run {
     disclosures: BTreeMap<String, Disclosure>,
     used: BTreeSet<String>,
+    /// The values disclosed at the top level, by name, to validate them as plain claims.
+    top: Vec<(String, Value)>,
 }
 
 impl Run {
@@ -176,18 +247,11 @@ impl Run {
                 }
                 let mut out = Vec::new();
                 for item in items {
-                    if let Some(digest) = placeholder(item) {
-                        if let Some(disclosure) = self.take(digest)? {
-                            if disclosure.name.is_some() {
-                                return reject(
-                                    Code::DisclosureDigest,
-                                    "an object disclosure for an array element",
-                                );
-                            }
-                            let value = disclosure.value.clone();
-                            out.push(self.rebuild(&value, Site::Other, depth + 1)?);
-                        }
-                        continue;
+                    if placeholder(item).is_some() {
+                        return reject(
+                            Code::Schema,
+                            "an array element disclosure is not allowed: the profile has none",
+                        );
                     }
                     let child = match site {
                         Site::EvidenceList => Site::EvidenceItem,
@@ -223,7 +287,7 @@ impl Run {
         let Some(digests) = members.get("_sd") else {
             return Ok(Value::Object(out));
         };
-        if site == Site::Other {
+        if !matches!(site, Site::Top | Site::Selector) {
             return reject(
                 Code::Schema,
                 "_sd is allowed only at the top level and in a selector",
@@ -254,6 +318,9 @@ impl Run {
             }
             let value = self.rebuild(&value, Site::Other, depth + 1)?;
             check(site, &name, &value, &out)?;
+            if site == Site::Top {
+                self.top.push((name.clone(), value.clone()));
+            }
             out.insert(name, value);
         }
         Ok(Value::Object(out))
@@ -271,35 +338,17 @@ fn placeholder(item: &Value) -> Option<&str> {
     }
 }
 
-/// The disclosed `value` of `name`, valid as the claim it discloses.
+/// Whether the profile has a disclosure of `name` at `site`, and for a selector value whether it fits the `type`.
+///
+/// The disclosed claims of the top level are validated as plain claims afterwards, with the rest of the payload.
 fn check(
     site: Site,
     name: &str,
     value: &Value,
     siblings: &BTreeMap<String, Value>,
 ) -> Result<(), Rejection> {
-    let findings = |found: Vec<Finding>| {
-        let first = found.first();
-        reject(
-            first.map_or(Code::Schema, |finding| finding.code),
-            format!(
-                "{name}{}: {}",
-                first.map_or(String::new(), |finding| finding.path.clone()),
-                first.map_or("is not valid", |finding| finding.detail)
-            ),
-        )
-    };
     match (site, name) {
-        (Site::Top, "sub") => match value {
-            Value::String(text) if is_pseudonym(text) => Ok(()),
-            _ => reject(Code::Schema, "sub is not a pseudonym of the profile"),
-        },
-        (Site::Top, "agent") => Agent::from_value(value).map(drop).or_else(findings),
-        (Site::Top, "delegator") => Delegator::from_value(value).map(drop).or_else(findings),
-        (Site::Top, "posture") => Posture::from_value(value).map(drop).or_else(findings),
-        (Site::Top, "authorization") => {
-            Authorization::from_value(value).map(drop).or_else(findings)
-        }
+        (Site::Top, name) if TOP_LEVEL_DISCLOSABLE.contains(&name) => Ok(()),
         (Site::Selector, "value") => {
             let fits = match (siblings.get("type"), value) {
                 (Some(Value::String(kind)), Value::Int(_)) => kind == "integer",
@@ -365,12 +414,18 @@ mod tests {
             .as_bytes(),
         )
         .expect("JSON");
-        let applied = apply(&root, &[disclosure.as_str()]).ok().expect("applied");
+        let (digest, parsed, short) = read(&disclosure).ok().expect("a disclosure");
+        let mut run = Run {
+            disclosures: BTreeMap::from([(digest, parsed)]),
+            used: BTreeSet::new(),
+            top: Vec::new(),
+        };
+        let claims = run.rebuild(&root, Site::Top, 1).ok().expect("applied");
         let expected = json::parse(
             br#"{"a":1,"posture":{"risk_state":"normal","signals_hash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}"#,
         )
         .expect("JSON");
-        assert_eq!(applied.claims, expected);
-        assert!(!applied.short_salt);
+        assert_eq!(claims, expected);
+        assert!(!short);
     }
 }
