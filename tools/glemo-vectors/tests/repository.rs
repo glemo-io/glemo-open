@@ -252,3 +252,23 @@ fn the_weekly_mutation_run_allows_each_mutant_the_timeout_of_the_last_full_run()
         "{runs:?}"
     );
 }
+
+#[test]
+fn every_excluded_glob_is_named_in_mutants_equivalent() {
+    let config = read(".cargo/mutants.toml");
+    let line = config
+        .lines()
+        .find_map(|line| line.strip_prefix("exclude_globs = ["))
+        .expect("exclude_globs");
+    let globs: Vec<&str> = line
+        .trim_end_matches(']')
+        .split(',')
+        .map(|glob| glob.trim().trim_matches('"'))
+        .filter(|glob| !glob.is_empty())
+        .collect();
+    assert_eq!(globs, ["**/kani.rs"]);
+    let text = read("mutants-equivalent.md");
+    for glob in globs {
+        assert!(text.contains(&format!("`{glob}`")), "{glob}");
+    }
+}
