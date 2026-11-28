@@ -885,3 +885,131 @@ fn no_input_makes_the_verifier_panic() {
         );
     }
 }
+
+fn claims_of(report: &Report) -> Value {
+    serde_json::from_str::<Value>(&report.to_json()).expect("JSON")["claims"].clone()
+}
+
+fn without_header(receipt: &[u8]) -> Vec<u8> {
+    let mut object: Value = serde_json::from_slice(receipt).expect("a receipt");
+    object["signatures"][0]
+        .as_object_mut()
+        .expect("a signature")
+        .remove("header");
+    serde_json::to_vec(&object).expect("JSON")
+}
+
+#[test]
+fn the_claims_have_the_same_shape_with_or_without_disclosures() {
+    let vector = case("R-001");
+    let mut empty = case("R-001");
+    empty.receipt = with_header_disclosures(&vector.receipt, &[]);
+    let mut absent = case("R-001");
+    absent.receipt = without_header(&vector.receipt);
+    for (name, case) in [("empty list", &empty), ("no header", &absent)] {
+        let report = run(case);
+        assert_eq!(report.result, Result3::Valid, "{name}");
+        let claims = claims_of(&report);
+        assert!(claims.get("_sd").is_none(), "{name}: _sd");
+        assert!(claims.get("_sd_alg").is_none(), "{name}: _sd_alg");
+        assert!(claims.get("sub").is_none(), "{name}: nothing is disclosed");
+        let selector = &claims["evidence"][0]["selectors"][0];
+        assert!(
+            selector.get("_sd").is_none() && selector.get("value").is_none(),
+            "{name}"
+        );
+    }
+    let disclosed = claims_of(&run(&vector));
+    let withheld = claims_of(&run(&empty));
+    let strip = |mut claims: Value| {
+        claims.as_object_mut().expect("an object").remove("sub");
+        for source in claims["evidence"].as_array_mut().expect("evidence") {
+            for selector in source["selectors"].as_array_mut().expect("selectors") {
+                selector
+                    .as_object_mut()
+                    .expect("a selector")
+                    .remove("value");
+            }
+        }
+        claims
+    };
+    assert_eq!(strip(disclosed), strip(withheld.clone()));
+    assert_eq!(strip(withheld.clone()), withheld);
+}
+
+/// Every single-bit flip of the unprotected header of R-001 is either rejected or turns the name of the `header` or of
+/// its `disclosures` member into another name, which is the holder withholding the disclosures; no flip discloses
+/// another value, and none leaves the disclosures applied with different content.
+#[test]
+fn every_single_bit_flip_of_the_unprotected_header_is_rejected_or_an_equivalence() {
+    let vector = case("R-001");
+    let baseline = claims_of(&run(&vector));
+    let mut withheld_case = case("R-001");
+    withheld_case.receipt = with_header_disclosures(&vector.receipt, &[]);
+    let withheld = claims_of(&run(&withheld_case));
+    assert_ne!(baseline, withheld);
+
+    let start = vector
+        .receipt
+        .windows(10)
+        .position(|window| window == b"\"header\":{")
+        .expect("the header")
+        + 9;
+    let end = start
+        + vector.receipt[start..]
+            .iter()
+            .position(|byte| *byte == b'}')
+            .expect("the end of the header");
+    let (mut rejected, mut applied, mut dropped) = (0, 0, 0);
+    let mut copy = case("R-001");
+    for position in start..=end {
+        for bit in 0..8 {
+            let mut bytes = vector.receipt.clone();
+            bytes[position] ^= 1 << bit;
+            copy.receipt = bytes;
+            let report = run(&copy);
+            if report.result != Result3::Valid {
+                rejected += 1;
+                continue;
+            }
+            let claims = claims_of(&report);
+            match step(&report, "disclosures").status {
+                CheckStatus::Pass => {
+                    assert_eq!(claims, baseline, "{position}:{bit} discloses other values");
+                    applied += 1;
+                }
+                CheckStatus::Skipped => {
+                    assert_eq!(claims, withheld, "{position}:{bit} is not a withholding");
+                    assert!(
+                        (start + 2..=start + 12).contains(&position),
+                        "{position}:{bit} is not in the letters of the member name disclosures"
+                    );
+                    dropped += 1;
+                }
+                other => panic!("{position}:{bit}: {other:?}"),
+            }
+        }
+    }
+    let name = start - 8..start - 2;
+    assert_eq!(&vector.receipt[name.clone()], b"header");
+    for position in name {
+        for bit in 0..8 {
+            let mut bytes = vector.receipt.clone();
+            bytes[position] ^= 1 << bit;
+            copy.receipt = bytes;
+            let report = run(&copy);
+            if report.result == Result3::Valid {
+                assert_eq!(claims_of(&report), withheld, "{position}:{bit}");
+                dropped += 1;
+            } else {
+                rejected += 1;
+            }
+        }
+    }
+    assert!(rejected > 1_000, "{rejected}");
+    assert!(
+        dropped > 0,
+        "a flip of a member name withholds the disclosures"
+    );
+    println!("rejected {rejected}, withheld {dropped}, applied {applied}");
+}

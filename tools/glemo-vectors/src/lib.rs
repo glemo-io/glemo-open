@@ -20,6 +20,8 @@ mod receipt;
 mod tv_c;
 mod tv_k;
 mod tv_r;
+#[cfg(test)]
+mod variants;
 
 pub use corpus::{Corpus, Difference, OWNED, dir_tree_hash, read_owned};
 
