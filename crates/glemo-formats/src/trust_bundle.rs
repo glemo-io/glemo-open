@@ -34,6 +34,21 @@ pub const MAX_LIFETIME: u64 = 90 * 24 * 60 * 60;
 const PROFILE_PREFIX: &str = "glemo-trust-bundle/";
 const MAX_LABEL_BYTES: usize = 256;
 const FORBIDDEN: [&str; 3] = ["x5c", "jku", "jwk"];
+const UNDERSTOOD: [&str; 13] = [
+    "profile",
+    "version",
+    "iat",
+    "exp",
+    "root_keys",
+    "issuers",
+    "logs",
+    "witnesses",
+    "witness_policy",
+    "attestors",
+    "status_list_issuers",
+    "verifier_releases",
+    "deciders",
+];
 
 type Members = BTreeMap<String, Value>;
 
@@ -311,6 +326,29 @@ fn unprotected_header(
     Ok(())
 }
 
+/// A value of a closed list that a later minor version of the profile may extend (profile section 1.4).
+///
+/// A name this crate does not know is kept as written, so a bundle that lists it is still accepted and only what
+/// depends on the name fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Extensible<T> {
+    /// A value of the list this crate implements.
+    Known(T),
+    /// A name of a later minor version.
+    Other(String),
+}
+
+impl<T> Extensible<T> {
+    /// The value if this crate knows it.
+    #[must_use]
+    pub const fn known(&self) -> Option<&T> {
+        match self {
+            Self::Known(value) => Some(value),
+            Self::Other(_) => None,
+        }
+    }
+}
+
 /// An entry of `root_keys`: a key that signs trust bundles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -329,8 +367,9 @@ pub struct RootKey {
 pub struct Key {
     /// The RFC 7638 thumbprint of the key, as written.
     pub kid: String,
-    /// The algorithm of the key.
-    pub alg: Alg,
+    /// The algorithm of the key, as written. A name that this crate does not know is kept when the profile minor
+    /// version is above 0.
+    pub alg: Extensible<Alg>,
     /// The public key as a JWK.
     pub jwk: Value,
     /// The first second at which the key is valid, in NumericDate seconds.
@@ -396,7 +435,7 @@ pub struct AttestorKey {
     /// The attestor key and its validity.
     pub key: Key,
     /// The role of the attestor.
-    pub role: AttestorRole,
+    pub role: Extensible<AttestorRole>,
     /// The operator running it.
     pub operator: String,
     /// The environment it runs in and the hash of its measurements.
@@ -465,43 +504,26 @@ pub struct BundleClaims {
     pub status_list_issuers: Vec<StatusListIssuer>,
     /// The releases of the verifier.
     pub verifier_releases: Vec<VerifierRelease>,
-    /// The operators that sign decisions and their keys.
+    /// The operators that sign decisions and their keys; empty if the bundle has no `deciders` member.
     pub deciders: Vec<Decider>,
+    /// The members of the payload that this crate does not know, kept as written.
+    pub unknown: BTreeMap<String, Value>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
-    Root,
-    Issuer,
-    Log,
-    Witness,
-    Attestor,
-    Status,
-    Release,
-    Decider,
+struct State {
+    minor: u32,
+    seen: BTreeSet<String>,
 }
 
-struct Roles {
-    seen: BTreeMap<String, Role>,
-}
-
-impl Roles {
-    fn claim(
-        &mut self,
-        kid: &str,
-        role: Role,
-        list: &mut BTreeSet<String>,
-        at: &str,
-    ) -> Result<(), BundleError> {
-        let at = format!("{at}/kid");
-        if !list.insert(kid.into()) {
-            return schema(&at, "the kid is listed twice in this list");
-        }
-        match self.seen.insert(kid.into(), role) {
-            Some(other) if other != role => {
-                schema(&at, "the kid is already the key of another role")
-            }
-            _ => Ok(()),
+impl State {
+    fn claim(&mut self, kid: &str, at: &str) -> Result<(), BundleError> {
+        if self.seen.insert(kid.into()) {
+            Ok(())
+        } else {
+            schema(
+                &format!("{at}/kid"),
+                "the kid is already listed in the bundle",
+            )
         }
     }
 }
@@ -509,11 +531,12 @@ impl Roles {
 impl BundleClaims {
     /// Reads the payload of a trust bundle.
     ///
-    /// `payload` must be the exact JCS serialization of the claims. Members the profile does not define are ignored,
-    /// and so is a minor version above 0, as profile section 1.4 requires. Names are unique within their list, a
-    /// `kid` belongs to one role only, and `exp` is after `iat` and at most [`MAX_LIFETIME`] after it. Every member
-    /// of section 3.3.2 is required; a list may be empty, except `root_keys`, which holds a key of each algorithm
-    /// that signs a bundle.
+    /// `payload` must be the exact JCS serialization of the claims. Members the profile does not define are kept in
+    /// [`BundleClaims::unknown`] and otherwise ignored; so are the algorithms and attestor roles that a minor version
+    /// above 0 adds, which are kept as [`Extensible::Other`]. In minor version 0 such a name is an error. A root key is
+    /// always ES256 or ML-DSA-65. Names are unique within their list, a `kid` appears once in the whole bundle, and
+    /// `exp` is after `iat` and at most [`MAX_LIFETIME`] after it. Every member of section 3.3.2 is required except
+    /// `deciders`; a list may be empty, except `root_keys`, which holds a key of each algorithm that signs a bundle.
     ///
     /// # Errors
     ///
@@ -521,8 +544,10 @@ impl BundleClaims {
     ///
     /// - [`Code::Parse`] or [`Code::Canon`] if the bytes are not strict JSON or not its canonical form.
     /// - [`Code::ProfileUnsupported`] if `profile` is not `glemo-trust-bundle/1.N`.
-    /// - [`Code::AlgNotAllowed`] for a key `alg` outside the closed list of profile section 3.1.2.
-    /// - [`Code::EnumUnknown`] for an attestor `role` that the profile does not define.
+    /// - [`Code::AlgNotAllowed`] for a root key `alg` other than ES256 and ML-DSA-65, or for another key `alg` outside
+    ///   the closed list of profile section 3.1.2 when the profile minor version is 0.
+    /// - [`Code::EnumUnknown`] for an attestor `role` that the profile does not define, when the profile minor version
+    ///   is 0.
     /// - [`Code::Schema`] for any other violation of the rules above, with the JSON Pointer of the member.
     pub fn parse(payload: &[u8]) -> Result<Self, BundleError> {
         let value = match jcs::parse_canonical(payload) {
@@ -539,10 +564,11 @@ impl BundleClaims {
         if exp <= iat || exp - iat > MAX_LIFETIME {
             return schema("/exp", "exp must be after iat and at most 90 days after it");
         }
-        let mut roles = Roles {
-            seen: BTreeMap::new(),
+        let mut state = State {
+            minor: profile_minor,
+            seen: BTreeSet::new(),
         };
-        let root_keys = root_keys(required(members, "root_keys", "")?, &mut roles)?;
+        let root_keys = root_keys(required(members, "root_keys", "")?, &mut state)?;
         let issuers = list(
             required(members, "issuers", "")?,
             "/issuers",
@@ -553,9 +579,8 @@ impl BundleClaims {
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
-                    Role::Issuer,
                     true,
-                    &mut roles,
+                    &mut state,
                 )?;
                 Ok(Issuer { iss, keys })
             },
@@ -571,9 +596,8 @@ impl BundleClaims {
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
-                    Role::Log,
                     false,
-                    &mut roles,
+                    &mut state,
                 )?;
                 let max_merge_delay = positive(
                     required(members, "max_merge_delay", at)?,
@@ -602,15 +626,14 @@ impl BundleClaims {
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
-                    Role::Witness,
                     false,
-                    &mut roles,
+                    &mut state,
                 )?;
                 Ok(Witness { id, keys })
             },
         )?;
         let witness_policy = witness_policy(required(members, "witness_policy", "")?, &witnesses)?;
-        let attestors = attestors(required(members, "attestors", "")?, &mut roles)?;
+        let attestors = attestors(required(members, "attestors", "")?, &mut state)?;
         let status_list_issuers = list(
             required(members, "status_list_issuers", "")?,
             "/status_list_issuers",
@@ -628,9 +651,8 @@ impl BundleClaims {
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
-                    Role::Status,
                     false,
-                    &mut roles,
+                    &mut state,
                 )?;
                 Ok(StatusListIssuer {
                     iss,
@@ -652,13 +674,7 @@ impl BundleClaims {
                 )?;
                 let keys = match members.get("keys") {
                     None => Vec::new(),
-                    Some(keys) => key_list(
-                        keys,
-                        &format!("{at}/keys"),
-                        Role::Release,
-                        false,
-                        &mut roles,
-                    )?,
+                    Some(keys) => key_list(keys, &format!("{at}/keys"), false, &mut state)?,
                 };
                 Ok(VerifierRelease {
                     version,
@@ -668,7 +684,7 @@ impl BundleClaims {
             },
         )?;
         let deciders = list(
-            required(members, "deciders", "")?,
+            members.get("deciders").unwrap_or(&Value::Array(Vec::new())),
             "/deciders",
             |value, at, names| {
                 let members = object(value, at)?;
@@ -680,9 +696,8 @@ impl BundleClaims {
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
-                    Role::Decider,
                     false,
-                    &mut roles,
+                    &mut state,
                 )?;
                 Ok(Decider { operator_id, keys })
             },
@@ -701,6 +716,11 @@ impl BundleClaims {
             status_list_issuers,
             verifier_releases,
             deciders,
+            unknown: members
+                .iter()
+                .filter(|(name, _)| !UNDERSTOOD.contains(&name.as_str()))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
         })
     }
 }
@@ -834,9 +854,18 @@ fn kid(value: &Value, at: &str) -> Result<String, BundleError> {
     }
 }
 
-fn alg(value: &Value, at: &str) -> Result<Alg, BundleError> {
+fn root_alg(value: &Value, at: &str) -> Result<Alg, BundleError> {
     match text(value, at)?.parse() {
-        Ok(alg) => Ok(alg),
+        Ok(alg @ (Alg::Es256 | Alg::MlDsa65)) => Ok(alg),
+        _ => fail(Code::AlgNotAllowed, at, "a root key is ES256 or ML-DSA-65"),
+    }
+}
+
+fn key_alg(value: &Value, at: &str, minor: u32) -> Result<Extensible<Alg>, BundleError> {
+    let name = text(value, at)?;
+    match name.parse() {
+        Ok(alg) => Ok(Extensible::Known(alg)),
+        Err(_) if minor > 0 && !name.is_empty() => Ok(Extensible::Other(name.into())),
         Err(_) => fail(Code::AlgNotAllowed, at, "alg is not in the closed list"),
     }
 }
@@ -845,8 +874,7 @@ fn jwk(value: &Value, at: &str) -> Result<Value, BundleError> {
     object(value, at).map(|_| value.clone())
 }
 
-fn root_keys(value: &Value, roles: &mut Roles) -> Result<Vec<RootKey>, BundleError> {
-    let mut listed = BTreeSet::new();
+fn root_keys(value: &Value, state: &mut State) -> Result<Vec<RootKey>, BundleError> {
     let keys = array(value, "/root_keys")?
         .iter()
         .enumerate()
@@ -854,8 +882,8 @@ fn root_keys(value: &Value, roles: &mut Roles) -> Result<Vec<RootKey>, BundleErr
             let at = format!("/root_keys/{index}");
             let members = object(value, &at)?;
             let kid = kid(required(members, "kid", &at)?, &format!("{at}/kid"))?;
-            roles.claim(&kid, Role::Root, &mut listed, &at)?;
-            let alg = alg(required(members, "alg", &at)?, &format!("{at}/alg"))?;
+            state.claim(&kid, &at)?;
+            let alg = root_alg(required(members, "alg", &at)?, &format!("{at}/alg"))?;
             let jwk = jwk(required(members, "jwk", &at)?, &format!("{at}/jwk"))?;
             Ok(RootKey { kid, alg, jwk })
         })
@@ -874,50 +902,32 @@ fn root_keys(value: &Value, roles: &mut Roles) -> Result<Vec<RootKey>, BundleErr
 fn key_list(
     value: &Value,
     at: &str,
-    role: Role,
     require_leaf: bool,
-    roles: &mut Roles,
+    state: &mut State,
 ) -> Result<Vec<Key>, BundleError> {
-    let mut listed = BTreeSet::new();
     array(value, at)?
         .iter()
         .enumerate()
         .map(|(index, value)| {
-            key(
-                value,
-                &format!("{at}/{index}"),
-                role,
-                require_leaf,
-                roles,
-                &mut listed,
-            )
+            let at = format!("{at}/{index}");
+            key_members(object(value, &at)?, &at, require_leaf, state)
         })
         .collect()
-}
-
-fn key(
-    value: &Value,
-    at: &str,
-    role: Role,
-    require_leaf: bool,
-    roles: &mut Roles,
-    listed: &mut BTreeSet<String>,
-) -> Result<Key, BundleError> {
-    let members = object(value, at)?;
-    key_members(members, at, role, require_leaf, roles, listed)
 }
 
 fn key_members(
     members: &Members,
     at: &str,
-    role: Role,
     require_leaf: bool,
-    roles: &mut Roles,
-    listed: &mut BTreeSet<String>,
+    state: &mut State,
 ) -> Result<Key, BundleError> {
     let kid = kid(required(members, "kid", at)?, &format!("{at}/kid"))?;
-    roles.claim(&kid, role, listed, at)?;
-    let alg = alg(required(members, "alg", at)?, &format!("{at}/alg"))?;
+    state.claim(&kid, at)?;
+    let alg = key_alg(
+        required(members, "alg", at)?,
+        &format!("{at}/alg"),
+        state.minor,
+    )?;
     let jwk = jwk(required(members, "jwk", at)?, &format!("{at}/jwk"))?;
     let nbf = uint(required(members, "nbf", at)?, &format!("{at}/nbf"))?;
     let exp = uint(required(members, "exp", at)?, &format!("{at}/exp"))?;
@@ -979,19 +989,20 @@ fn witness_policy(value: &Value, witnesses: &[Witness]) -> Result<WitnessPolicy,
     }
 }
 
-fn attestors(value: &Value, roles: &mut Roles) -> Result<Vec<AttestorKey>, BundleError> {
-    let mut listed = BTreeSet::new();
+fn attestors(value: &Value, state: &mut State) -> Result<Vec<AttestorKey>, BundleError> {
     array(value, "/attestors")?
         .iter()
         .enumerate()
         .map(|(index, value)| {
             let at = format!("/attestors/{index}");
             let members = object(value, &at)?;
-            let key = key_members(members, &at, Role::Attestor, false, roles, &mut listed)?;
+            let key = key_members(members, &at, false, state)?;
             let role_at = format!("{at}/role");
             let name = text(required(members, "role", &at)?, &role_at)?;
-            let Some(role) = AttestorRole::from_text(name) else {
-                return fail(Code::EnumUnknown, &role_at, "not a role of the profile");
+            let role = match AttestorRole::from_text(name) {
+                Some(role) => Extensible::Known(role),
+                None if state.minor > 0 && !name.is_empty() => Extensible::Other(name.into()),
+                None => return fail(Code::EnumUnknown, &role_at, "not a role of the profile"),
             };
             let operator = label(
                 required(members, "operator", &at)?,

@@ -5,17 +5,19 @@
 //! signed it ([`TrustBundle::verify_chain`]). Nothing here reads the network or a clock: `now` is an argument.
 //!
 //! The keys of a bundle are loaded once, when it is accepted: every `kid` is the RFC 7638 thumbprint of its `jwk` and
-//! every `alg` is the algorithm of its `jwk`, so a lookup returns a [`PublicKey`] that is ready to verify with.
+//! every `alg` is the algorithm of its `jwk`, so a lookup returns a [`PublicKey`] that is ready to verify with. A key
+//! of an algorithm this verifier does not implement, `EdDSA` or one that a later minor version adds, is listed without
+//! being loaded, and only what depends on that key fails.
 
-use crate::sig::{Es256, MlDsa65, PublicKey, SignatureBackend, thumbprint};
-use alloc::collections::BTreeMap;
+use crate::sig::{Es256, MlDsa65, PublicKey, SigError, SignatureBackend, thumbprint};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use glemo_formats::claims::DEFAULT_MAX_SKEW;
 use glemo_formats::header::Alg;
 use glemo_formats::trust_bundle::{
-    AttestorKey, BundleClaims, BundleEnvelope, BundleError, Key, RootKey,
+    AttestorKey, BundleClaims, BundleEnvelope, BundleError, Extensible, Key, RootKey,
 };
 use glemo_formats::{Code, base64url};
 use sha2::{Digest, Sha256};
@@ -34,16 +36,29 @@ pub struct TrustBundle {
     warnings: Vec<Code>,
 }
 
-/// A key of the bundle, loaded and ready to verify with, with the entry that lists it.
+/// A key the bundle lists, with the entry that lists it.
 ///
 /// The entry carries the validity of the key (`nbf`, `exp`, `revoked_at`); a lookup does not apply it, because the
-/// time that matters is the `iat` of the artifact the key signed, not the clock of the verifier.
+/// time that matters is the `iat` of the artifact the key signed, not the clock of the verifier. A key of an algorithm
+/// this verifier does not implement is listed but not loaded: [`key`](Self::key) fails for it and only what depends on
+/// that key is affected.
 #[derive(Debug)]
 pub struct Trusted<'a, E> {
     /// The entry of the bundle that lists the key.
     pub entry: &'a E,
-    /// The public key.
-    pub key: &'a PublicKey,
+    key: Option<&'a PublicKey>,
+}
+
+impl<'a, E> Trusted<'a, E> {
+    /// The public key, ready to verify with.
+    ///
+    /// # Errors
+    ///
+    /// [`SigError::KeyUnsupported`], which is [`Code::KeyUnknown`], if the algorithm of the key is one this verifier
+    /// does not implement.
+    pub fn key(&self) -> Result<&'a PublicKey, SigError> {
+        self.key.ok_or(SigError::KeyUnsupported)
+    }
 }
 
 impl<E> Clone for Trusted<'_, E> {
@@ -65,8 +80,8 @@ impl TrustBundle {
     ///
     /// Besides matching the pin, the bundle must be well-formed and carry a valid ES256 and a valid ML-DSA-65
     /// signature by keys in its own `root_keys`, as profile section 3.3.2 says those keys sign "this bundle and the
-    /// next". A bundle that rotates the root keys therefore keeps the keys that sign it in `root_keys` for one
-    /// generation.
+    /// next". Signatures by other keys, such as the previous generation's on a bundle that rotates the root keys, are
+    /// ignored here.
     ///
     /// The clock is not applied: a bundle that has expired still authenticates its successor by its root keys. Call
     /// [`check_clock`](Self::check_clock) before relying on the bundle for anything else.
@@ -90,7 +105,7 @@ impl TrustBundle {
             ));
         }
         let bundle = Self::read(&envelope, hash)?;
-        bundle.verify_signatures(&envelope)?;
+        verify_roots(&envelope, &[&bundle], false)?;
         Ok(bundle)
     }
 
@@ -98,13 +113,16 @@ impl TrustBundle {
     ///
     /// The candidate is accepted if and only if:
     ///
-    /// 1. it is a well-formed bundle with every key loadable (see [`from_anchor`](Self::from_anchor));
+    /// 1. it is a well-formed bundle in which every key of ES256 or ML-DSA-65 loads; a key of another algorithm is
+    ///    listed but not loaded (see [`Trusted::key`]);
     /// 2. its `version` is strictly greater than that of `current`;
     /// 3. it has been issued: `iat` is at most [`DEFAULT_MAX_SKEW`] seconds after `now`;
     /// 4. it has not expired: `now` is before `exp`. In historical mode (`historical`, profile section 3.6) an expired
     ///    candidate is accepted and [`warnings`](Self::warnings) holds [`Code::BundleExpired`] instead;
-    /// 5. it carries exactly two signatures, one ES256 and one ML-DSA-65, and both verify under keys listed in the
-    ///    `root_keys` of `current`.
+    /// 5. exactly one ES256 and one ML-DSA-65 signature are by keys listed in the `root_keys` of `current`, and both
+    ///    verify; and, if the `root_keys` of the candidate are not those of `current`, the same holds for the
+    ///    `root_keys` of the candidate (TUF section 5.3.4), so a rotation carries four signatures, or two by keys
+    ///    that both sets list. A signature by any other key is an error.
     ///
     /// `exp` is at most 90 days after `iat` whatever the mode. The expiry of `current` is not consulted: a held bundle
     /// authenticates its successor by its root keys, which is how a verifier whose bundle has lapsed recovers.
@@ -120,9 +138,10 @@ impl TrustBundle {
     ///   thumbprint or whose `alg` is not that of its `jwk`.
     /// - [`Code::Replay`] if the version does not increase.
     /// - [`Code::TimeIatFuture`] or [`Code::TimeExp`] from the clock.
-    /// - [`Code::AlgNotAllowed`] for a signature other than ES256 and ML-DSA-65, and [`Code::SigPolicyUnmet`] unless
-    ///   there is exactly one of each.
-    /// - [`Code::KeyUnknown`] for a signature whose `kid` is not a root key of `current`, and [`Code::AlgMismatch`] if
+    /// - [`Code::AlgNotAllowed`] for a signature other than ES256 and ML-DSA-65.
+    /// - [`Code::KeyUnknown`] for a signature whose `kid` is not a root key of `current` or of the candidate, or if no
+    ///   signature is by the root keys of `current`, or of the candidate when they differ; [`Code::SigPolicyUnmet`]
+    ///   unless exactly one ES256 and one ML-DSA-65 signature are by each of those sets; and [`Code::AlgMismatch`] if
     ///   the root key is of another algorithm than the header names.
     /// - [`Code::SigInvalid`] or [`Code::SigHighS`] for a signature that does not verify.
     pub fn verify_chain(
@@ -149,7 +168,11 @@ impl TrustBundle {
             ));
         }
         bundle.warnings.extend(bundle.check_clock(now, historical)?);
-        current.verify_signatures(&envelope)?;
+        if root_kids(current) == root_kids(&bundle) {
+            verify_roots(&envelope, &[current], true)?;
+        } else {
+            verify_roots(&envelope, &[current, &bundle], true)?;
+        }
         Ok(bundle)
     }
 
@@ -227,7 +250,7 @@ impl TrustBundle {
         let entry = self.claims.root_keys.iter().find(|key| key.kid == kid)?;
         Some(Trusted {
             entry,
-            key: self.keys.get(kid)?,
+            key: self.keys.get(kid),
         })
     }
 
@@ -303,7 +326,7 @@ impl TrustBundle {
             .find(|attestor| attestor.key.kid == kid)?;
         Some(Trusted {
             entry,
-            key: self.keys.get(kid)?,
+            key: self.keys.get(kid),
         })
     }
 
@@ -311,7 +334,7 @@ impl TrustBundle {
         let entry = keys.iter().find(|key| key.kid == kid)?;
         Some(Trusted {
             entry,
-            key: self.keys.get(kid)?,
+            key: self.keys.get(kid),
         })
     }
 
@@ -325,77 +348,115 @@ impl TrustBundle {
             warnings: Vec::new(),
         })
     }
+}
 
-    fn verify_signatures(&self, envelope: &BundleEnvelope) -> Result<(), TrustError> {
-        let signatures = envelope.signatures();
-        for (index, signature) in signatures.iter().enumerate() {
-            if !matches!(signature.alg(), Alg::Es256 | Alg::MlDsa65) {
-                return Err(TrustError::new(
-                    Code::AlgNotAllowed,
-                    format!("/signatures/{index}"),
-                    "only ES256 and ML-DSA-65 sign a trust bundle",
-                ));
-            }
-        }
-        let count = |alg| signatures.iter().filter(|s| s.alg() == alg).count();
-        if signatures.len() != 2 || count(Alg::Es256) != 1 || count(Alg::MlDsa65) != 1 {
+fn root_kids(bundle: &TrustBundle) -> BTreeSet<&str> {
+    bundle
+        .claims
+        .root_keys
+        .iter()
+        .map(|key| key.kid.as_str())
+        .collect()
+}
+
+/// Checks the signatures of a bundle against one or two sets of root keys.
+///
+/// Each set that is given must have signed: at least one of its keys signs, exactly one ES256 and one ML-DSA-65
+/// signature are by its keys, and both verify. With `strict`, a signature by a key of none of the sets is an error;
+/// without it such a signature is ignored.
+fn verify_roots(
+    envelope: &BundleEnvelope,
+    sets: &[&TrustBundle],
+    strict: bool,
+) -> Result<(), TrustError> {
+    let signatures = envelope.signatures();
+    for (index, signature) in signatures.iter().enumerate() {
+        if !matches!(signature.alg(), Alg::Es256 | Alg::MlDsa65) {
             return Err(TrustError::new(
-                Code::SigPolicyUnmet,
-                "/signatures",
-                "exactly one ES256 and one ML-DSA-65 signature are required",
+                Code::AlgNotAllowed,
+                format!("/signatures/{index}"),
+                "only ES256 and ML-DSA-65 sign a trust bundle",
             ));
         }
-        let mut resolved = Vec::with_capacity(signatures.len());
-        for (index, signature) in signatures.iter().enumerate() {
-            let at = format!("/signatures/{index}");
-            let Some(root) = self.root_key(signature.kid()) else {
+    }
+    let mut resolved = Vec::with_capacity(signatures.len());
+    for (index, signature) in signatures.iter().enumerate() {
+        let at = format!("/signatures/{index}");
+        let Some(root) = sets.iter().find_map(|set| set.root_key(signature.kid())) else {
+            if strict {
                 return Err(TrustError::new(
                     Code::KeyUnknown,
                     at,
-                    "the kid is not a root key of the bundle held",
-                ));
-            };
-            if root.entry.alg != signature.alg() {
-                return Err(TrustError::new(
-                    Code::AlgMismatch,
-                    at,
-                    "the root key is not of the algorithm the header names",
+                    "the kid is not a root key of the bundle held or of the candidate",
                 ));
             }
-            let backend: &dyn SignatureBackend = match signature.alg() {
-                Alg::Es256 => &Es256,
-                Alg::MlDsa65 => &MlDsa65,
-                _ => {
-                    return Err(TrustError::new(
-                        Code::AlgNotAllowed,
-                        at,
-                        "only ES256 and ML-DSA-65 sign a trust bundle",
-                    ));
-                }
-            };
-            resolved.push((index, root.key, backend, signature));
+            continue;
+        };
+        if root.entry.alg != signature.alg() {
+            return Err(TrustError::new(
+                Code::AlgMismatch,
+                at,
+                "the root key is not of the algorithm the header names",
+            ));
         }
-        for (index, key, backend, signature) in resolved {
-            let at = format!("/signatures/{index}");
-            let Some(input) = envelope.signing_input(index) else {
+        let key = root.key().map_err(|error| {
+            TrustError::new(error.code(), at.clone(), "the root key is not loaded")
+        })?;
+        let backend: &dyn SignatureBackend = match signature.alg() {
+            Alg::Es256 => &Es256,
+            Alg::MlDsa65 => &MlDsa65,
+            _ => {
                 return Err(TrustError::new(
-                    Code::Parse,
+                    Code::AlgNotAllowed,
                     at,
-                    "the signature has no signing input",
+                    "only ES256 and ML-DSA-65 sign a trust bundle",
                 ));
-            };
-            backend
-                .verify(key, &input, signature.signature())
-                .map_err(|error| {
-                    TrustError::new(
-                        error.code(),
-                        at,
-                        "the signature does not verify under the root key",
-                    )
-                })?;
-        }
-        Ok(())
+            }
+        };
+        resolved.push((index, signature, key, backend));
     }
+    for set in sets {
+        let by_set: Vec<Alg> = resolved
+            .iter()
+            .filter(|(_, signature, _, _)| set.root_key(signature.kid()).is_some())
+            .map(|(_, signature, _, _)| signature.alg())
+            .collect();
+        if by_set.is_empty() {
+            return Err(TrustError::new(
+                Code::KeyUnknown,
+                "/signatures",
+                "no signature is by a root key of the bundle that must sign",
+            ));
+        }
+        let count = |alg| by_set.iter().filter(|found| **found == alg).count();
+        if by_set.len() != 2 || count(Alg::Es256) != 1 || count(Alg::MlDsa65) != 1 {
+            return Err(TrustError::new(
+                Code::SigPolicyUnmet,
+                "/signatures",
+                "exactly one ES256 and one ML-DSA-65 signature by its root keys are required",
+            ));
+        }
+    }
+    for (index, signature, key, backend) in resolved {
+        let at = format!("/signatures/{index}");
+        let Some(input) = envelope.signing_input(index) else {
+            return Err(TrustError::new(
+                Code::Parse,
+                at,
+                "the signature has no signing input",
+            ));
+        };
+        backend
+            .verify(key, &input, signature.signature())
+            .map_err(|error| {
+                TrustError::new(
+                    error.code(),
+                    at,
+                    "the signature does not verify under the root key",
+                )
+            })?;
+    }
+    Ok(())
 }
 
 fn load_keys(claims: &BundleClaims) -> Result<BTreeMap<String, PublicKey>, TrustError> {
@@ -410,7 +471,9 @@ fn load_keys(claims: &BundleClaims) -> Result<BTreeMap<String, PublicKey>, Trust
     let mut timed = |list: &str, index: usize, entries: &[Key]| -> Result<(), TrustError> {
         for (position, key) in entries.iter().enumerate() {
             let at = format!("/{list}/{index}/keys/{position}");
-            load(&at, (&key.kid, key.alg, &key.jwk), &mut keys)?;
+            if let Some(alg) = implemented(&key.alg) {
+                load(&at, (&key.kid, alg, &key.jwk), &mut keys)?;
+            }
         }
         Ok(())
     };
@@ -434,13 +497,25 @@ fn load_keys(claims: &BundleClaims) -> Result<BTreeMap<String, PublicKey>, Trust
     }
     for (index, attestor) in claims.attestors.iter().enumerate() {
         let key = &attestor.key;
-        load(
-            &format!("/attestors/{index}"),
-            (&key.kid, key.alg, &key.jwk),
-            &mut keys,
-        )?;
+        if let Some(alg) = implemented(&key.alg) {
+            load(
+                &format!("/attestors/{index}"),
+                (&key.kid, alg, &key.jwk),
+                &mut keys,
+            )?;
+        }
     }
     Ok(keys)
+}
+
+/// The algorithm of a key entry if this verifier implements it.
+///
+/// An entry of any other algorithm is kept without a key: the bundle stays valid and only a lookup of that key fails.
+fn implemented(alg: &Extensible<Alg>) -> Option<Alg> {
+    match alg.known() {
+        Some(alg @ (Alg::Es256 | Alg::MlDsa65)) => Some(*alg),
+        _ => None,
+    }
 }
 
 fn load(
