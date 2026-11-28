@@ -16,8 +16,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use glemo_formats::claims::DEFAULT_MAX_SKEW;
 use glemo_formats::header::Alg;
+use glemo_formats::json::Value;
 use glemo_formats::trust_bundle::{
-    AttestorKey, BundleClaims, BundleEnvelope, BundleError, Extensible, Key, RootKey,
+    AttestorKey, BundleClaims, BundleEnvelope, BundleError, Key, RootKey,
 };
 use glemo_formats::{Code, base64url};
 use sha2::{Digest, Sha256};
@@ -119,10 +120,11 @@ impl TrustBundle {
     /// 3. it has been issued: `iat` is at most [`DEFAULT_MAX_SKEW`] seconds after `now`;
     /// 4. it has not expired: `now` is before `exp`. In historical mode (`historical`, profile section 3.6) an expired
     ///    candidate is accepted and [`warnings`](Self::warnings) holds [`Code::BundleExpired`] instead;
-    /// 5. exactly one ES256 and one ML-DSA-65 signature are by keys listed in the `root_keys` of `current`, and both
-    ///    verify; and, if the `root_keys` of the candidate are not those of `current`, the same holds for the
-    ///    `root_keys` of the candidate (TUF section 5.3.4), so a rotation carries four signatures, or two by keys
-    ///    that both sets list. A signature by any other key is an error.
+    /// 5. at least one ES256 and one ML-DSA-65 signature are by keys listed in the `root_keys` of `current`; and, if
+    ///    the `root_keys` of the candidate are not those of `current`, the same holds for the `root_keys` of the
+    ///    candidate (TUF section 5.3.4). A rotation carries the signatures of both sets, or of keys that both sets
+    ///    list. Every signature must verify and be by a distinct key of one of the two sets; a signature by any other
+    ///    key is an error, and no signature counts for an algorithm other than the one its header names.
     ///
     /// `exp` is at most 90 days after `iat` whatever the mode. The expiry of `current` is not consulted: a held bundle
     /// authenticates its successor by its root keys, which is how a verifier whose bundle has lapsed recovers.
@@ -141,8 +143,8 @@ impl TrustBundle {
     /// - [`Code::AlgNotAllowed`] for a signature other than ES256 and ML-DSA-65.
     /// - [`Code::KeyUnknown`] for a signature whose `kid` is not a root key of `current` or of the candidate, or if no
     ///   signature is by the root keys of `current`, or of the candidate when they differ; [`Code::SigPolicyUnmet`]
-    ///   unless exactly one ES256 and one ML-DSA-65 signature are by each of those sets; and [`Code::AlgMismatch`] if
-    ///   the root key is of another algorithm than the header names.
+    ///   if one of those sets lacks an ES256 or an ML-DSA-65 signature or a key signs twice; and
+    ///   [`Code::AlgMismatch`] if the root key is of another algorithm than the header names.
     /// - [`Code::SigInvalid`] or [`Code::SigHighS`] for a signature that does not verify.
     pub fn verify_chain(
         candidate: &[u8],
@@ -361,9 +363,9 @@ fn root_kids(bundle: &TrustBundle) -> BTreeSet<&str> {
 
 /// Checks the signatures of a bundle against one or two sets of root keys.
 ///
-/// Each set that is given must have signed: at least one of its keys signs, exactly one ES256 and one ML-DSA-65
-/// signature are by its keys, and both verify. With `strict`, a signature by a key of none of the sets is an error;
-/// without it such a signature is ignored.
+/// Each set that is given must have signed: at least one valid ES256 and one valid ML-DSA-65 signature are by its keys.
+/// Every signature is verified, each is by a distinct key, and one by a key of either set may be extra. With `strict`,
+/// a signature by a key of none of the sets is an error; without it such a signature is ignored.
 fn verify_roots(
     envelope: &BundleEnvelope,
     sets: &[&TrustBundle],
@@ -380,6 +382,7 @@ fn verify_roots(
         }
     }
     let mut resolved = Vec::with_capacity(signatures.len());
+    let mut kids = BTreeSet::new();
     for (index, signature) in signatures.iter().enumerate() {
         let at = format!("/signatures/{index}");
         let Some(root) = sets.iter().find_map(|set| set.root_key(signature.kid())) else {
@@ -397,6 +400,13 @@ fn verify_roots(
                 Code::AlgMismatch,
                 at,
                 "the root key is not of the algorithm the header names",
+            ));
+        }
+        if !kids.insert(signature.kid()) {
+            return Err(TrustError::new(
+                Code::SigPolicyUnmet,
+                at,
+                "a root key signs once",
             ));
         }
         let key = root.key().map_err(|error| {
@@ -428,12 +438,11 @@ fn verify_roots(
                 "no signature is by a root key of the bundle that must sign",
             ));
         }
-        let count = |alg| by_set.iter().filter(|found| **found == alg).count();
-        if by_set.len() != 2 || count(Alg::Es256) != 1 || count(Alg::MlDsa65) != 1 {
+        if !by_set.contains(&Alg::Es256) || !by_set.contains(&Alg::MlDsa65) {
             return Err(TrustError::new(
                 Code::SigPolicyUnmet,
                 "/signatures",
-                "exactly one ES256 and one ML-DSA-65 signature by its root keys are required",
+                "an ES256 and an ML-DSA-65 signature by its root keys are required",
             ));
         }
     }
@@ -471,9 +480,7 @@ fn load_keys(claims: &BundleClaims) -> Result<BTreeMap<String, PublicKey>, Trust
     let mut timed = |list: &str, index: usize, entries: &[Key]| -> Result<(), TrustError> {
         for (position, key) in entries.iter().enumerate() {
             let at = format!("/{list}/{index}/keys/{position}");
-            if let Some(alg) = implemented(&key.alg) {
-                load(&at, (&key.kid, alg, &key.jwk), &mut keys)?;
-            }
+            load_entry(&at, key, &mut keys)?;
         }
         Ok(())
     };
@@ -496,31 +503,74 @@ fn load_keys(claims: &BundleClaims) -> Result<BTreeMap<String, PublicKey>, Trust
         timed("deciders", index, &decider.keys)?;
     }
     for (index, attestor) in claims.attestors.iter().enumerate() {
-        let key = &attestor.key;
-        if let Some(alg) = implemented(&key.alg) {
-            load(
-                &format!("/attestors/{index}"),
-                (&key.kid, alg, &key.jwk),
-                &mut keys,
-            )?;
-        }
+        load_entry(&format!("/attestors/{index}"), &attestor.key, &mut keys)?;
     }
     Ok(keys)
 }
 
-/// The algorithm of a key entry if this verifier implements it.
+/// Loads the key of an entry, or checks the entry without loading it.
 ///
-/// An entry of any other algorithm is kept without a key: the bundle stays valid and only a lookup of that key fails.
-fn implemented(alg: &Extensible<Alg>) -> Option<Alg> {
-    match alg.known() {
-        Some(alg @ (Alg::Es256 | Alg::MlDsa65)) => Some(*alg),
-        _ => None,
+/// An ES256 or ML-DSA-65 key is loaded. An `EdDSA` key has no backend here, but its entry is checked against the
+/// members and thumbprint that RFC 8037 and RFC 7638 fix, so a verifier that implements it later accepts the same
+/// bundles. An entry of any other algorithm, one that a later minor version adds, is kept as written.
+fn load_entry(
+    at: &str,
+    key: &Key,
+    keys: &mut BTreeMap<String, PublicKey>,
+) -> Result<(), TrustError> {
+    match key.alg.known() {
+        Some(alg @ (Alg::Es256 | Alg::MlDsa65)) => load(at, (&key.kid, *alg, &key.jwk), keys),
+        Some(Alg::EdDsa) => check_ed25519(at, &key.kid, &key.jwk),
+        _ => Ok(()),
     }
+}
+
+fn check_ed25519(at: &str, kid: &str, jwk: &Value) -> Result<(), TrustError> {
+    let malformed = || {
+        TrustError::new(
+            Code::KeyUnknown,
+            format!("{at}/jwk"),
+            "not a public Ed25519 key of RFC 8037",
+        )
+    };
+    let Value::Object(members) = jwk else {
+        return Err(malformed());
+    };
+    let text = |name: &str| match members.get(name) {
+        Some(Value::String(text)) => Some(text.as_str()),
+        _ => None,
+    };
+    if members.contains_key("d") || text("kty") != Some("OKP") || text("crv") != Some("Ed25519") {
+        return Err(malformed());
+    }
+    let Some(alg) = text("alg") else {
+        return Err(malformed());
+    };
+    if alg != "EdDSA" {
+        return Err(TrustError::new(
+            Code::AlgMismatch,
+            format!("{at}/alg"),
+            "alg is not the algorithm of the jwk",
+        ));
+    }
+    let x = text("x").ok_or_else(malformed)?;
+    if base64url::decode(x).map_or(true, |bytes| bytes.len() != 32) {
+        return Err(malformed());
+    }
+    let canonical = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#);
+    if base64url::decode(kid).as_deref() != Ok(Sha256::digest(canonical.as_bytes()).as_slice()) {
+        return Err(TrustError::new(
+            Code::KeyUnknown,
+            format!("{at}/kid"),
+            "kid is not the RFC 7638 thumbprint of the jwk",
+        ));
+    }
+    Ok(())
 }
 
 fn load(
     at: &str,
-    (kid, alg, jwk): (&String, Alg, &glemo_formats::json::Value),
+    (kid, alg, jwk): (&String, Alg, &Value),
     keys: &mut BTreeMap<String, PublicKey>,
 ) -> Result<(), TrustError> {
     let key = PublicKey::from_jwk(jwk).map_err(|error| {

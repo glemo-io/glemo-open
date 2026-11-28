@@ -510,21 +510,66 @@ pub struct BundleClaims {
     pub unknown: BTreeMap<String, Value>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Site {
+    Root,
+    Issuer,
+    Log,
+    Witness,
+    Attestor,
+    Status,
+    Release,
+    Decider,
+}
+
+struct Seen {
+    site: Site,
+    log_key: Option<Key>,
+    shared: bool,
+}
+
 struct State {
     minor: u32,
-    seen: BTreeSet<String>,
+    seen: BTreeMap<String, Seen>,
 }
 
 impl State {
-    fn claim(&mut self, kid: &str, at: &str) -> Result<(), BundleError> {
-        if self.seen.insert(kid.into()) {
-            Ok(())
-        } else {
-            schema(
-                &format!("{at}/kid"),
-                "the kid is already listed in the bundle",
-            )
+    /// Records that `kid` is listed at `site`.
+    ///
+    /// A kid appears once in the bundle, with one exception: the key that signs the checkpoints of a log also signs
+    /// status lists (profile section 3.1.3), so the entry of a status list issuer may repeat the entry of a log key
+    /// exactly, once.
+    fn claim(
+        &mut self,
+        kid: &str,
+        site: Site,
+        key: Option<&Key>,
+        at: &str,
+    ) -> Result<(), BundleError> {
+        let Some(seen) = self.seen.get_mut(kid) else {
+            self.seen.insert(
+                kid.into(),
+                Seen {
+                    site,
+                    log_key: key.filter(|_| site == Site::Log).cloned(),
+                    shared: false,
+                },
+            );
+            return Ok(());
+        };
+        if site == Site::Status
+            && seen.site == Site::Log
+            && !seen.shared
+            && key.is_some()
+            && seen.log_key.as_ref() == key
+        {
+            seen.shared = true;
+            return Ok(());
         }
+        schema(
+            &format!("{at}/kid"),
+            "the kid is already listed in the bundle",
+        )
     }
 }
 
@@ -534,7 +579,8 @@ impl BundleClaims {
     /// `payload` must be the exact JCS serialization of the claims. Members the profile does not define are kept in
     /// [`BundleClaims::unknown`] and otherwise ignored; so are the algorithms and attestor roles that a minor version
     /// above 0 adds, which are kept as [`Extensible::Other`]. In minor version 0 such a name is an error. A root key is
-    /// always ES256 or ML-DSA-65. Names are unique within their list, a `kid` appears once in the whole bundle, and
+    /// always ES256 or ML-DSA-65. Names are unique within their list, a `kid` appears once in the whole bundle (except that
+    /// the entry of a log key may be repeated exactly, once, as a status list issuer key, which section 3.1.3 allows), and
     /// `exp` is after `iat` and at most [`MAX_LIFETIME`] after it. Every member of section 3.3.2 is required except
     /// `deciders`; a list may be empty, except `root_keys`, which holds a key of each algorithm that signs a bundle.
     ///
@@ -566,7 +612,7 @@ impl BundleClaims {
         }
         let mut state = State {
             minor: profile_minor,
-            seen: BTreeSet::new(),
+            seen: BTreeMap::new(),
         };
         let root_keys = root_keys(required(members, "root_keys", "")?, &mut state)?;
         let issuers = list(
@@ -579,6 +625,7 @@ impl BundleClaims {
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
+                    Site::Issuer,
                     true,
                     &mut state,
                 )?;
@@ -596,6 +643,7 @@ impl BundleClaims {
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
+                    Site::Log,
                     false,
                     &mut state,
                 )?;
@@ -626,6 +674,7 @@ impl BundleClaims {
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
+                    Site::Witness,
                     false,
                     &mut state,
                 )?;
@@ -651,6 +700,7 @@ impl BundleClaims {
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
+                    Site::Status,
                     false,
                     &mut state,
                 )?;
@@ -674,7 +724,13 @@ impl BundleClaims {
                 )?;
                 let keys = match members.get("keys") {
                     None => Vec::new(),
-                    Some(keys) => key_list(keys, &format!("{at}/keys"), false, &mut state)?,
+                    Some(keys) => key_list(
+                        keys,
+                        &format!("{at}/keys"),
+                        Site::Release,
+                        false,
+                        &mut state,
+                    )?,
                 };
                 Ok(VerifierRelease {
                     version,
@@ -696,6 +752,7 @@ impl BundleClaims {
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
+                    Site::Decider,
                     false,
                     &mut state,
                 )?;
@@ -882,7 +939,7 @@ fn root_keys(value: &Value, state: &mut State) -> Result<Vec<RootKey>, BundleErr
             let at = format!("/root_keys/{index}");
             let members = object(value, &at)?;
             let kid = kid(required(members, "kid", &at)?, &format!("{at}/kid"))?;
-            state.claim(&kid, &at)?;
+            state.claim(&kid, Site::Root, None, &at)?;
             let alg = root_alg(required(members, "alg", &at)?, &format!("{at}/alg"))?;
             let jwk = jwk(required(members, "jwk", &at)?, &format!("{at}/jwk"))?;
             Ok(RootKey { kid, alg, jwk })
@@ -902,6 +959,7 @@ fn root_keys(value: &Value, state: &mut State) -> Result<Vec<RootKey>, BundleErr
 fn key_list(
     value: &Value,
     at: &str,
+    site: Site,
     require_leaf: bool,
     state: &mut State,
 ) -> Result<Vec<Key>, BundleError> {
@@ -910,7 +968,7 @@ fn key_list(
         .enumerate()
         .map(|(index, value)| {
             let at = format!("{at}/{index}");
-            key_members(object(value, &at)?, &at, require_leaf, state)
+            key_members(object(value, &at)?, &at, site, require_leaf, state)
         })
         .collect()
 }
@@ -918,11 +976,11 @@ fn key_list(
 fn key_members(
     members: &Members,
     at: &str,
+    site: Site,
     require_leaf: bool,
     state: &mut State,
 ) -> Result<Key, BundleError> {
     let kid = kid(required(members, "kid", at)?, &format!("{at}/kid"))?;
-    state.claim(&kid, at)?;
     let alg = key_alg(
         required(members, "alg", at)?,
         &format!("{at}/alg"),
@@ -944,7 +1002,7 @@ fn key_members(
         None if require_leaf => return schema(&leaf_at, "the member is required"),
         None => None,
     };
-    Ok(Key {
+    let key = Key {
         kid,
         alg,
         jwk,
@@ -952,7 +1010,9 @@ fn key_members(
         exp,
         revoked_at,
         key_leaf_hash,
-    })
+    };
+    state.claim(&key.kid, site, Some(&key), at)?;
+    Ok(key)
 }
 
 fn witness_policy(value: &Value, witnesses: &[Witness]) -> Result<WitnessPolicy, BundleError> {
@@ -996,7 +1056,7 @@ fn attestors(value: &Value, state: &mut State) -> Result<Vec<AttestorKey>, Bundl
         .map(|(index, value)| {
             let at = format!("/attestors/{index}");
             let members = object(value, &at)?;
-            let key = key_members(members, &at, false, state)?;
+            let key = key_members(members, &at, Site::Attestor, false, state)?;
             let role_at = format!("{at}/role");
             let name = text(required(members, "role", &at)?, &role_at)?;
             let role = match AttestorRole::from_text(name) {
