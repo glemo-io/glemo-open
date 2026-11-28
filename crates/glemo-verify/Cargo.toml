@@ -1,0 +1,28 @@
+[package]
+name = "glemo-verify"
+description = "Command line verifier for Glemo decision receipts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["receipt", "verification", "cli"]
+categories = ["command-line-utilities", "cryptography"]
+publish = false
+
+[dependencies]
+clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
+glemo-formats = { workspace = true, features = ["std"] }
+glemo-verify-core = { workspace = true, features = ["std"] }
+sha2 = { version = "0.11", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[dev-dependencies]
+glemo-formats = { workspace = true, features = ["std"] }
+serde_json = { version = "1.0.154", features = ["std"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,28 @@
+[package]
+name = "glemo-formats"
+description = "Strict parsers and canonical encodings for Glemo decision receipts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["receipt", "jws", "jcs", "verification"]
+categories = ["cryptography", "no-std", "parser-implementations"]
+
+[features]
+default = ["std"]
+std = ["base64ct/std"]
+
+[dependencies]
+base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+proptest = { version = "~1.11.0", default-features = false, features = ["std"] }
+serde_jcs = "0.4.0"
+serde = { version = "1.0.229", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.154", features = ["std", "arbitrary_precision", "float_roundtrip"] }
+serde_json_canonicalizer = "0.4.1"
+
+[lints]
+workspace = true

@@ -1,0 +1,1 @@
+{"result":"invalid","checks":[{"id":"envelope","status":"pass","code":null,"detail":"a JWS General object within the size limit"},{"id":"headers","status":"fail","code":"E_HEADER_FORBIDDEN","detail":"protected header carries x5c, jku or jwk"}],"asserted_by":null,"claims":null,"status":null,"transparency":null,"profile":"glemo-receipt/1.0"}

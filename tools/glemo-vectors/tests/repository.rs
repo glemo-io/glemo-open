@@ -1,0 +1,582 @@
+//! Files of the repository that must agree with each other: the commands CI runs and the ones `CONTRIBUTING.md`
+//! documents, the fuzz toolchain they name, the mutants `.cargo/mutants.toml` leaves out and the reasons
+//! `mutants-equivalent.md` gives, the sign-off check of CI, and the words of the public corpus.
+
+extern crate alloc;
+
+use alloc::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn read(path: &str) -> String {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::read_to_string(root.join(path)).unwrap_or_else(|_| panic!("{path}"))
+}
+
+fn kani_commands(text: &str, prefix: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix(prefix))
+        .filter(|command| command.contains("cargo kani -p "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn ci_runs_the_kani_commands_that_contributing_documents() {
+    let ci = kani_commands(&read(".github/workflows/ci.yml"), "run: ");
+    let documented = kani_commands(&read("CONTRIBUTING.md"), "");
+    assert_eq!(ci.len(), 2, "{ci:?}");
+    assert_eq!(ci, documented);
+}
+
+fn regex_escape(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if "\\.+*?()|[]{}^$".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn toml_unescape(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some(escaped @ ('\\' | '"')) => out.push(escaped),
+                other => panic!("unexpected escape {other:?} in {text}"),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn excluded_patterns() -> BTreeSet<String> {
+    let config = read(".cargo/mutants.toml");
+    let start = config.find("exclude_re = [").expect("exclude_re") + "exclude_re = [".len();
+    let end = start + config[start..].find("\n]").expect("the end of exclude_re");
+    config[start..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let quoted = line.strip_suffix(',').unwrap_or(line);
+            let inner = quoted
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("not a basic string: {line}"));
+            toml_unescape(inner)
+        })
+        .collect()
+}
+
+fn listed_mutants() -> BTreeSet<String> {
+    read("mutants-equivalent.md")
+        .lines()
+        .filter_map(|line| line.strip_prefix("- `"))
+        .filter_map(|rest| rest.strip_suffix('`'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn every_excluded_mutant_is_listed_with_its_reason_and_matched_exactly() {
+    let listed = listed_mutants();
+    assert_eq!(listed.len(), 19, "{listed:#?}");
+    let expected: BTreeSet<String> = listed
+        .iter()
+        .map(|name| format!("^{}$", regex_escape(name)))
+        .collect();
+    assert_eq!(excluded_patterns(), expected);
+}
+
+fn dated_nightlies(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("nightly") {
+        let tail = &rest[at..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(tail.len());
+        found.push(tail[..end].to_owned());
+        rest = &tail[end..];
+    }
+    found
+}
+
+#[test]
+fn every_fuzz_command_names_the_same_dated_nightly() {
+    let mut toolchains = BTreeSet::new();
+    for (path, count) in [
+        (".github/workflows/ci.yml", 1),
+        (".github/workflows/fuzz.yml", 1),
+        ("CONTRIBUTING.md", 2),
+        ("README.md", 1),
+    ] {
+        let found = dated_nightlies(&read(path));
+        assert_eq!(found.len(), count, "{path}: {found:?}");
+        toolchains.extend(found);
+    }
+    assert_eq!(toolchains.len(), 1, "{toolchains:?}");
+    let toolchain = toolchains.pop_first().expect("one toolchain");
+    let date = toolchain
+        .strip_prefix("nightly-")
+        .unwrap_or_else(|| panic!("{toolchain} names no date"));
+    let shape: String = date
+        .chars()
+        .map(|c| if c.is_ascii_digit() { 'd' } else { c })
+        .collect();
+    assert_eq!(shape, "dddd-dd-dd", "{toolchain}");
+}
+
+fn dco_script() -> String {
+    let ci = read(".github/workflows/ci.yml");
+    let job = &ci[ci.find("\n  dco:\n").expect("the dco job")..];
+    let start = job
+        .find("        run: |\n")
+        .expect("the script of the dco job");
+    job[start + "        run: |\n".len()..]
+        .lines()
+        .take_while(|line| line.is_empty() || line.starts_with("          "))
+        .map(|line| line.get(10..).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn git(dir: &Path, args: &[&str], author: Option<(&str, &str)>) -> String {
+    let mut command = Command::new("git");
+    command
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_COMMITTER_NAME", "Committer")
+        .env("GIT_COMMITTER_EMAIL", "committer@example.test");
+    if let Some((name, email)) = author {
+        command
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email);
+    }
+    let output = command.args(args).output().expect("git starts");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .trim()
+        .to_owned()
+}
+
+fn commit(dir: &Path, author: (&str, &str), message: &str) -> String {
+    git(
+        dir,
+        &["commit", "--allow-empty", "--quiet", "--message", message],
+        Some(author),
+    );
+    git(dir, &["rev-parse", "HEAD"], None)
+}
+
+fn dco(dir: &Path, base: &str, head: &str) -> (i32, String) {
+    let output = Command::new("bash")
+        .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
+        .arg(dco_script())
+        .current_dir(dir)
+        .env("EVENT", "pull_request")
+        .env("BASE", base)
+        .env("HEAD", head)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("bash starts");
+    (
+        output.status.code().expect("the script exited by itself"),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn the_dco_check_exempts_the_dependabot_identity_and_no_other_bot_name() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dco");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("the old scratch directory is removed");
+    }
+    fs::create_dir_all(&dir).expect("a scratch directory");
+    git(&dir, &["init", "--quiet"], None);
+    let human = ("Ada Lovelace", "ada@example.test");
+    let sign_off = "Signed-off-by: Ada Lovelace <ada@example.test>";
+    let base = commit(&dir, human, &format!("chore: base\n\n{sign_off}"));
+    let dependabot = commit(
+        &dir,
+        (
+            "dependabot[bot]",
+            "49699333+dependabot[bot]@users.noreply.github.com",
+        ),
+        "chore(deps): bump a crate",
+    );
+    assert_eq!(dco(&dir, &base, &dependabot), (0, String::new()));
+    let signed = commit(&dir, human, &format!("fix: a change\n\n{sign_off}"));
+    assert_eq!(dco(&dir, &dependabot, &signed), (0, String::new()));
+    let impostor = commit(
+        &dir,
+        ("Mallory [bot]", "mallory@example.test"),
+        "feat: no sign-off",
+    );
+    let (status, out) = dco(&dir, &signed, &impostor);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.contains(&impostor), "{out}");
+    let renamed = commit(
+        &dir,
+        ("dependabot[bot]", "mallory@example.test"),
+        "feat: no sign-off",
+    );
+    let (status, out) = dco(&dir, &impostor, &renamed);
+    assert_eq!(status, 1, "{out}");
+}
+
+#[test]
+fn the_weekly_mutation_run_allows_each_mutant_the_timeout_of_the_last_full_run() {
+    let workflow = read(".github/workflows/mutants.yml");
+    let runs: Vec<Vec<&str>> = workflow
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("run: cargo mutants "))
+        .map(|command| command.split_whitespace().collect())
+        .collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(
+        runs.iter()
+            .all(|words| words.windows(2).any(|pair| pair == ["--timeout", "900"])),
+        "{runs:?}"
+    );
+}
+
+#[test]
+fn every_excluded_glob_is_named_in_mutants_equivalent() {
+    let config = read(".cargo/mutants.toml");
+    let line = config
+        .lines()
+        .find_map(|line| line.strip_prefix("exclude_globs = ["))
+        .expect("exclude_globs");
+    let globs: Vec<&str> = line
+        .trim_end_matches(']')
+        .split(',')
+        .map(|glob| glob.trim().trim_matches('"'))
+        .filter(|glob| !glob.is_empty())
+        .collect();
+    assert_eq!(globs, ["**/kani.rs"]);
+    let text = read("mutants-equivalent.md");
+    for glob in globs {
+        assert!(text.contains(&format!("`{glob}`")), "{glob}");
+    }
+}
+
+fn planning_words(path: &Path, offenders: &mut Vec<String>) {
+    if path.is_dir() {
+        for entry in fs::read_dir(path).expect("a readable directory") {
+            planning_words(&entry.expect("an entry").path(), offenders);
+        }
+        return;
+    }
+    let Ok(text) = String::from_utf8(fs::read(path).expect("a readable file")) else {
+        return;
+    };
+    for (number, line) in text.lines().enumerate() {
+        let lower = line.to_lowercase();
+        if lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "slice" || word == "slices")
+        {
+            offenders.push(format!("{}:{}", path.display(), number + 1));
+        }
+    }
+}
+
+#[test]
+fn the_public_corpus_and_documents_do_not_speak_of_the_internal_plan() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut offenders = Vec::new();
+    planning_words(&root.join("vectors"), &mut offenders);
+    for entry in fs::read_dir(&root).expect("the root of the repository") {
+        let path = entry.expect("an entry").path();
+        if path.extension().is_some_and(|extension| extension == "md") {
+            planning_words(&path, &mut offenders);
+        }
+    }
+    assert!(offenders.is_empty(), "{offenders:#?}");
+}
+
+type Jobs = Vec<(String, Vec<String>)>;
+
+fn ci_jobs() -> Jobs {
+    let ci = read(".github/workflows/ci.yml");
+    let mut jobs: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    let mut in_targets = false;
+    for line in ci[ci.find("\njobs:\n").expect("the jobs")..]
+        .lines()
+        .skip(2)
+    {
+        if let Some(name) = line
+            .strip_prefix("  ")
+            .and_then(|rest| rest.strip_suffix(':'))
+            .filter(|name| !name.starts_with(' '))
+        {
+            jobs.push((name.to_owned(), Vec::new(), Vec::new()));
+            continue;
+        }
+        let Some((_, commands, targets)) = jobs.last_mut() else {
+            continue;
+        };
+        let line = line.trim();
+        if line == "target:" {
+            in_targets = true;
+            continue;
+        }
+        if in_targets {
+            if let Some(target) = line.strip_prefix("- ") {
+                targets.push(target.to_owned());
+                continue;
+            }
+            in_targets = false;
+        }
+        if let Some(command) = line.strip_prefix("run: ") {
+            if command.starts_with("cargo ") && !command.starts_with("cargo install ") {
+                commands.push(command.to_owned());
+            }
+        }
+    }
+    jobs.into_iter()
+        .map(|(name, commands, targets)| {
+            let expanded = commands
+                .iter()
+                .flat_map(|command| {
+                    if command.contains("\"$TARGET\"") {
+                        targets
+                            .iter()
+                            .map(|target| command.replace("\"$TARGET\"", target))
+                            .collect()
+                    } else {
+                        vec![command.clone()]
+                    }
+                })
+                .collect();
+            (name, expanded)
+        })
+        .collect()
+}
+
+fn without_environment(line: &str) -> &str {
+    let mut rest = line.trim();
+    while let Some(eq) = rest.find('=') {
+        let name = &rest[..eq];
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
+            break;
+        }
+        let value = &rest[eq + 1..];
+        let end = match value.strip_prefix('"') {
+            Some(quoted) => quoted.find('"').map(|at| at + 2),
+            None => value.find(' '),
+        };
+        let Some(end) = end else {
+            break;
+        };
+        rest = value[end..].trim_start();
+    }
+    rest
+}
+
+fn documented_checks() -> Jobs {
+    let text = read("CONTRIBUTING.md");
+    let checks = &text[text.find("## Checks").expect("the checks section")..];
+    let block = &checks[checks.find("```sh\n").expect("a shell block") + "```sh\n".len()..];
+    let block = &block[..block.find("```").expect("the end of the block")];
+    let mut jobs: Jobs = Vec::new();
+    for line in block.lines() {
+        if let Some(header) = line.strip_prefix("# ") {
+            let name = header.split([':', ' ']).next().unwrap_or(header);
+            jobs.push((name.to_owned(), Vec::new()));
+        } else if let Some((_, commands)) = jobs.last_mut() {
+            let command = without_environment(line);
+            if command.starts_with("cargo ") {
+                commands.push(command.to_owned());
+            }
+        }
+    }
+    jobs
+}
+
+#[test]
+fn contributing_lists_the_commands_of_every_ci_job_in_order() {
+    let ci: Jobs = ci_jobs()
+        .into_iter()
+        .filter(|(name, _)| name != "required")
+        .collect();
+    let documented = documented_checks();
+    let names = |jobs: &Jobs| {
+        jobs.iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&documented), names(&ci));
+    for ((name, in_ci), (_, in_contributing)) in ci.iter().zip(&documented) {
+        if name == "kani" || name == "fuzz-smoke" {
+            continue;
+        }
+        assert_eq!(in_contributing, in_ci, "{name}");
+    }
+}
+
+const FUZZ_TARGETS: [&str; 5] = [
+    "disclosures",
+    "envelope",
+    "json_jcs",
+    "trust_bundle",
+    "verify_receipt",
+];
+
+fn run_seed(tree: &Path, args: &[&Path]) -> std::process::Output {
+    Command::new("sh")
+        .arg(tree.join("fuzz/seed.sh"))
+        .args(args)
+        .current_dir(tree)
+        .output()
+        .expect("sh starts")
+}
+
+fn seed(tree: &Path) {
+    let output = run_seed(tree, &[]);
+    assert!(
+        output.status.success(),
+        "fuzz/seed.sh: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A tree with only the files `fuzz/seed.sh` reads, copied from the working tree, as in a fresh checkout: no
+/// `fuzz/corpus` and no `fuzz/seeds`.
+fn seed_tree(name: &str) -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tree = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if tree.exists() {
+        fs::remove_dir_all(&tree).expect("the old scratch directory is removed");
+    }
+    fs::create_dir_all(tree.join("fuzz")).expect("a scratch directory");
+    fs::copy(root.join("fuzz/seed.sh"), tree.join("fuzz/seed.sh")).expect("fuzz/seed.sh is copied");
+    for path in ["fuzz/fuzz_targets", "vectors"] {
+        let status = Command::new("cp")
+            .arg("-R")
+            .arg(root.join(path))
+            .arg(tree.join(path))
+            .status()
+            .expect("cp starts");
+        assert!(status.success(), "cp -R {path}");
+    }
+    tree
+}
+
+fn corpus_entries(tree: &Path) -> Vec<(String, Option<String>)> {
+    FUZZ_TARGETS
+        .iter()
+        .map(|target| {
+            let kept = tree.join("fuzz/corpus").join(target).join("found-earlier");
+            ((*target).to_owned(), fs::read_to_string(kept).ok())
+        })
+        .collect()
+}
+
+#[test]
+fn the_seed_script_creates_every_directory_the_fuzz_commands_name_in_a_fresh_checkout() {
+    let tree = seed_tree("seed");
+    let mut targets: Vec<String> = fs::read_dir(tree.join("fuzz/fuzz_targets"))
+        .expect("fuzz/fuzz_targets")
+        .map(|entry| {
+            let path = entry.expect("a directory entry").path();
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .expect("a UTF-8 file name")
+                .to_owned()
+        })
+        .collect();
+    targets.sort();
+    assert_eq!(targets, FUZZ_TARGETS);
+    assert!(!tree.join("fuzz/corpus").exists());
+    assert!(!tree.join("fuzz/seeds").exists());
+
+    seed(&tree);
+    for target in FUZZ_TARGETS {
+        let seeds = tree.join("fuzz/seeds").join(target);
+        assert!(
+            fs::read_dir(&seeds)
+                .unwrap_or_else(|_| panic!("fuzz/seeds/{target}"))
+                .next()
+                .is_some(),
+            "fuzz/seeds/{target} is empty"
+        );
+        let corpus = tree.join("fuzz/corpus").join(target);
+        assert!(corpus.is_dir(), "fuzz/corpus/{target} does not exist");
+        fs::write(corpus.join("found-earlier"), target).expect("a corpus entry");
+    }
+
+    seed(&tree);
+    for (target, kept) in corpus_entries(&tree) {
+        assert_eq!(
+            kept,
+            Some(target.clone()),
+            "fuzz/corpus/{target} lost an entry"
+        );
+    }
+}
+
+#[test]
+fn the_seed_script_refuses_to_write_seeds_into_the_working_corpus() {
+    let tree = seed_tree("seed-refuse");
+    seed(&tree);
+    for target in FUZZ_TARGETS {
+        fs::write(
+            tree.join("fuzz/corpus").join(target).join("found-earlier"),
+            target,
+        )
+        .expect("a corpus entry");
+    }
+    let expected = corpus_entries(&tree);
+    let absolute = tree.join("fuzz/corpus");
+    let refused: [&Path; 5] = [
+        Path::new("fuzz/corpus"),
+        &absolute,
+        Path::new("fuzz/corpus/envelope"),
+        Path::new("fuzz/seeds/../corpus/"),
+        Path::new("fuzz/corpus/new/inner"),
+    ];
+    for argument in refused {
+        let output = run_seed(&tree, &[argument]);
+        assert!(
+            !output.status.success(),
+            "fuzz/seed.sh {} was accepted",
+            argument.display()
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("fuzz/corpus"),
+            "fuzz/seed.sh {}: {}",
+            argument.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(corpus_entries(&tree), expected, "{}", argument.display());
+        assert!(!tree.join("fuzz/corpus/new").exists());
+    }
+
+    let output = run_seed(&tree, &[Path::new("fuzz/corpus-seeds")]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for target in FUZZ_TARGETS {
+        assert!(tree.join("fuzz/corpus-seeds").join(target).is_dir());
+    }
+    assert_eq!(corpus_entries(&tree), expected);
+}

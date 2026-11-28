@@ -1,0 +1,382 @@
+
+# cargo-vet config file
+
+[cargo-vet]
+version = "0.10"
+
+[imports.bytecode-alliance]
+url = "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml"
+
+[imports.embark-studios]
+url = "https://raw.githubusercontent.com/EmbarkStudios/rust-ecosystem/main/audits.toml"
+
+[imports.google]
+url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
+
+[imports.isrg]
+url = "https://raw.githubusercontent.com/divviup/libprio-rs/main/supply-chain/audits.toml"
+
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
+
+[imports.zcash]
+url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
+
+[policy.glemo-vectors]
+criteria = "safe-to-run"
+notes = "Reference vector generator: never published and never linked into the verifier, so its dependencies need safe-to-run only."
+
+[[exemptions.anstyle]]
+version = "1.0.14"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify, required by clap_builder. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.autocfg]]
+version = "1.5.1"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by num-traits. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.base16ct]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by elliptic-curve and sec1. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.base64ct]]
+version = "1.8.3"
+criteria = "safe-to-deploy"
+notes = "Unaudited production dependency (RustCrypto, publisher tarcieri). On 2026-11-27 no imported audit set covers this version and none holds a full safe-to-deploy audit of an earlier version to review a delta against. Listed in SECURITY.md."
+
+[[exemptions.bitflags]]
+version = "2.13.2"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.block-buffer]]
+version = "0.12.1"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by digest. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.cfg-if]]
+version = "1.0.5"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by keccak and sha2. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.clap]]
+version = "4.6.10"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify, the command line parser. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.clap_builder]]
+version = "4.6.10"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify, required by clap. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.clap_derive]]
+version = "4.6.9"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify, the procedural macro of clap, run at build time. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.clap_lex]]
+version = "1.1.2"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify, required by clap_builder. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.cmov]]
+version = "0.5.4"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by ctutils. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.const-oid]]
+version = "0.10.3"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by der and digest. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.cpubits]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by crypto-bigint. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.crypto-bigint]]
+version = "0.7.11"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by elliptic-curve, primefield and rfc6979. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.crypto-common]]
+version = "0.1.7"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-verify-core, through digest 0.10.7 and sha3 of the fips204 dev-dependency, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.crypto-common]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by digest, elliptic-curve, ml-dsa and primefield. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.ctutils]]
+version = "0.4.8"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by crypto-bigint, digest, hybrid-array, ml-dsa, module-lattice and sec1. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.der]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by ecdsa and sec1. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.digest]]
+version = "0.9.0"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-verify-core. This is the base of the imported delta audits 0.9.0 to 0.10.3 (bytecode-alliance), 0.10.3 to 0.10.6 (mozilla) and 0.10.6 to 0.10.7 (isrg), which cover the digest 0.10.7 used by the fips204 dev-dependency; the base itself is unaudited."
+
+[[exemptions.digest]]
+version = "0.11.3"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by ecdsa, elliptic-curve, hmac, sha2, shake and signature. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.ecdsa]]
+version = "0.17.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by p256. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.elliptic-curve]]
+version = "0.14.3"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by ecdsa, p256 and primeorder. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.ff]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by elliptic-curve, group, primefield and wnaf. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.fips204]]
+version = "0.5.0"
+criteria = "safe-to-run"
+notes = "Dev-dependency of glemo-verify-core for the differential tests of ml-dsa, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.group]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by elliptic-curve and wnaf. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.hmac]]
+version = "0.13.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by rfc6979. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.hybrid-array]]
+version = "0.4.15"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by block-buffer, crypto-bigint, crypto-common, elliptic-curve, ml-dsa, module-lattice, sec1 and wnaf. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.itoa]]
+version = "1.0.19"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.keccak]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by shake. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.libc]]
+version = "0.2.191"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core through cpufeatures, linked only on aarch64 Linux and Android, aarch64 Apple and loongarch64 Linux targets, not on x86_64, wasm32-unknown-unknown or thumbv7em-none-eabi, and of glemo-verify on Unix for the O_NONBLOCK constant. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.memchr]]
+version = "2.8.3"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.ml-dsa]]
+version = "0.1.2"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by glemo-verify-core. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.module-lattice]]
+version = "0.2.4"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by ml-dsa. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.p256]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by glemo-verify-core. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.p384]]
+version = "0.14.0"
+criteria = "safe-to-run"
+notes = "Dependency of glemo-vectors, which signs the ES384 vector R-008. Never linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.pkcs8]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "Not compiled into the verifier: ml-dsa names it in the weak feature pkcs8?/alloc, and cargo-vet resolves it with its dependency spki. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.primefield]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by p256, primeorder and wnaf. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.primeorder]]
+version = "0.14.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by p256. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.proc-macro2]]
+version = "1.0.107"
+criteria = "safe-to-deploy"
+notes = "Procedural macro dependency run at build time and not linked into the binary: clap_derive in glemo-verify, and zeroize_derive, a feature of zeroize that only a test dependency enables. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.proptest]]
+version = "1.11.0"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.r-efi]]
+version = "5.2.0"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. This is the base of the zcash audit delta 5.2.0 to 5.3.0, which covers the 5.3.0 in use; the base itself is unaudited."
+
+[[exemptions.rand]]
+version = "0.9.5"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.regex-syntax]]
+version = "0.8.12"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.rfc6979]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by ecdsa. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.ryu-js]]
+version = "1.0.4"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.sec1]]
+version = "0.8.1"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by elliptic-curve. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.serde]]
+version = "1.0.229"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.serde-transcode]]
+version = "1.2.0"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.serde_core]]
+version = "1.0.229"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.serde_derive]]
+version = "1.0.229"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.serde_jcs]]
+version = "0.4.0"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.serde_json]]
+version = "1.0.154"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.serde_json_canonicalizer]]
+version = "0.4.1"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.sha2]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by glemo-verify-core and p256. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.sha3]]
+version = "0.10.9"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-verify-core, through the fips204 dev-dependency, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.shake]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by ml-dsa. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.signature]]
+version = "3.0.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by ecdsa and ml-dsa. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.spki]]
+version = "0.8.1"
+criteria = "safe-to-deploy"
+notes = "Not compiled into the verifier: reached only through pkcs8, which ml-dsa names in a weak feature. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.sponge-cursor]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by shake. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.syn]]
+version = "2.0.119"
+criteria = "safe-to-deploy"
+notes = "Not compiled into the verifier: reached only through zeroize_derive, a procedural macro of an optional feature. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.syn]]
+version = "3.0.10"
+criteria = "safe-to-deploy"
+notes = "Procedural macro dependency of clap_derive in glemo-verify, run at build time and not linked into the binary; also a test-time dependency of glemo-formats. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.typenum]]
+version = "1.20.1"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by hybrid-array. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.unicode-ident]]
+version = "1.0.27"
+criteria = "safe-to-deploy"
+notes = "Procedural macro dependency run at build time and not linked into the binary: reached through proc-macro2 and syn from clap_derive in glemo-verify. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.version_check]]
+version = "0.9.5"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-verify-core, a build dependency of generic-array under the fips204 dev-dependency, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.wnaf]]
+version = "0.14.1"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by primeorder. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.zerocopy]]
+version = "0.8.66"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.zerocopy-derive]]
+version = "0.8.66"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
+[[exemptions.zeroize]]
+version = "1.9.2"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify-core, required by crypto-bigint, der, ecdsa, elliptic-curve, hybrid-array, primefield and sec1. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.zeroize_derive]]
+version = "1.5.0"
+criteria = "safe-to-deploy"
+notes = "Not compiled into the verifier: it is the optional derive feature of zeroize, which no crate of the verifier enables. cargo-vet resolves it with proc-macro2, syn and unicode-ident. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.zmij]]
+version = "1.0.23"
+criteria = "safe-to-run"
+notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."

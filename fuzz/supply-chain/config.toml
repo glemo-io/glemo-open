@@ -1,0 +1,242 @@
+
+# cargo-vet config file
+
+[cargo-vet]
+version = "0.10"
+
+[imports.bytecode-alliance]
+url = "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml"
+
+[imports.embark-studios]
+url = "https://raw.githubusercontent.com/EmbarkStudios/rust-ecosystem/main/audits.toml"
+
+[imports.google]
+url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
+
+[imports.isrg]
+url = "https://raw.githubusercontent.com/divviup/libprio-rs/main/supply-chain/audits.toml"
+
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
+
+[imports.zcash]
+url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
+
+[policy.glemo-fuzz]
+criteria = "safe-to-run"
+notes = "Fuzz targets: never published and never linked into the verifier, so their dependencies need safe-to-run only."
+
+[[exemptions.arbitrary]]
+version = "1.5.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.autocfg]]
+version = "1.5.1"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.base16ct]]
+version = "1.0.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.base64ct]]
+version = "1.8.3"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.block-buffer]]
+version = "0.12.1"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.cc]]
+version = "1.12.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.cfg-if]]
+version = "1.0.5"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.cmov]]
+version = "0.5.4"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.const-oid]]
+version = "0.10.3"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.cpubits]]
+version = "0.1.1"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.crypto-bigint]]
+version = "0.7.11"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.crypto-common]]
+version = "0.2.2"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.ctutils]]
+version = "0.4.8"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.der]]
+version = "0.8.3"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.digest]]
+version = "0.11.3"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.ecdsa]]
+version = "0.17.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.elliptic-curve]]
+version = "0.14.3"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.ff]]
+version = "0.14.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.find-msvc-tools]]
+version = "0.1.16"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.group]]
+version = "0.14.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.hmac]]
+version = "0.13.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.hybrid-array]]
+version = "0.4.15"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.jobserver]]
+version = "0.1.35"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.keccak]]
+version = "0.2.2"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.libc]]
+version = "0.2.191"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.libfuzzer-sys]]
+version = "0.4.13"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.ml-dsa]]
+version = "0.1.2"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.module-lattice]]
+version = "0.2.4"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.p256]]
+version = "0.14.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.pkcs8]]
+version = "0.11.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.primefield]]
+version = "0.14.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.primeorder]]
+version = "0.14.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.r-efi]]
+version = "5.2.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.rfc6979]]
+version = "0.6.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.sec1]]
+version = "0.8.1"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.sha2]]
+version = "0.11.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.shake]]
+version = "0.1.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.signature]]
+version = "3.0.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.spki]]
+version = "0.8.1"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.sponge-cursor]]
+version = "0.1.0"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.typenum]]
+version = "1.20.1"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.wnaf]]
+version = "0.14.1"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.zeroize]]
+version = "1.9.2"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."

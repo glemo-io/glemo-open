@@ -1,0 +1,23 @@
+[package]
+name = "glemo-vectors"
+description = "Generator for the Glemo conformance test vectors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = false
+
+[dependencies]
+base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
+glemo-formats = { workspace = true, features = ["std"] }
+glemo-verify-core = { workspace = true, features = ["std"] }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+serde_json = { version = "1.0.154", features = ["std"] }
+sha2 = { version = "0.11", default-features = false }
+
+[lints]
+workspace = true
