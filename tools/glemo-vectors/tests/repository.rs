@@ -138,7 +138,9 @@ fn every_fuzz_command_names_the_same_dated_nightly() {
 fn dco_script() -> String {
     let ci = read(".github/workflows/ci.yml");
     let job = &ci[ci.find("\n  dco:\n").expect("the dco job")..];
-    let start = job.find("        run: |\n").expect("the script of the dco job");
+    let start = job
+        .find("        run: |\n")
+        .expect("the script of the dco job");
     job[start + "        run: |\n".len()..]
         .lines()
         .take_while(|line| line.is_empty() || line.starts_with("          "))
@@ -315,7 +317,10 @@ fn ci_jobs() -> Jobs {
     let ci = read(".github/workflows/ci.yml");
     let mut jobs: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
     let mut in_targets = false;
-    for line in ci[ci.find("\njobs:\n").expect("the jobs")..].lines().skip(2) {
+    for line in ci[ci.find("\njobs:\n").expect("the jobs")..]
+        .lines()
+        .skip(2)
+    {
         if let Some(name) = line
             .strip_prefix("  ")
             .and_then(|rest| rest.strip_suffix(':'))
@@ -412,7 +417,11 @@ fn contributing_lists_the_commands_of_every_ci_job_in_order() {
         .filter(|(name, _)| name != "required")
         .collect();
     let documented = documented_checks();
-    let names = |jobs: &Jobs| jobs.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    let names = |jobs: &Jobs| {
+        jobs.iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(names(&documented), names(&ci));
     for ((name, in_ci), (_, in_contributing)) in ci.iter().zip(&documented) {
         if name == "kani" || name == "fuzz-smoke" {
