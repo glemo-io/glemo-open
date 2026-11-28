@@ -272,3 +272,38 @@ fn every_excluded_glob_is_named_in_mutants_equivalent() {
         assert!(text.contains(&format!("`{glob}`")), "{glob}");
     }
 }
+
+fn planning_words(path: &Path, offenders: &mut Vec<String>) {
+    if path.is_dir() {
+        for entry in fs::read_dir(path).expect("a readable directory") {
+            planning_words(&entry.expect("an entry").path(), offenders);
+        }
+        return;
+    }
+    let Ok(text) = String::from_utf8(fs::read(path).expect("a readable file")) else {
+        return;
+    };
+    for (number, line) in text.lines().enumerate() {
+        let lower = line.to_lowercase();
+        if lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "slice" || word == "slices")
+        {
+            offenders.push(format!("{}:{}", path.display(), number + 1));
+        }
+    }
+}
+
+#[test]
+fn the_public_corpus_and_documents_do_not_speak_of_the_internal_plan() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut offenders = Vec::new();
+    planning_words(&root.join("vectors"), &mut offenders);
+    for entry in fs::read_dir(&root).expect("the root of the repository") {
+        let path = entry.expect("an entry").path();
+        if path.extension().is_some_and(|extension| extension == "md") {
+            planning_words(&path, &mut offenders);
+        }
+    }
+    assert!(offenders.is_empty(), "{offenders:#?}");
+}

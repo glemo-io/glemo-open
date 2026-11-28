@@ -438,8 +438,8 @@ fn manifest_lists_every_vector_directory() {
                 "{id} is deferred and has no directory"
             );
             assert!(
-                entry["deferred"]["slice"].as_str().is_some(),
-                "{id} names its slice"
+                entry["deferred"]["feature"].as_str().is_some(),
+                "{id} names the feature that will cover it"
             );
             assert!(!out.join(suite).join(id).exists(), "{id} is deferred");
             continue;

@@ -341,7 +341,7 @@ fn exit_64_usage() {
         }),
         ("an unknown format", with(&case, &["--format", "xml"])),
         (
-            "the sarif format of a later slice",
+            "the sarif format, which this version does not have",
             with(&case, &["--format", "sarif"]),
         ),
         ("--online", with(&case, &["--online"])),
