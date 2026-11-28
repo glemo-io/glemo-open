@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-const DESCRIPTION: &str = "Expectations of the Glemo conformance vectors, written from the profile text and not copied from the output of a verifier. result is valid, invalid or indeterminate for a report, and trust_error for a trust bundle that is not accepted. code is the first fatal check in the order of section 3.2, and null when none fails. warnings are the warning codes the vector is meant to raise. A verifier that is given only the inputs of a vector also reports W_STATUS_UNKNOWN and W_INCLUSION_UNKNOWN when it reaches steps 10 and 11 (section 3.8), and those two are left out of warnings; a verifier agrees with a vector when its result, its first fatal code, its exit code and its other warnings, as a set, are the ones listed. A deferred vector has no directory: the slice that owns it is named.";
+const DESCRIPTION: &str = "Expectations of the Glemo conformance vectors, written from the profile text and not copied from the output of a verifier. result is valid, invalid or indeterminate for a report, and trust_error for a trust bundle that is not accepted. code is the first fatal check in the order of section 3.2, and null when none fails. warnings are the warning codes the vector is meant to raise. A verifier that is given only the inputs of a vector also reports W_STATUS_UNKNOWN and W_INCLUSION_UNKNOWN when it reaches steps 10 and 11 (section 3.8), and those two are left out of warnings; a verifier agrees with a vector when its result, its first fatal code, its exit code and its other warnings, as a set, are the ones listed. A deferred vector has no directory: this version of the verifier does not yet cover it, and deferred.feature names the feature that will.";
 
 /// What a verifier must do with the inputs of a vector.
 #[derive(Clone)]
@@ -66,9 +66,9 @@ impl Expectation {
     }
 }
 
-/// A vector that is listed but not emitted yet, and the slice that owns it.
+/// A vector that is listed but not yet covered by this version, and the feature that will cover it.
 pub(crate) struct Deferred {
-    pub(crate) slice: &'static str,
+    pub(crate) feature: &'static str,
     pub(crate) reason: &'static str,
 }
 
@@ -92,7 +92,7 @@ impl Entry {
             "section": self.section,
         });
         if let Some(deferred) = &self.deferred {
-            entry["deferred"] = json!({"slice": deferred.slice, "reason": deferred.reason});
+            entry["deferred"] = json!({"feature": deferred.feature, "reason": deferred.reason});
         } else {
             entry["path"] = format!("{}/{}", self.suite, self.id).into();
         }

@@ -1,5 +1,5 @@
 {
-  "description": "Expectations of the Glemo conformance vectors, written from the profile text and not copied from the output of a verifier. result is valid, invalid or indeterminate for a report, and trust_error for a trust bundle that is not accepted. code is the first fatal check in the order of section 3.2, and null when none fails. warnings are the warning codes the vector is meant to raise. A verifier that is given only the inputs of a vector also reports W_STATUS_UNKNOWN and W_INCLUSION_UNKNOWN when it reaches steps 10 and 11 (section 3.8), and those two are left out of warnings; a verifier agrees with a vector when its result, its first fatal code, its exit code and its other warnings, as a set, are the ones listed. A deferred vector has no directory: the slice that owns it is named.",
+  "description": "Expectations of the Glemo conformance vectors, written from the profile text and not copied from the output of a verifier. result is valid, invalid or indeterminate for a report, and trust_error for a trust bundle that is not accepted. code is the first fatal check in the order of section 3.2, and null when none fails. warnings are the warning codes the vector is meant to raise. A verifier that is given only the inputs of a vector also reports W_STATUS_UNKNOWN and W_INCLUSION_UNKNOWN when it reaches steps 10 and 11 (section 3.8), and those two are left out of warnings; a verifier agrees with a vector when its result, its first fatal code, its exit code and its other warnings, as a set, are the ones listed. A deferred vector has no directory: this version of the verifier does not yet cover it, and deferred.feature names the feature that will.",
   "format": 1,
   "licence": "CC0-1.0",
   "profile": "glemo-receipt/1.0",
@@ -526,8 +526,8 @@
     {
       "command": "receipt",
       "deferred": {
-        "reason": "needs the inclusion receipt and the checkpoint of the log, which step 11 verifies",
-        "slice": "3, transparency log"
+        "feature": "transparency log",
+        "reason": "needs the inclusion receipt and the checkpoint of the log, which step 11 verifies"
       },
       "id": "R-030",
       "section": "3.2 step 5, 3.5",
@@ -590,8 +590,8 @@
     {
       "command": "mandate",
       "deferred": {
-        "reason": "belongs to the mandate profile, which the specification lists under TV-M",
-        "slice": "6, mandates"
+        "feature": "mandate profile",
+        "reason": "belongs to the mandate profile, which the specification lists under TV-M"
       },
       "id": "R-035",
       "section": "2.5.8, 3.2 step 4",
