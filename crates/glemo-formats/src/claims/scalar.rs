@@ -105,14 +105,14 @@ fn split_https(text: &str) -> Option<&str> {
     is_authority(authority).then_some(tail)
 }
 
-pub(super) fn is_https_issuer(text: &str) -> bool {
+pub(crate) fn is_https_issuer(text: &str) -> bool {
     split_https(text).is_some_and(|tail| {
         tail.is_empty()
             || (tail.starts_with('/') && !tail.ends_with('/') && uri_characters(tail, b"/"))
     })
 }
 
-pub(super) fn is_https_uri(text: &str) -> bool {
+pub(crate) fn is_https_uri(text: &str) -> bool {
     split_https(text).is_some_and(|tail| {
         let (path, query) = match tail.split_once('?') {
             Some((path, query)) => (path, Some(query)),
@@ -242,7 +242,7 @@ pub(super) fn is_selector_path(text: &str) -> bool {
     true
 }
 
-pub(super) fn is_version_part(text: &str) -> bool {
+pub(crate) fn is_version_part(text: &str) -> bool {
     !text.is_empty()
         && !(text.len() > 1 && text.starts_with('0'))
         && text.bytes().all(|byte| byte.is_ascii_digit())

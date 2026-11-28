@@ -32,6 +32,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use ctx::{At, Ctx, Members, phase};
 
+pub(crate) use scalar::{is_https_issuer, is_https_uri, is_version_part};
+
 pub use ctx::{DEFAULT_MAX_SKEW, Finding, MAX_FINDINGS_PER_CODE};
 pub use decision::{
     Decision, DecisionSignature, HumanReview, Policy, PolicyModel, PqSignature, ReasonCode,
@@ -282,7 +284,7 @@ impl Ctx {
             ctx.matching(
                 value,
                 at,
-                scalar::is_https_issuer,
+                is_https_issuer,
                 "must be an https URL without query, fragment or trailing slash",
             )
         });

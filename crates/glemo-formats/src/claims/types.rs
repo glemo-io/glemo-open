@@ -149,7 +149,7 @@ macro_rules! string_enum {
                 }
             }
 
-            pub(super) fn from_text(text: &str) -> Option<Self> {
+            pub(crate) fn from_text(text: &str) -> Option<Self> {
                 match text {
                     $($text => Some(Self::$variant),)+
                     _ => None,
