@@ -15,11 +15,20 @@ impl SignatureBackend for Es256 {
         let Material::Es256(key) = &key.material else {
             return Err(SigError::AlgMismatch);
         };
-        let signature = Signature::from_slice(signature).map_err(|_| SigError::Invalid)?;
-        if signature.normalize_s() != signature {
-            return Err(SigError::HighS);
-        }
+        let signature = decode(signature)?;
         key.verify(message, &signature)
             .map_err(|_| SigError::Invalid)
     }
 }
+
+/// Reads `r || s` and applies the rules of the profile that come before the curve arithmetic.
+pub(super) fn decode(signature: &[u8]) -> Result<Signature, SigError> {
+    let signature = Signature::from_slice(signature).map_err(|_| SigError::Invalid)?;
+    if signature.normalize_s() != signature {
+        return Err(SigError::HighS);
+    }
+    Ok(signature)
+}
+
+#[cfg(kani)]
+mod kani;

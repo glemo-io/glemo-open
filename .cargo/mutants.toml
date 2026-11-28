@@ -1,0 +1,2 @@
+exclude_globs = ["**/kani.rs"]
+exclude_re = ["apply_disclosures"]

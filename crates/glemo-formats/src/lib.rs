@@ -19,6 +19,8 @@ mod error;
 pub mod header;
 pub mod jcs;
 pub mod json;
+#[cfg(kani)]
+mod kani;
 pub mod trust_bundle;
 
 pub use error::{Code, FormatError};

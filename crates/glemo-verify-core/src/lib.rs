@@ -26,5 +26,30 @@ pub use report::{
     AssertedBy, Check, CheckStatus, Report, Result3, StatusInfo, StatusState, TransparencyInfo,
 };
 
+/// Entry points that only exist in builds made by `cargo fuzz`, which sets `--cfg fuzzing`, so that the fuzz targets
+/// reach code that has no public entry point of its own. They are not part of the API.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing {
+    use glemo_formats::Code;
+    use glemo_formats::json::Value;
+
+    /// Step 8 on a payload and the texts of its disclosures: the claims with the disclosures applied and whether a salt
+    /// was short, or the code of the rejection.
+    ///
+    /// # Errors
+    ///
+    /// The code of the rejection.
+    pub fn apply_disclosures(
+        root: &Value,
+        texts: &[&str],
+        max_skew: u64,
+    ) -> Result<(Value, bool), Code> {
+        crate::disclosure::apply(root, texts, max_skew)
+            .map(|applied| (applied.claims, applied.short_salt))
+            .map_err(|rejection| rejection.code)
+    }
+}
+
 /// Version of the verification core, as declared in its package manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

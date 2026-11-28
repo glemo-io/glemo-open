@@ -1,0 +1,54 @@
+[package]
+name = "glemo-fuzz"
+description = "cargo-fuzz targets for the parsers and the verification core"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.87"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+glemo-formats = { version = "0.1.0", path = "../crates/glemo-formats", features = ["std"] }
+glemo-verify-core = { version = "0.1.0", path = "../crates/glemo-verify-core", features = ["std"] }
+libfuzzer-sys = "0.4.12"
+sha2 = { version = "0.11", default-features = false }
+
+[workspace]
+
+[[bin]]
+name = "envelope"
+path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_jcs"
+path = "fuzz_targets/json_jcs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trust_bundle"
+path = "fuzz_targets/trust_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "disclosures"
+path = "fuzz_targets/disclosures.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify_receipt"
+path = "fuzz_targets/verify_receipt.rs"
+test = false
+doc = false
+bench = false

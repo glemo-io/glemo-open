@@ -163,3 +163,6 @@ fn pow(base: &Fe, exponent: &Fe) -> Fe {
     }
     result
 }
+
+#[cfg(kani)]
+mod kani;
