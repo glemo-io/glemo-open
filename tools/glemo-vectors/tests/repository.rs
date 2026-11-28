@@ -1,5 +1,6 @@
 //! Files of the repository that must agree with each other: the commands CI runs and the ones `CONTRIBUTING.md`
-//! documents, and the mutants `.cargo/mutants.toml` leaves out and the reasons `mutants-equivalent.md` gives.
+//! documents, the fuzz toolchain they name, the mutants `.cargo/mutants.toml` leaves out and the reasons
+//! `mutants-equivalent.md` gives, the sign-off check of CI, and the words of the public corpus.
 
 extern crate alloc;
 
@@ -306,4 +307,117 @@ fn the_public_corpus_and_documents_do_not_speak_of_the_internal_plan() {
         }
     }
     assert!(offenders.is_empty(), "{offenders:#?}");
+}
+
+type Jobs = Vec<(String, Vec<String>)>;
+
+fn ci_jobs() -> Jobs {
+    let ci = read(".github/workflows/ci.yml");
+    let mut jobs: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    let mut in_targets = false;
+    for line in ci[ci.find("\njobs:\n").expect("the jobs")..].lines().skip(2) {
+        if let Some(name) = line
+            .strip_prefix("  ")
+            .and_then(|rest| rest.strip_suffix(':'))
+            .filter(|name| !name.starts_with(' '))
+        {
+            jobs.push((name.to_owned(), Vec::new(), Vec::new()));
+            continue;
+        }
+        let Some((_, commands, targets)) = jobs.last_mut() else {
+            continue;
+        };
+        let line = line.trim();
+        if line == "target:" {
+            in_targets = true;
+            continue;
+        }
+        if in_targets {
+            if let Some(target) = line.strip_prefix("- ") {
+                targets.push(target.to_owned());
+                continue;
+            }
+            in_targets = false;
+        }
+        if let Some(command) = line.strip_prefix("run: ") {
+            if command.starts_with("cargo ") && !command.starts_with("cargo install ") {
+                commands.push(command.to_owned());
+            }
+        }
+    }
+    jobs.into_iter()
+        .map(|(name, commands, targets)| {
+            let expanded = commands
+                .iter()
+                .flat_map(|command| {
+                    if command.contains("\"$TARGET\"") {
+                        targets
+                            .iter()
+                            .map(|target| command.replace("\"$TARGET\"", target))
+                            .collect()
+                    } else {
+                        vec![command.clone()]
+                    }
+                })
+                .collect();
+            (name, expanded)
+        })
+        .collect()
+}
+
+fn without_environment(line: &str) -> &str {
+    let mut rest = line.trim();
+    while let Some(eq) = rest.find('=') {
+        let name = &rest[..eq];
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
+            break;
+        }
+        let value = &rest[eq + 1..];
+        let end = match value.strip_prefix('"') {
+            Some(quoted) => quoted.find('"').map(|at| at + 2),
+            None => value.find(' '),
+        };
+        let Some(end) = end else {
+            break;
+        };
+        rest = value[end..].trim_start();
+    }
+    rest
+}
+
+fn documented_checks() -> Jobs {
+    let text = read("CONTRIBUTING.md");
+    let checks = &text[text.find("## Checks").expect("the checks section")..];
+    let block = &checks[checks.find("```sh\n").expect("a shell block") + "```sh\n".len()..];
+    let block = &block[..block.find("```").expect("the end of the block")];
+    let mut jobs: Jobs = Vec::new();
+    for line in block.lines() {
+        if let Some(header) = line.strip_prefix("# ") {
+            let name = header.split([':', ' ']).next().unwrap_or(header);
+            jobs.push((name.to_owned(), Vec::new()));
+        } else if let Some((_, commands)) = jobs.last_mut() {
+            let command = without_environment(line);
+            if command.starts_with("cargo ") {
+                commands.push(command.to_owned());
+            }
+        }
+    }
+    jobs
+}
+
+#[test]
+fn contributing_lists_the_commands_of_every_ci_job_in_order() {
+    let ci: Jobs = ci_jobs()
+        .into_iter()
+        .filter(|(name, _)| name != "required")
+        .collect();
+    let documented = documented_checks();
+    let names = |jobs: &Jobs| jobs.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&documented), names(&ci));
+    for ((name, in_ci), (_, in_contributing)) in ci.iter().zip(&documented) {
+        if name == "kani" || name == "fuzz-smoke" {
+            continue;
+        }
+        assert_eq!(in_contributing, in_ci, "{name}");
+    }
 }
