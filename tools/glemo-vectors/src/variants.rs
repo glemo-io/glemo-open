@@ -1064,3 +1064,285 @@ fn a_digest_that_repeats_is_rejected_even_when_nothing_discloses_it() {
         Some(("disclosures", Code::DisclosureDigest))
     );
 }
+
+fn decoded(encoded: &str) -> Value {
+    let bytes = glemo_formats::base64url::decode(encoded).expect("base64url");
+    serde_json::from_slice(&bytes).expect("a JSON disclosure")
+}
+
+/// Removes from `r` the disclosure named `name` and its digest, and returns the disclosed value.
+fn withdraw(r: &mut Receipt<'_>, name: &str) -> Value {
+    let index = r
+        .disclosures
+        .iter()
+        .position(|encoded| decoded(encoded)[1] == json!(name))
+        .expect("a disclosure of that name");
+    let encoded = r.disclosures.remove(index);
+    let digest = Value::from(hash_b64(encoded.as_bytes()));
+    r.claims["_sd"]
+        .as_array_mut()
+        .expect("an array")
+        .retain(|listed| *listed != digest);
+    decoded(&encoded)[2].clone()
+}
+
+/// Keeps in the top-level `_sd` of `r` only the digests of the disclosures it carries, so that no digest is left
+/// that could hide a claim, and then appends `decoys` digests that no disclosure matches.
+fn only_disclosed(r: &mut Receipt<'_>, decoys: usize) {
+    let carried: Vec<Value> = r
+        .disclosures
+        .iter()
+        .map(|encoded| Value::from(hash_b64(encoded.as_bytes())))
+        .collect();
+    let sd = r.claims["_sd"].as_array_mut().expect("an array");
+    sd.retain(|listed| carried.contains(listed));
+    for index in 0..decoys {
+        sd.push(opaque(&format!("decoy {index}")).into());
+    }
+}
+
+/// Puts every top-level claim that `r` discloses in the clear, with `_sd` empty.
+fn all_in_the_clear(r: &mut Receipt<'_>) {
+    for name in ["sub", "agent", "delegator", "posture", "authorization"] {
+        let carried = r
+            .disclosures
+            .iter()
+            .any(|encoded| decoded(encoded)[1] == json!(name));
+        if carried {
+            let value = withdraw(r, name);
+            r.claims[name] = value;
+        }
+    }
+    r.claims["_sd"] = json!([]);
+}
+
+fn schema_failure(report: &Report, at: &str, case: &str) {
+    assert_eq!(
+        report.result,
+        Result3::Invalid,
+        "{case}: {:?}",
+        report.checks
+    );
+    assert_eq!(failure(report), Some((at, Code::Schema)), "{case}");
+    assert!(report.claims.is_none(), "{case}");
+}
+
+#[test]
+fn a_required_claim_that_no_digest_can_hide_is_missing_even_when_the_others_are_disclosed() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    let missing: [&[&str]; 6] = [
+        &["authorization"],
+        &["agent"],
+        &["delegator"],
+        &["agent", "delegator"],
+        &["delegator", "authorization"],
+        &["agent", "delegator", "authorization"],
+    ];
+    for (n, names) in (350..).zip(missing) {
+        let case = names.join("+");
+        let mut hidden = authorization_receipt(&keys, n);
+        for name in names {
+            withdraw(&mut hidden, name);
+        }
+        only_disclosed(&mut hidden, 0);
+        let hidden = verify(&on(&cx, hidden), |_| {});
+        schema_failure(&hidden, "disclosures", &case);
+
+        let mut plain = authorization_receipt(&keys, n);
+        for name in names {
+            withdraw(&mut plain, name);
+        }
+        all_in_the_clear(&mut plain);
+        let plain = verify(&on(&cx, plain), |_| {});
+        schema_failure(&plain, "payload", &case);
+        assert_eq!(verdict(&hidden), verdict(&plain), "{case}");
+    }
+}
+
+#[test]
+fn each_missing_required_claim_needs_its_own_digest_that_no_disclosure_matched() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    let missing: [&[&str]; 3] = [
+        &["authorization"],
+        &["agent", "authorization"],
+        &["agent", "delegator", "authorization"],
+    ];
+    for (n, names) in (360..).zip(missing) {
+        let m = names.len();
+        for decoys in [m - 1, m] {
+            let case = format!("{} with {decoys} digests left", names.join("+"));
+            let mut r = authorization_receipt(&keys, n);
+            for name in names {
+                withdraw(&mut r, name);
+            }
+            only_disclosed(&mut r, decoys);
+            let report = verify(&on(&cx, r), |_| {});
+            if decoys < m {
+                schema_failure(&report, "disclosures", &case);
+            } else {
+                assert_eq!(report.result, Result3::Valid, "{case}: {:?}", report.checks);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_digest_whose_disclosure_is_withheld_may_hide_one_required_claim() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    let posture = custom_disclosure(&json!([salt(16), "posture", disclosable("posture")]));
+    let withheld = |r: &mut Receipt<'_>| {
+        r.claims["_sd"]
+            .as_array_mut()
+            .expect("an array")
+            .push(posture.digest.clone().into());
+    };
+
+    let mut r = authorization_receipt(&keys, 370);
+    withdraw(&mut r, "authorization");
+    only_disclosed(&mut r, 0);
+    withheld(&mut r);
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+
+    let mut r = authorization_receipt(&keys, 371);
+    withdraw(&mut r, "authorization");
+    withdraw(&mut r, "agent");
+    only_disclosed(&mut r, 0);
+    withheld(&mut r);
+    let report = verify(&on(&cx, r), |_| {});
+    schema_failure(
+        &report,
+        "disclosures",
+        "agent+authorization behind one withheld digest",
+    );
+
+    let mut r = authorization_receipt(&keys, 372);
+    for name in ["authorization", "agent"] {
+        let index = r
+            .disclosures
+            .iter()
+            .position(|encoded| decoded(encoded)[1] == json!(name))
+            .expect("a disclosure of that name");
+        r.disclosures.remove(index);
+    }
+    let decoy = Value::from(hash_b64(b"decoy/372/1"));
+    r.claims["_sd"]
+        .as_array_mut()
+        .expect("an array")
+        .retain(|listed| *listed != decoy);
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+}
+
+#[test]
+fn a_required_claim_in_the_clear_needs_no_digest_and_a_missing_one_still_does() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    for (n, decoys) in [(380, 0), (381, 1)] {
+        let mut r = authorization_receipt(&keys, n);
+        let agent = withdraw(&mut r, "agent");
+        r.claims["agent"] = agent;
+        withdraw(&mut r, "authorization");
+        only_disclosed(&mut r, decoys);
+        let report = verify(&on(&cx, r), |_| {});
+        if decoys == 0 {
+            schema_failure(&report, "disclosures", "agent plain, authorization missing");
+        } else {
+            assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+        }
+    }
+    let mut r = authorization_receipt(&keys, 382);
+    let authorization = withdraw(&mut r, "authorization");
+    r.claims["authorization"] = authorization;
+    only_disclosed(&mut r, 0);
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+}
+
+#[test]
+fn a_decision_receipt_requires_none_of_the_disclosable_claims() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    let agent = custom_disclosure(&json!([salt(16), "agent", disclosable("agent")]));
+    let delegator = custom_disclosure(&json!([salt(16), "delegator", disclosable("delegator")]));
+    let mut r = disclosed(&keys, 390, &[&agent, &delegator]);
+    only_disclosed(&mut r, 0);
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+
+    let mut r = decision_receipt(&keys, &Spec::new(391));
+    only_disclosed(&mut r, 0);
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+
+    let mut r = without_sub(&keys, 392);
+    only_disclosed(&mut r, 0);
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+}
+
+#[test]
+fn a_selector_value_is_disclosed_or_left_behind_a_digest() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    let value_of = |r: &Receipt<'_>| -> usize {
+        let digest = r.claims["evidence"][0]["selectors"][0]["_sd"][0].clone();
+        r.disclosures
+            .iter()
+            .position(|encoded| digest == hash_b64(encoded.as_bytes()))
+            .expect("the disclosure of the selector value")
+    };
+
+    let mut r = decision_receipt(&keys, &Spec::new(395));
+    let index = value_of(&r);
+    r.disclosures.remove(index);
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(
+        report.result,
+        Result3::Valid,
+        "withheld: {:?}",
+        report.checks
+    );
+
+    let mut r = decision_receipt(&keys, &Spec::new(396));
+    r.claims["evidence"][0]["selectors"][0]["_sd"]
+        .as_array_mut()
+        .expect("an array")
+        .push(opaque("selector decoy").into());
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(report.result, Result3::Valid, "decoy: {:?}", report.checks);
+
+    let mut r = decision_receipt(&keys, &Spec::new(397));
+    let index = value_of(&r);
+    r.disclosures.remove(index);
+    let note = custom_disclosure(&json!([salt(16), "note", 1]));
+    r.claims["evidence"][0]["selectors"][0]["_sd"] = json!([note.digest]);
+    r.disclosures.push(note.encoded);
+    let report = verify(&on(&cx, r), |_| {});
+    schema_failure(
+        &report,
+        "disclosures",
+        "the only digest of a selector names another member",
+    );
+}
