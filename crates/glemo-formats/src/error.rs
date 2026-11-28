@@ -52,9 +52,9 @@ impl FormatError {
     }
 }
 
-impl fmt::Display for FormatError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl FormatError {
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
             Self::Base64 => "not canonical unpadded base64url",
             Self::Json => "malformed JSON",
             Self::DuplicateKey => "duplicate object key",
@@ -67,7 +67,13 @@ impl fmt::Display for FormatError {
             Self::AlgNotAllowed => "protected header alg is not in the closed list",
             Self::HeaderForbidden => "protected header carries x5c, jku or jwk",
             Self::CritUnsupported => "protected header lists an unsupported critical parameter",
-        })
+        }
+    }
+}
+
+impl fmt::Display for FormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
     }
 }
 

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::mem;
 
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
-const MAX_NESTING: usize = 32;
+pub(crate) const MAX_NESTING: usize = 32;
 
 /// An integer with absolute value below 2^53, the only numbers the receipt profile allows.
 ///
