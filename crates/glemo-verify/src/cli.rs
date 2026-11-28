@@ -12,7 +12,7 @@ Exit codes:
   0   valid
   1   invalid (also: a conformance vector differs from its frozen output)
   2   indeterminate
-  3   input error: a file cannot be read, is too large or is malformed
+  3   input error: a file cannot be read, is larger than 16 MiB or is not well-formed JSON
   4   trust error: the trust bundle is not pinned, not accepted or expired
   64  usage error";
 
@@ -59,9 +59,11 @@ enum Command {
 #[derive(Debug, Args)]
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct ReceiptArgs {
-    /// The receipt, a JSON file
+    /// The receipt, a JSON file: one that is not well-formed JSON is an input error (exit 3), and well-formed JSON that
+    /// breaks the receipt rules is an invalid receipt (exit 1)
     pub(crate) receipt: PathBuf,
-    /// The trust bundle, a JSON file
+    /// The trust bundle, a JSON file: not well-formed JSON is an input error (exit 3), JSON that is not accepted as a
+    /// bundle is a trust error (exit 4)
     #[arg(long, value_name = "BUNDLE")]
     pub(crate) trust: PathBuf,
     /// The unpadded base64url SHA-256 of the payload of the trust bundle; without it the bundle is not accepted
@@ -88,6 +90,15 @@ pub(crate) struct ReceiptArgs {
     /// Require a status list, or the result is indeterminate
     #[arg(long)]
     pub(crate) require_status: bool,
+    /// The verifier is the audience of the receipt, which excuses a missing key-binding JWT
+    #[arg(long)]
+    pub(crate) i_am_audience: bool,
+    /// Print no report; the exit code is the only output
+    #[arg(long)]
+    pub(crate) quiet: bool,
+    /// Exit 1 instead of 0 when a valid result carries any warning (a W_ code); other exit codes are unchanged
+    #[arg(long)]
+    pub(crate) warnings_as_errors: bool,
     /// The previous receipt that the receipt names in `prev`
     #[arg(long, value_name = "FILE")]
     pub(crate) prev: Option<PathBuf>,

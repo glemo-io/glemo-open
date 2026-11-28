@@ -62,7 +62,7 @@ The command line program `glemo-verify` adds `clap` (with `clap_builder`, `clap_
 | `pkcs8` | 0.11.0 | none: named only by a weak feature of ml-dsa | Unaudited. Not compiled into the verifier; cargo-vet resolves it with spki. |
 | `primefield` | 0.14.0 | field arithmetic of p256 | Unaudited. No imported audit set covers this version. |
 | `primeorder` | 0.14.0 | curve arithmetic of p256 | Unaudited. No imported audit set covers this version. |
-| `proc-macro2` | 1.0.107 | none: procedural macro dependency of an optional zeroize feature | Unaudited. Not compiled into the verifier; cargo-vet resolves it with zeroize_derive. |
+| `proc-macro2` | 1.0.107 | none at run time: procedural macro dependency of clap_derive, and of the optional zeroize feature that a test dependency enables | Unaudited. No imported audit set covers this version. Not linked into the binary; it runs at build time. |
 | `rfc6979` | 0.6.0 | deterministic nonces of ecdsa signing, a dependency of the `ecdsa` feature of p256; the verifier does not sign | Unaudited. No imported audit set covers this version. |
 | `sec1` | 0.8.1 | SEC1 point decoding of p256 | Unaudited. No imported audit set covers this version. |
 | `sha2` | 0.11.0 | SHA-256 of ES256 and of key thumbprints | Unaudited. No imported audit set covers this version. |
@@ -73,7 +73,7 @@ The command line program `glemo-verify` adds `clap` (with `clap_builder`, `clap_
 | `syn` | 2.0.119 | none: procedural macro dependency of an optional zeroize feature | Unaudited. Not compiled into the verifier; cargo-vet resolves it with zeroize_derive. |
 | `syn` | 3.0.10 | none at run time: procedural macro dependency of clap_derive | Unaudited. No imported audit set covers this version. Not linked into the binary; it runs at build time. |
 | `typenum` | 1.20.1 | type-level integers of hybrid-array | Unaudited. No imported audit set covers this version. |
-| `unicode-ident` | 1.0.27 | none: procedural macro dependency of an optional zeroize feature | Unaudited. Not compiled into the verifier; cargo-vet resolves it with proc-macro2. |
+| `unicode-ident` | 1.0.27 | none at run time: procedural macro dependency of clap_derive, through proc-macro2 and syn | Unaudited. No imported audit set covers this version. Not linked into the binary; it runs at build time. |
 | `wnaf` | 0.14.1 | scalar multiplication support of primeorder | Unaudited. No imported audit set covers this version. |
 | `zeroize` | 1.9.2 | memory clearing traits of the RustCrypto crates; its `derive` feature is not enabled | Unaudited. No imported audit set covers this version. |
 | `zeroize_derive` | 1.5.0 | none: the optional `derive` feature of zeroize | Unaudited. Not compiled into the verifier; cargo-vet resolves it with proc-macro2, syn and unicode-ident. |

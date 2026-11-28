@@ -17,6 +17,8 @@ pub(crate) enum Kind {
     Fixture,
 }
 
+const MANIFEST: &str = "MANIFEST.json";
+
 const SUITES: [(&str, Kind); 4] = [
     ("TV-C", Kind::Canonical),
     ("TV-K", Kind::TrustBundle),
@@ -46,10 +48,25 @@ impl Vector {
     }
 }
 
-/// The vectors that were embedded when the program was built.
-pub(crate) fn embedded() -> Vec<Vector> {
+/// The vectors and the manifest that list them.
+#[derive(Debug)]
+pub(crate) struct Corpus {
+    pub(crate) manifest: Vec<u8>,
+    pub(crate) vectors: Vec<Vector>,
+}
+
+/// The corpus that was embedded when the program was built.
+pub(crate) fn embedded() -> Corpus {
+    let manifest = EMBEDDED
+        .iter()
+        .find(|(path, _)| *path == MANIFEST)
+        .map(|(_, bytes)| bytes.to_vec())
+        .unwrap_or_default();
     let mut vectors: BTreeMap<(&str, &str), Vector> = BTreeMap::new();
     for (path, bytes) in EMBEDDED {
+        if *path == MANIFEST {
+            continue;
+        }
         let mut parts = path.splitn(3, '/');
         let (Some(suite), Some(directory), Some(file)) = (parts.next(), parts.next(), parts.next())
         else {
@@ -64,11 +81,15 @@ pub(crate) fn embedded() -> Vec<Vector> {
             .files
             .insert(file.to_owned(), bytes.to_vec());
     }
-    vectors.into_values().collect()
+    Corpus {
+        manifest,
+        vectors: vectors.into_values().collect(),
+    }
 }
 
-/// The vectors of the directory `root`, which has the layout of the `vectors` directory of the repository.
-pub(crate) fn from_directory(root: &Path) -> Result<Vec<Vector>, Failure> {
+/// The corpus of the directory `root`, which has the layout of the `vectors` directory of the repository.
+pub(crate) fn from_directory(root: &Path) -> Result<Corpus, Failure> {
+    let manifest = input::read_json(&root.join(MANIFEST), "conformance manifest")?;
     let mut vectors = Vec::new();
     for (suite, kind) in SUITES {
         let directory = root.join(suite);
@@ -108,7 +129,7 @@ pub(crate) fn from_directory(root: &Path) -> Result<Vec<Vector>, Failure> {
             root.display()
         )));
     }
-    Ok(vectors)
+    Ok(Corpus { manifest, vectors })
 }
 
 fn list(directory: &Path) -> Result<Vec<std::path::PathBuf>, Failure> {

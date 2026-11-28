@@ -224,7 +224,7 @@ notes = "Production dependency of glemo-verify-core, required by p256. On 2026-1
 [[exemptions.proc-macro2]]
 version = "1.0.107"
 criteria = "safe-to-deploy"
-notes = "Not compiled into the verifier: reached only through zeroize_derive, a procedural macro of an optional feature. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+notes = "Procedural macro dependency run at build time and not linked into the binary: clap_derive in glemo-verify, and zeroize_derive, a feature of zeroize that only a test dependency enables. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
 
 [[exemptions.proptest]]
 version = "1.11.0"
@@ -344,7 +344,7 @@ notes = "Production dependency of glemo-verify-core, required by hybrid-array. O
 [[exemptions.unicode-ident]]
 version = "1.0.27"
 criteria = "safe-to-deploy"
-notes = "Not compiled into the verifier: reached only through proc-macro2 and syn, procedural macro dependencies of an optional feature. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+notes = "Procedural macro dependency run at build time and not linked into the binary: reached through proc-macro2 and syn from clap_derive in glemo-verify. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
 
 [[exemptions.version_check]]
 version = "0.9.5"

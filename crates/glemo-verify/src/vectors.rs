@@ -11,33 +11,86 @@ use glemo_formats::{base64url, jcs};
 use glemo_verify_core::VerifyOptions;
 use glemo_verify_core::trust::TrustBundle;
 
+/// A vector the manifest lists: its name, and the exit code it expects when it has one.
+struct Listed {
+    name: String,
+    exit_code: Option<u64>,
+}
+
+/// The vectors of `MANIFEST.json` that have a directory, and the names of the deferred ones.
+fn listed(manifest: &[u8]) -> Result<Vec<Listed>, Failure> {
+    let invalid =
+        |reason: &str| Failure::input(format!("MANIFEST.json is not a manifest: {reason}"));
+    let value = json::parse(manifest).map_err(|error| invalid(&error.to_string()))?;
+    let Some(Value::Array(entries)) = member(&value, "vectors") else {
+        return Err(invalid("it has no vectors list"));
+    };
+    let mut listed = Vec::new();
+    for entry in entries {
+        let Some(Value::String(id)) = member(entry, "id") else {
+            return Err(invalid("a vector has no id"));
+        };
+        if member(entry, "deferred").is_some() {
+            continue;
+        }
+        listed.push(Listed {
+            name: format!("TV-{id}"),
+            exit_code: number(entry, "exit_code"),
+        });
+    }
+    Ok(listed)
+}
+
 pub(crate) fn run(args: &RunArgs) -> Result<u8, Failure> {
-    let vectors = match &args.corpus {
+    let corpus = match &args.corpus {
         Some(directory) => corpus::from_directory(directory)?,
         None => corpus::embedded(),
     };
+    let listed = listed(&corpus.manifest)?;
     let filter = args.filter.as_deref().unwrap_or("*");
-    let selected: Vec<&Vector> = vectors
+    let mut results: Vec<(String, Result<(), String>)> = Vec::new();
+    for vector in corpus
+        .vectors
         .iter()
         .filter(|vector| matches(filter, &vector.name))
-        .collect();
-    if selected.is_empty() {
+    {
+        let entry = listed.iter().find(|entry| entry.name == vector.name);
+        let result = match (entry, vector.kind) {
+            (None, Kind::Fixture) => check(vector, None),
+            (None, _) => Err("not listed in MANIFEST.json".to_owned()),
+            (Some(entry), _) => check(vector, Some(entry)),
+        };
+        results.push((vector.name.clone(), result));
+    }
+    for entry in &listed {
+        let present = corpus
+            .vectors
+            .iter()
+            .any(|vector| vector.name == entry.name);
+        if !present && matches(filter, &entry.name) {
+            results.push((entry.name.clone(), Err("not in the corpus".to_owned())));
+        }
+    }
+    if results.is_empty() {
         return Err(Failure::usage(format!("no vector matches {filter}")));
     }
+    results.sort_by(|left, right| left.0.cmp(&right.0));
     let mut out = String::new();
     let mut failed = 0_usize;
-    for vector in &selected {
-        match check(vector) {
+    let mut passed = 0_usize;
+    for (name, result) in &results {
+        match result {
             Ok(()) => {
-                let _ = writeln!(out, "ok {}", vector.name);
+                passed += 1;
+                let _ = writeln!(out, "ok {name}");
             }
             Err(reason) => {
                 failed += 1;
-                let _ = writeln!(out, "FAIL {}: {reason}", vector.name);
+                let _ = writeln!(out, "FAIL {name}: {reason}");
             }
         }
     }
-    let _ = writeln!(out, "{} passed, {failed} failed", selected.len() - failed);
+    let _ = writeln!(out, "{passed} passed, {failed} failed");
     output::print(out.as_bytes())?;
     Ok(if failed == 0 { 0 } else { INVALID })
 }
@@ -71,12 +124,44 @@ fn matches(pattern: &str, name: &str) -> bool {
     pattern[p..].iter().all(|&c| c == '*')
 }
 
-fn check(vector: &Vector) -> Result<(), String> {
+fn check(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
     match vector.kind {
-        Kind::Canonical => canonical(vector),
-        Kind::TrustBundle => trust_bundle(vector),
-        Kind::Receipt | Kind::Fixture => receipt(vector),
+        Kind::Canonical => {
+            known_inputs(vector, &["payload.json"])?;
+            canonical(vector)
+        }
+        Kind::TrustBundle => {
+            known_inputs(
+                vector,
+                &["current.json", "candidate.json", "pin", "options.json"],
+            )?;
+            trust_bundle(vector, listed)
+        }
+        Kind::Receipt | Kind::Fixture => {
+            known_inputs(
+                vector,
+                &[
+                    "receipt.json",
+                    "trust.json",
+                    "pin",
+                    "options.json",
+                    "prev.json",
+                ],
+            )?;
+            receipt(vector, listed)
+        }
     }
+}
+
+fn known_inputs(vector: &Vector, known: &[&str]) -> Result<(), String> {
+    for path in vector.files.keys() {
+        if let Some(name) = path.strip_prefix("input/") {
+            if !known.contains(&name) {
+                return Err(format!("unknown input file {name}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn file<'v>(vector: &'v Vector, path: &str) -> Result<&'v [u8], String> {
@@ -100,20 +185,50 @@ fn member<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
     }
 }
 
-fn options(vector: &Vector) -> Result<Value, String> {
-    json::parse(file(vector, "input/options.json")?)
-        .map_err(|error| format!("input/options.json is not JSON: {error}"))
-}
-
-fn number(options: &Value, name: &str) -> Option<u64> {
-    match member(options, name) {
+fn number(value: &Value, name: &str) -> Option<u64> {
+    match member(value, name) {
         Some(Value::Int(number)) => u64::try_from(number.get()).ok(),
         _ => None,
     }
 }
 
-fn flag(options: &Value, name: &str) -> bool {
-    matches!(member(options, name), Some(Value::Bool(true)))
+/// The options of a vector, which must be an object of the `known` names with values of the right type.
+struct Options(Value);
+
+impl Options {
+    fn read(vector: &Vector, known: &[&str]) -> Result<Self, String> {
+        let value = json::parse(file(vector, "input/options.json")?)
+            .map_err(|error| format!("input/options.json is not JSON: {error}"))?;
+        let Value::Object(members) = &value else {
+            return Err("input/options.json is not an object".to_owned());
+        };
+        if let Some(name) = members.keys().find(|name| !known.contains(&name.as_str())) {
+            return Err(format!("unknown option {name}"));
+        }
+        Ok(Self(value))
+    }
+
+    fn number(&self, name: &str) -> Result<Option<u64>, String> {
+        match member(&self.0, name) {
+            None => Ok(None),
+            Some(_) => number(&self.0, name)
+                .map(Some)
+                .ok_or_else(|| format!("option {name} is not a natural number")),
+        }
+    }
+
+    fn flag(&self, name: &str) -> Result<bool, String> {
+        match member(&self.0, name) {
+            None => Ok(false),
+            Some(Value::Bool(flag)) => Ok(*flag),
+            Some(_) => Err(format!("option {name} is not true or false")),
+        }
+    }
+
+    fn now(&self) -> Result<u64, String> {
+        self.number("now")?
+            .ok_or_else(|| "input/options.json has no now".to_owned())
+    }
 }
 
 fn pin(vector: &Vector) -> Result<[u8; 32], String> {
@@ -126,6 +241,30 @@ fn first_difference(actual: &[u8], expected: &[u8]) -> usize {
         .zip(expected)
         .position(|(left, right)| left != right)
         .unwrap_or_else(|| actual.len().min(expected.len()))
+}
+
+/// The exit code that `expected/exit_code` holds, which the manifest, when it lists one, must agree with.
+fn expected_exit(
+    vector: &Vector,
+    listed: Option<&Listed>,
+    required: bool,
+) -> Result<Option<String>, String> {
+    if !vector.files.contains_key("expected/exit_code") {
+        return if required {
+            Err("expected/exit_code is missing".to_owned())
+        } else {
+            Ok(None)
+        };
+    }
+    let exit = text(vector, "expected/exit_code")?.to_owned();
+    if let Some(manifest) = listed.and_then(|listed| listed.exit_code) {
+        if exit != manifest.to_string() {
+            return Err(format!(
+                "expected/exit_code is {exit}, the manifest says {manifest}"
+            ));
+        }
+    }
+    Ok(Some(exit))
 }
 
 fn canonical(vector: &Vector) -> Result<(), String> {
@@ -153,10 +292,11 @@ fn canonical(vector: &Vector) -> Result<(), String> {
     }
 }
 
-fn trust_bundle(vector: &Vector) -> Result<(), String> {
-    let options = options(vector)?;
-    let now = number(&options, "now").ok_or("input/options.json has no now")?;
-    let historical = flag(&options, "historical");
+fn trust_bundle(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
+    let options = Options::read(vector, &["now", "historical"])?;
+    let now = options.now()?;
+    let historical = options.flag("historical")?;
+    let expected_exit = expected_exit(vector, listed, true)?.unwrap_or_default();
     let result = trust::update(
         file(vector, "input/current.json")?,
         &pin(vector)?,
@@ -164,7 +304,6 @@ fn trust_bundle(vector: &Vector) -> Result<(), String> {
         now,
         historical,
     );
-    let expected_exit = text(vector, "expected/exit_code")?;
     match result {
         Ok(bundle) => {
             if expected_exit != "0" {
@@ -214,16 +353,32 @@ fn trust_bundle(vector: &Vector) -> Result<(), String> {
     }
 }
 
-fn receipt(vector: &Vector) -> Result<(), String> {
-    let options = options(vector)?;
-    let mut verify_options =
-        VerifyOptions::new(number(&options, "now").ok_or("input/options.json has no now")?);
-    if let Some(skew) = number(&options, "max_skew") {
+fn receipt(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
+    let options = Options::read(
+        vector,
+        &[
+            "now",
+            "max_skew",
+            "historical",
+            "strict_revocation",
+            "require_inclusion",
+            "require_witnessed",
+            "require_status",
+            "i_am_audience",
+        ],
+    )?;
+    let mut verify_options = VerifyOptions::new(options.now()?);
+    if let Some(skew) = options.number("max_skew")? {
         verify_options.max_skew =
             u32::try_from(skew).map_err(|_| "max_skew is too large".to_owned())?;
     }
-    verify_options.historical = flag(&options, "historical");
-    verify_options.strict_revocation = flag(&options, "strict_revocation");
+    verify_options.historical = options.flag("historical")?;
+    verify_options.strict_revocation = options.flag("strict_revocation")?;
+    verify_options.require_inclusion = options.flag("require_inclusion")?;
+    verify_options.require_witnessed = options.flag("require_witnessed")?;
+    verify_options.require_status = options.flag("require_status")?;
+    verify_options.i_am_audience = options.flag("i_am_audience")?;
+    let expected_exit = expected_exit(vector, listed, vector.kind == Kind::Receipt)?;
     let bundle = TrustBundle::from_anchor(file(vector, "input/trust.json")?, &pin(vector)?)
         .map_err(|error| format!("the trust bundle is not accepted: {error}"))?;
     let extras = Extras {
@@ -245,8 +400,7 @@ fn receipt(vector: &Vector) -> Result<(), String> {
             first_difference(actual.as_bytes(), expected)
         ));
     }
-    if vector.files.contains_key("expected/exit_code") {
-        let expected_exit = text(vector, "expected/exit_code")?;
+    if let Some(expected_exit) = expected_exit {
         if report.exit_code().to_string() != expected_exit {
             return Err(format!(
                 "the exit code is {}, expected {expected_exit}",

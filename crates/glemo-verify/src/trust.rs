@@ -53,8 +53,8 @@ pub(crate) fn update(
 
 pub(crate) fn run_update(args: &UpdateArgs) -> Result<u8, Failure> {
     let pin = require_pin(args.trust_pin)?;
-    let candidate = input::read(&args.candidate, "candidate trust bundle")?;
-    let current = input::read(&args.against, "current trust bundle")?;
+    let candidate = input::read_json(&args.candidate, "candidate trust bundle")?;
+    let current = input::read_json(&args.against, "current trust bundle")?;
     let now = input::now(args.now)?;
     let bundle = update(&current, &pin.0, &candidate, now, args.historical)
         .map_err(|error| trust_failure(&error))?;
@@ -69,7 +69,7 @@ pub(crate) fn run_update(args: &UpdateArgs) -> Result<u8, Failure> {
 }
 
 pub(crate) fn run_show(args: &ShowArgs) -> Result<u8, Failure> {
-    let bytes = input::read(&args.bundle, "trust bundle")?;
+    let bytes = input::read_json(&args.bundle, "trust bundle")?;
     let anchored = match args.trust_pin {
         Some(pin) => {
             anchor(&bytes, pin)?;

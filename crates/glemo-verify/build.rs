@@ -26,6 +26,13 @@ fn main() {
 
 fn table(root: &Path) -> io::Result<String> {
     let mut table = String::from("pub(crate) static EMBEDDED: &[(&str, &[u8])] = &[\n");
+    let manifest = fs::canonicalize(root.join("MANIFEST.json"))?;
+    writeln!(
+        table,
+        "    (\"MANIFEST.json\", include_bytes!({:?})),",
+        manifest.display().to_string()
+    )
+    .expect("writing to a string");
     for suite in SUITES {
         for vector in sorted(&root.join(suite))? {
             if !vector.is_dir() {

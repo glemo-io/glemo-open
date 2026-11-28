@@ -2,7 +2,7 @@
 
 use crate::cli::{Format, ReceiptArgs};
 use crate::input;
-use crate::output::{self, Failure};
+use crate::output::{self, Failure, INVALID};
 use crate::trust;
 use glemo_formats::json::{self, Value};
 use glemo_verify_core::trust::TrustBundle;
@@ -143,8 +143,8 @@ pub(crate) fn run(args: &ReceiptArgs) -> Result<u8, Failure> {
     }
     let pin = trust::require_pin(args.trust_pin)?;
     let now = input::now(args.now)?;
-    let receipt = input::read(&args.receipt, "receipt")?;
-    let bundle_bytes = input::read(&args.trust, "trust bundle")?;
+    let receipt = input::read_json(&args.receipt, "receipt")?;
+    let bundle_bytes = input::read_json(&args.trust, "trust bundle")?;
     let extras = Extras::load(args)?;
     let bundle = trust::anchor(&bundle_bytes, pin)?;
 
@@ -152,13 +152,14 @@ pub(crate) fn run(args: &ReceiptArgs) -> Result<u8, Failure> {
     options.max_skew = args.skew;
     options.historical = args.historical;
     options.strict_revocation = args.strict_revocation;
+    options.i_am_audience = args.i_am_audience;
     options.require_inclusion = args.require_inclusion;
     options.require_witnessed = args.require_witnessed;
     options.require_status = args.require_status;
     options.expected_aud.clone_from(&args.aud);
     options.expected_nonce.clone_from(&args.nonce);
 
-    if args.reexecute {
+    if args.reexecute && !args.quiet {
         let _ = writeln!(
             io::stderr(),
             "glemo-verify: --reexecute: re-execution of the policy is not available in this version, \
@@ -166,9 +167,18 @@ pub(crate) fn run(args: &ReceiptArgs) -> Result<u8, Failure> {
         );
     }
     let report = verify(&receipt, &bundle, &extras, &options);
-    match args.format {
-        Format::Json => output::print(report.to_json().as_bytes())?,
-        Format::Text => output::print(output::text(&report).as_bytes())?,
+    if !args.quiet {
+        match args.format {
+            Format::Json => output::print(report.to_json().as_bytes())?,
+            Format::Text => output::print(output::text(&report).as_bytes())?,
+        }
     }
-    Ok(report.exit_code())
+    let code = report.exit_code();
+    Ok(
+        if code == 0 && args.warnings_as_errors && !report.warnings().is_empty() {
+            INVALID
+        } else {
+            code
+        },
+    )
 }

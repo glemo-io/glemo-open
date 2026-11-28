@@ -1,7 +1,9 @@
 //! Reading input files and the clock.
 
 use crate::output::Failure;
-use std::fs::{self, File};
+use glemo_formats::FormatError;
+use glemo_formats::json;
+use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,11 +13,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Reads the regular file at `path`, which is described to the user as `what`.
+///
+/// The file is opened first and its type and size are read from the open handle, so what is checked is what is read.
 pub(crate) fn read(path: &Path, what: &str) -> Result<Vec<u8>, Failure> {
     let unreadable = |reason: &dyn core::fmt::Display| {
         Failure::input(format!("cannot read {what} {}: {reason}", path.display()))
     };
-    let metadata = fs::metadata(path).map_err(|error| unreadable(&error))?;
+    let file = File::open(path).map_err(|error| unreadable(&error))?;
+    let metadata = file.metadata().map_err(|error| unreadable(&error))?;
     if !metadata.is_file() {
         return Err(unreadable(&"not a regular file"));
     }
@@ -24,11 +29,26 @@ pub(crate) fn read(path: &Path, what: &str) -> Result<Vec<u8>, Failure> {
         return Err(too_large());
     }
     let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_INPUT_BYTES + 1).read_to_end(&mut bytes))
+    file.take(MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| unreadable(&error))?;
     if u64::try_from(bytes.len()).map_or(true, |length| length > MAX_INPUT_BYTES) {
         return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// Reads a file that must be well-formed JSON, as the strict parser of the core reads it.
+///
+/// Only the syntax is judged here: JSON that breaks a rule of the profile (a repeated key, a float, a number beyond
+/// 2^53) is well-formed and is judged by the verification.
+pub(crate) fn read_json(path: &Path, what: &str) -> Result<Vec<u8>, Failure> {
+    let bytes = read(path, what)?;
+    if json::parse(&bytes) == Err(FormatError::Json) {
+        return Err(Failure::input(format!(
+            "cannot read {what} {}: not well-formed JSON",
+            path.display()
+        )));
     }
     Ok(bytes)
 }

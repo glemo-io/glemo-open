@@ -9,6 +9,7 @@ repository.workspace = true
 readme.workspace = true
 keywords = ["receipt", "verification", "cli"]
 categories = ["command-line-utilities", "cryptography"]
+publish = false
 
 [dependencies]
 clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }

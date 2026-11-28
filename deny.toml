@@ -26,7 +26,7 @@ multiple-versions = "deny"
 wildcards = "deny"
 highlight = "all"
 skip = [
-    { crate = "syn@2.0.119", reason = "Reached only by zeroize_derive, a feature of zeroize that no crate enables, and by the procedural macros of test-time dependencies. clap_derive requires syn 3, which serde_derive uses too." },
+    { crate = "syn@2.0.119", reason = "Reached by zeroize_derive, a feature of zeroize that the test dependency fips204 enables, and by the procedural macros of test dependencies. clap_derive requires syn 3, which serde_derive uses too." },
 ]
 
 [sources]
