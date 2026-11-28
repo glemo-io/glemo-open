@@ -1545,7 +1545,7 @@ fn quiet_prints_no_report_and_keeps_the_exit_code() {
 
 #[test]
 fn the_audience_flag_changes_the_verdict_of_a_receipt_bound_to_a_holder_key() {
-    let bound = vectors().join("fixtures/holder-bound-receipt");
+    let bound = vectors().join("fixtures/holder-bound-receipt-without-key-binding");
     let audience = vectors().join("fixtures/holder-bound-receipt-as-audience");
     for dir in [&bound, &audience] {
         assert!(dir.is_dir(), "{} is a fixture", dir.display());

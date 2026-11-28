@@ -717,7 +717,7 @@ fn the_holder_bound_fixtures_are_one_receipt_with_and_without_the_audience_flag(
             .unwrap_or_else(|| panic!("{name} is generated"))
     };
     let (bound, audience) = (
-        "fixtures/holder-bound-receipt",
+        "fixtures/holder-bound-receipt-without-key-binding",
         "fixtures/holder-bound-receipt-as-audience",
     );
     for name in [

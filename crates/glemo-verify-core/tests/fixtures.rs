@@ -94,7 +94,7 @@ fn the_disclosure_fixtures_show_their_rules() {
 fn a_receipt_bound_to_a_holder_key_needs_a_key_binding_unless_the_verifier_is_the_audience() {
     for (name, result, exit, kb_status) in [
         (
-            "holder-bound-receipt",
+            "holder-bound-receipt-without-key-binding",
             Result3::Invalid,
             1,
             CheckStatus::Fail,
