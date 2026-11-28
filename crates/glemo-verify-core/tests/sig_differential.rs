@@ -173,7 +173,7 @@ fn ec_key() -> PublicKey {
     let x = "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU";
     let y = "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0";
     PublicKey::from_jwk(&jwk(&format!(
-        r#"{{"kty":"EC","crv":"P-256","x":"{x}","y":"{y}"}}"#
+        r#"{{"kty":"EC","alg":"ES256","crv":"P-256","x":"{x}","y":"{y}"}}"#
     )))
     .expect("a valid key")
 }
@@ -206,7 +206,7 @@ proptest! {
         public in "[A-Za-z0-9_=+/-]{0,3000}",
         alg in "[A-Za-z0-9-]{0,12}",
     ) {
-        let ec = jwk(&format!(r#"{{"kty":"EC","crv":"P-256","x":"{x}","y":"{y}"}}"#));
+        let ec = jwk(&format!(r#"{{"kty":"EC","alg":"ES256","crv":"P-256","x":"{x}","y":"{y}"}}"#));
         let akp = jwk(&format!(r#"{{"kty":"AKP","alg":"{alg}","pub":"{public}"}}"#));
         let _ = PublicKey::from_jwk(&ec);
         let _ = PublicKey::from_jwk(&akp);

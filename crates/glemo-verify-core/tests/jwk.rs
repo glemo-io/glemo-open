@@ -16,6 +16,13 @@ const EC_KID: &str = "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U";
 
 fn ec(members: &str) -> Value {
     jwk(&format!(
+        r#"{{"kty":"EC","alg":"ES256","crv":"P-256","x":"{X}","y":"{Y}"{members}}}"#
+    ))
+}
+
+/// An EC key whose `alg` is up to `members`.
+fn ec_bare(members: &str) -> Value {
+    jwk(&format!(
         r#"{{"kty":"EC","crv":"P-256","x":"{X}","y":"{Y}"{members}}}"#
     ))
 }
@@ -45,7 +52,7 @@ fn load(value: &Value) -> Result<PublicKey, SigError> {
 fn ec_thumbprint_is_the_rfc7638_canonical_form() {
     let key = load(&ec("")).expect("a valid key");
     assert_eq!(b64(&thumbprint(&key)), EC_KID);
-    let with_members = load(&ec(&format!(
+    let with_members = load(&ec_bare(&format!(
         r#","kid":"{EC_KID}","alg":"ES256","use":"sig","key_ops":["verify"],"purpose":"RECEIPT""#
     )))
     .expect("the thumbprint ignores optional members");
@@ -67,7 +74,12 @@ fn akp_thumbprint_is_over_alg_kty_and_pub() {
 /// K-006.
 #[test]
 fn alg_in_jwk_must_match() {
-    assert!(load(&ec(r#","alg":"ES256""#)).is_ok());
+    assert!(load(&ec_bare(r#","alg":"ES256""#)).is_ok());
+    assert_eq!(
+        load(&ec_bare("")).err(),
+        Some(SigError::KeyMalformed),
+        "an EC key must declare its alg; the verifier never derives it from the key"
+    );
     for alg in [
         "ML-DSA-65",
         "ES384",
@@ -79,13 +91,13 @@ fn alg_in_jwk_must_match() {
         "",
     ] {
         assert_eq!(
-            load(&ec(&format!(r#","alg":"{alg}""#))).err(),
+            load(&ec_bare(&format!(r#","alg":"{alg}""#))).err(),
             Some(SigError::AlgMismatch),
             "an EC key with alg {alg:?}"
         );
     }
     assert_eq!(
-        load(&ec(r#","alg":256"#)).err(),
+        load(&ec_bare(r#","alg":256"#)).err(),
         Some(SigError::KeyMalformed)
     );
 
@@ -102,14 +114,14 @@ fn alg_in_jwk_must_match() {
         ));
         assert_eq!(
             load(&key).err(),
-            Some(SigError::KeyUnsupported),
+            Some(SigError::AlgMismatch),
             "an AKP key with alg {alg:?}"
         );
     }
     let missing = jwk(&format!(r#"{{"kty":"AKP","pub":"{}"}}"#, b64(&[3u8; 1952])));
     assert_eq!(load(&missing).err(), Some(SigError::KeyMalformed));
 
-    let es256 = load(&ec(&format!(r#","alg":"ES256","kid":"{EC_KID}""#))).expect("a valid key");
+    let es256 = load(&ec(&format!(r#","kid":"{EC_KID}""#))).expect("a valid key");
     let ml_dsa = load(&akp("")).expect("a valid key");
     let es256_kid = b64(&thumbprint(&es256));
     let ml_dsa_kid = b64(&thumbprint(&ml_dsa));
@@ -217,6 +229,11 @@ fn from_jwk_rejects_keys_not_for_verification() {
         (r#","key_ops":[]"#, SigError::KeyUse),
         (r#","key_ops":"verify""#, SigError::KeyMalformed),
         (r#","key_ops":[1]"#, SigError::KeyMalformed),
+        (r#","key_ops":["verify","verify"]"#, SigError::KeyMalformed),
+        (
+            r#","key_ops":["sign","verify","sign"]"#,
+            SigError::KeyMalformed,
+        ),
     ] {
         assert_eq!(load(&ec(members)).err(), Some(expected), "{members}");
         assert_eq!(load(&akp(members)).err(), Some(expected), "{members}");
@@ -241,41 +258,51 @@ fn from_jwk_rejects_malformed_keys() {
         ("kty not a string", jwk(r#"{"kty":1}"#)),
         (
             "no crv",
-            jwk(&format!(r#"{{"kty":"EC","x":"{X}","y":"{Y}"}}"#)),
+            jwk(&format!(
+                r#"{{"kty":"EC","alg":"ES256","x":"{X}","y":"{Y}"}}"#
+            )),
         ),
         (
             "crv not a string",
-            jwk(&format!(r#"{{"kty":"EC","crv":256,"x":"{X}","y":"{Y}"}}"#)),
+            jwk(&format!(
+                r#"{{"kty":"EC","alg":"ES256","crv":256,"x":"{X}","y":"{Y}"}}"#
+            )),
         ),
         (
             "no x",
-            jwk(&format!(r#"{{"kty":"EC","crv":"P-256","y":"{Y}"}}"#)),
+            jwk(&format!(
+                r#"{{"kty":"EC","alg":"ES256","crv":"P-256","y":"{Y}"}}"#
+            )),
         ),
         (
             "no y",
-            jwk(&format!(r#"{{"kty":"EC","crv":"P-256","x":"{X}"}}"#)),
+            jwk(&format!(
+                r#"{{"kty":"EC","alg":"ES256","crv":"P-256","x":"{X}"}}"#
+            )),
         ),
         (
             "x not a string",
-            jwk(&format!(r#"{{"kty":"EC","crv":"P-256","x":1,"y":"{Y}"}}"#)),
+            jwk(&format!(
+                r#"{{"kty":"EC","alg":"ES256","crv":"P-256","x":1,"y":"{Y}"}}"#
+            )),
         ),
         (
             "x with padding",
             jwk(&format!(
-                r#"{{"kty":"EC","crv":"P-256","x":"{X}=","y":"{Y}"}}"#
+                r#"{{"kty":"EC","alg":"ES256","crv":"P-256","x":"{X}=","y":"{Y}"}}"#
             )),
         ),
         (
             "x with the standard alphabet",
             jwk(&format!(
-                r#"{{"kty":"EC","crv":"P-256","x":"{}","y":"{Y}"}}"#,
+                r#"{{"kty":"EC","alg":"ES256","crv":"P-256","x":"{}","y":"{Y}"}}"#,
                 flip(X, 5, '+')
             )),
         ),
         (
             "x with a non-canonical last symbol",
             jwk(&format!(
-                r#"{{"kty":"EC","crv":"P-256","x":"{}","y":"{Y}"}}"#,
+                r#"{{"kty":"EC","alg":"ES256","crv":"P-256","x":"{}","y":"{Y}"}}"#,
                 flip(X, 42, 'V')
             )),
         ),
@@ -353,25 +380,25 @@ fn from_jwk_rejects_unsupported_key_types_and_curves() {
         (
             "crv P-384",
             jwk(&format!(
-                r#"{{"kty":"EC","crv":"P-384","x":"{X}","y":"{Y}"}}"#
+                r#"{{"kty":"EC","alg":"ES256","crv":"P-384","x":"{X}","y":"{Y}"}}"#
             )),
         ),
         (
             "crv P-521",
             jwk(&format!(
-                r#"{{"kty":"EC","crv":"P-521","x":"{X}","y":"{Y}"}}"#
+                r#"{{"kty":"EC","alg":"ES256","crv":"P-521","x":"{X}","y":"{Y}"}}"#
             )),
         ),
         (
             "crv secp256k1",
             jwk(&format!(
-                r#"{{"kty":"EC","crv":"secp256k1","x":"{X}","y":"{Y}"}}"#
+                r#"{{"kty":"EC","alg":"ES256","crv":"secp256k1","x":"{X}","y":"{Y}"}}"#
             )),
         ),
         (
             "crv p-256",
             jwk(&format!(
-                r#"{{"kty":"EC","crv":"p-256","x":"{X}","y":"{Y}"}}"#
+                r#"{{"kty":"EC","alg":"ES256","crv":"p-256","x":"{X}","y":"{Y}"}}"#
             )),
         ),
     ] {

@@ -48,6 +48,13 @@ fn wycheproof_ecdsa_p256_sha256_p1363() {
             );
             assert_eq!(
                 PublicKey::from_jwk(&to_value(jwk)).err(),
+                Some(SigError::KeyMalformed),
+                "Wycheproof keys carry no alg"
+            );
+            let mut with_alg = jwk.clone();
+            with_alg["alg"] = "ES256".into();
+            assert_eq!(
+                PublicKey::from_jwk(&to_value(&with_alg)).err(),
                 Some(SigError::KidMismatch)
             );
         }

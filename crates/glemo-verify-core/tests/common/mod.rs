@@ -45,7 +45,7 @@ pub(crate) fn jwk(text: &str) -> Value {
 
 pub(crate) fn ec_jwk(x: &[u8], y: &[u8]) -> Value {
     jwk(&format!(
-        r#"{{"kty":"EC","crv":"P-256","x":"{}","y":"{}"}}"#,
+        r#"{{"kty":"EC","alg":"ES256","crv":"P-256","x":"{}","y":"{}"}}"#,
         b64(x),
         b64(y)
     ))
