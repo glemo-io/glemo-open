@@ -1,4 +1,5 @@
-//! The emitter writes the same bytes every time, from published seeds, and the manifest lists every vector directory.
+//! The emitter writes the same bytes every time, from published seeds, only into a directory it creates, and the
+//! manifest lists every vector directory.
 
 #![allow(
     clippy::integer_division_remainder_used,
@@ -6,14 +7,15 @@
     clippy::std_instead_of_core
 )]
 
-use glemo_vectors::{Corpus, OWNED, Phase, WriteOptions, corpus, dir_tree_hash, read_owned};
+use glemo_vectors::{Corpus, Difference, OWNED, corpus, dir_tree_hash};
 use ml_dsa::{Keypair, MlDsa65, SigningKey as MlDsaSigningKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::LazyLock;
 
 fn generated() -> &'static Corpus {
@@ -28,13 +30,89 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+fn emitter<I: AsRef<OsStr>>(arguments: impl IntoIterator<Item = I>) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_glemo-vectors"))
+        .args(arguments)
+        .output()
+        .expect("the emitter runs")
+}
+
 fn run_binary(out: &Path) {
-    let status = Command::new(env!("CARGO_BIN_EXE_glemo-vectors"))
-        .args(["generate", "--out"])
-        .arg(out)
-        .status()
-        .expect("the emitter runs");
-    assert!(status.success(), "the emitter exits with 0");
+    let output = emitter([OsStr::new("generate"), OsStr::new("--out"), out.as_os_str()]);
+    assert!(
+        output.status.success(),
+        "the emitter exits with 0: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn check(dir: &Path) -> Output {
+    emitter([
+        OsStr::new("check"),
+        OsStr::new("--against"),
+        dir.as_os_str(),
+    ])
+}
+
+fn generated_into(name: &str) -> PathBuf {
+    let out = scratch(name).join("out");
+    run_binary(&out);
+    out
+}
+
+/// Every entry under `dir`, links recorded with their target and never followed.
+fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn visit(base: &Path, path: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let metadata = fs::symlink_metadata(path).expect("an entry");
+        let relative = path
+            .strip_prefix(base)
+            .expect("under the base")
+            .display()
+            .to_string();
+        if metadata.file_type().is_symlink() {
+            let target = fs::read_link(path).expect("a link");
+            out.push((format!("{relative} -> {}", target.display()), Vec::new()));
+        } else if metadata.is_dir() {
+            out.push((format!("{relative}/"), Vec::new()));
+            let mut entries: Vec<PathBuf> = fs::read_dir(path)
+                .expect("a directory")
+                .map(|entry| entry.expect("an entry").path())
+                .collect();
+            entries.sort();
+            for entry in entries {
+                visit(base, &entry, out);
+            }
+        } else {
+            out.push((relative, fs::read(path).expect("a file")));
+        }
+    }
+    let mut out = Vec::new();
+    visit(dir, dir, &mut out);
+    out
+}
+
+/// Generation into `out`, which already exists in some form under `base`, fails through the library and the command,
+/// names the path, and changes nothing under `base`.
+fn assert_refused(base: &Path, out: &Path) {
+    let before = tree(base);
+    let error = generated()
+        .write(out)
+        .expect_err("the library refuses an existing path");
+    assert!(
+        error.to_string().contains(&out.display().to_string()),
+        "the error names the path: {error}"
+    );
+    assert_eq!(before, tree(base), "the library wrote nothing");
+
+    let output = emitter([OsStr::new("generate"), OsStr::new("--out"), out.as_os_str()]);
+    assert_eq!(output.status.code(), Some(2), "the command fails with 2");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&out.display().to_string()),
+        "the command names the path: {stderr}"
+    );
+    assert!(stderr.contains("exists"), "the command says why: {stderr}");
+    assert_eq!(before, tree(base), "the command wrote nothing");
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -55,7 +133,8 @@ fn manifest() -> Value {
 
 #[test]
 fn generation_is_byte_reproducible() {
-    let (first, second) = (scratch("first-run"), scratch("second-run"));
+    let base = scratch("reproducible");
+    let (first, second) = (base.join("first"), base.join("second"));
     run_binary(&first);
     run_binary(&second);
     let hash = dir_tree_hash(&first).expect("the first tree");
@@ -70,36 +149,239 @@ fn generation_is_byte_reproducible() {
         corpus().tree_hash(),
         "two builds in one process agree"
     );
+}
 
-    run_binary(&first);
+#[test]
+fn generation_creates_the_output_directory_and_its_parents_and_writes_only_the_corpus() {
+    let base = scratch("created");
+    let out = base.join("parent/child/out");
+    generated().write(&out).expect("the corpus is written");
+    let mut top: Vec<String> = fs::read_dir(&out)
+        .expect("the output directory")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    top.sort();
+    let mut owned: Vec<String> = OWNED.iter().map(|name| (*name).to_owned()).collect();
+    owned.sort();
     assert_eq!(
-        hash,
-        dir_tree_hash(&first).expect("the rewritten tree"),
-        "writing over an existing tree gives the same tree"
+        top, owned,
+        "the output holds the owned entries and nothing else"
+    );
+    let written: Vec<(String, Vec<u8>)> = tree(&out)
+        .into_iter()
+        .filter(|(path, _)| !path.ends_with('/'))
+        .collect();
+    let expected: Vec<(String, Vec<u8>)> = generated()
+        .files()
+        .iter()
+        .map(|(path, bytes)| (path.clone(), bytes.clone()))
+        .collect();
+    assert_eq!(written, expected, "every file is the generated one");
+}
+
+#[test]
+fn generation_refuses_an_existing_directory() {
+    let base = scratch("refuse-dir");
+    let out = base.join("out");
+    fs::create_dir_all(out.join("TV-R")).expect("an old entry");
+    fs::write(out.join("TV-R/old.txt"), "old").expect("a marker");
+    fs::write(out.join("LICENSE"), "kept").expect("a licence");
+    assert_refused(&base, &out);
+
+    let empty = scratch("refuse-empty-dir");
+    fs::create_dir(empty.join("out")).expect("an empty directory");
+    assert_refused(&empty, &empty.join("out"));
+}
+
+#[test]
+fn generation_refuses_an_existing_file() {
+    let base = scratch("refuse-file");
+    let out = base.join("out");
+    fs::write(&out, "a file").expect("a file");
+    assert_refused(&base, &out);
+}
+
+#[cfg(unix)]
+#[test]
+fn generation_refuses_a_live_symlink() {
+    use std::os::unix::fs::symlink;
+    let base = scratch("refuse-live-link");
+    let elsewhere = base.join("elsewhere");
+    fs::create_dir_all(elsewhere.join("inner")).expect("elsewhere");
+    fs::write(elsewhere.join("keep.txt"), "kept").expect("a file");
+    let to_dir = base.join("to-dir");
+    symlink(&elsewhere, &to_dir).expect("a link to a directory");
+    assert_refused(&base, &to_dir);
+    let to_file = base.join("to-file");
+    symlink(elsewhere.join("keep.txt"), &to_file).expect("a link to a file");
+    assert_refused(&base, &to_file);
+}
+
+#[cfg(unix)]
+#[test]
+fn generation_refuses_a_dangling_symlink() {
+    use std::os::unix::fs::symlink;
+    let base = scratch("refuse-dangling-link");
+    let (gone, out) = (base.join("gone"), base.join("out"));
+    symlink(&gone, &out).expect("a dangling link");
+    assert_refused(&base, &out);
+    assert!(
+        fs::symlink_metadata(&gone).is_err(),
+        "nothing was created behind the link"
     );
 }
 
 #[test]
-fn writing_replaces_what_the_emitter_owns_and_nothing_else() {
-    let out = scratch("replaced");
-    fs::create_dir_all(out.join("TV-R/R-999")).expect("a stale vector");
-    fs::write(out.join("TV-R/R-999/README.md"), "stale").expect("a stale file");
-    fs::write(out.join("MANIFEST.json"), "stale").expect("a stale manifest");
+fn check_accepts_a_generated_tree_ignores_what_is_not_owned_and_writes_nothing() {
+    let out = generated_into("check-accepts");
     fs::write(out.join("LICENSE"), "kept").expect("a licence");
-    run_binary(&out);
-    assert!(!out.join("TV-R/R-999").exists());
-    assert_eq!(fs::read(out.join("LICENSE")).expect("the licence"), b"kept");
+    let before = tree(&out);
+    assert_eq!(generated().compare(&out).expect("a readable tree"), None);
+    let output = check(&out);
     assert_eq!(
-        dir_tree_hash(&out).expect("the tree"),
-        generated().tree_hash()
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert!(OWNED.contains(&"TV-R"));
+    assert_eq!(before, tree(&out), "the check wrote nothing");
+}
+
+fn assert_reported(out: &Path, expected: &Difference, path: &str) {
+    assert_eq!(
+        generated().compare(out).expect("a readable tree").as_ref(),
+        Some(expected)
+    );
+    let before = tree(out);
+    let output = check(out);
+    assert_eq!(output.status.code(), Some(1), "a difference exits with 1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(path), "the check names {path}: {stderr}");
+    assert_eq!(before, tree(out), "the check wrote nothing");
+}
+
+#[test]
+fn check_detects_a_changed_owned_file() {
+    let out = generated_into("check-changed");
+    let path = "TV-R/R-001/input/receipt.json";
+    let mut bytes = fs::read(out.join(path)).expect("a receipt");
+    bytes.push(b'\n');
+    fs::write(out.join(path), bytes).expect("a changed receipt");
+    assert_reported(&out, &Difference::Changed(path.to_owned()), path);
+}
+
+#[test]
+fn check_detects_a_missing_owned_file() {
+    let out = generated_into("check-missing");
+    let path = "keys/seeds.json";
+    fs::remove_file(out.join(path)).expect("a removed file");
+    assert_reported(&out, &Difference::Missing(path.to_owned()), path);
+
+    let whole = generated_into("check-missing-entry");
+    fs::remove_dir_all(whole.join("TV-C")).expect("a removed entry");
+    let first = generated()
+        .files()
+        .keys()
+        .find(|path| path.starts_with("TV-C/"))
+        .expect("a TV-C file")
+        .clone();
+    assert_reported(&whole, &Difference::Missing(first.clone()), &first);
+}
+
+#[test]
+fn check_detects_an_extra_owned_file() {
+    let out = generated_into("check-extra");
+    let path = "TV-R/R-001/input/extra.json";
+    fs::write(out.join(path), "{}").expect("an extra file");
+    assert_reported(&out, &Difference::Extra(path.to_owned()), path);
+}
+
+#[test]
+fn check_reports_the_first_difference_in_path_order() {
+    let out = generated_into("check-first");
+    fs::remove_file(out.join("README.md")).expect("a removed file");
+    fs::write(out.join("MANIFEST.json"), "{}").expect("a changed file");
+    fs::write(out.join("keys/zz-extra"), "").expect("an extra file");
+    assert_reported(
+        &out,
+        &Difference::Changed("MANIFEST.json".to_owned()),
+        "MANIFEST.json",
+    );
+}
+
+#[test]
+fn check_of_a_directory_that_does_not_exist_is_an_error() {
+    let base = scratch("check-absent");
+    let absent = base.join("absent");
+    assert!(generated().compare(&absent).is_err());
+    let output = check(&absent);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(&absent.display().to_string()),
+        "the error names the path"
+    );
+    assert!(!absent.exists(), "the check created nothing");
+}
+
+#[test]
+fn the_command_rejects_unknown_arguments_and_the_removed_flag() {
+    let base = scratch("usage");
+    let out = base.join("out");
+    for arguments in [
+        vec![
+            OsStr::new("generate"),
+            OsStr::new("--resolve-out-link"),
+            OsStr::new("--out"),
+            out.as_os_str(),
+        ],
+        vec![OsStr::new("generate")],
+        vec![OsStr::new("check")],
+        vec![OsStr::new("check"), OsStr::new("--out"), out.as_os_str()],
+        vec![
+            OsStr::new("generate"),
+            OsStr::new("--against"),
+            out.as_os_str(),
+        ],
+        vec![],
+    ] {
+        let output = emitter(&arguments);
+        assert_eq!(output.status.code(), Some(64), "{arguments:?}");
+        assert!(!out.exists(), "{arguments:?} wrote nothing");
+    }
+}
+
+#[test]
+fn help_says_how_to_regenerate_the_committed_corpus() {
+    let output = emitter(["--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    for needle in [
+        "generate --out",
+        "check --against",
+        "does not exist",
+        "diff",
+        "LICENSE",
+        "vectors",
+    ] {
+        assert!(text.contains(needle), "{needle}: {text}");
+    }
+    assert!(!text.contains("--resolve-out-link"), "{text}");
+    let readme = String::from_utf8_lossy(&generated().files()["README.md"]).into_owned();
+    for needle in ["generate --out", "check --against", "diff", "LICENSE"] {
+        assert!(readme.contains(needle), "README.md: {needle}");
+    }
+    assert!(!readme.contains("--resolve-out-link"), "README.md");
 }
 
 #[test]
 fn manifest_lists_every_vector_directory() {
-    let out = scratch("listed");
-    run_binary(&out);
+    let out = generated_into("listed");
     let manifest: Value =
         serde_json::from_slice(&fs::read(out.join("MANIFEST.json")).expect("a manifest"))
             .expect("JSON");
@@ -325,24 +607,22 @@ fn base64_decode(text: &str) -> Vec<u8> {
 #[test]
 fn the_committed_vectors_are_the_generated_ones() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors");
-    let on_disk = read_owned(&root).expect("the committed vectors");
-    let expected = generated().files();
-    for (path, bytes) in expected {
-        let found = on_disk.get(path);
-        assert!(found.is_some(), "{path} is not committed");
-        assert!(
-            found == Some(bytes),
-            "{path} differs from the generated file"
-        );
-    }
-    let extra: Vec<&String> = on_disk
-        .keys()
-        .filter(|path| !expected.contains_key(*path))
-        .collect();
+    let before = tree(&root);
+    let difference = generated().compare(&root).expect("the committed vectors");
     assert!(
-        extra.is_empty(),
-        "files that the emitter does not generate: {extra:?}"
+        difference.is_none(),
+        "{}",
+        difference.expect("a difference")
     );
+    let output = check(&root);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(root.join("LICENSE").is_file(), "the licence is kept");
+    assert_eq!(before, tree(&root), "the committed vectors are not written");
 }
 
 #[test]
@@ -396,409 +676,4 @@ fn the_authorization_receipt_fixture_is_emitted_outside_the_vector_ids() {
             .all(|entry| entry["id"] != "fixtures/authorization-receipt-with-mandate"),
         "a fixture is not a vector"
     );
-}
-
-#[cfg(unix)]
-mod symlinks {
-    use super::{dir_tree_hash, generated, scratch};
-    use std::fs;
-    use std::os::unix::fs::symlink;
-    use std::path::Path;
-
-    fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
-        let mut files = Vec::new();
-        for entry in fs::read_dir(dir).expect("a directory") {
-            let entry = entry.expect("an entry");
-            files.push((
-                entry.file_name().to_string_lossy().into_owned(),
-                fs::read(entry.path()).unwrap_or_default(),
-            ));
-        }
-        files.sort();
-        files
-    }
-
-    fn write_over(out: &Path) {
-        generated().write(out).expect("the corpus is written");
-        assert_eq!(
-            dir_tree_hash(out).expect("the tree"),
-            generated().tree_hash(),
-            "the tree under {out:?} is the corpus"
-        );
-        for owned in glemo_vectors::OWNED {
-            let meta = fs::symlink_metadata(out.join(owned)).expect("an owned path");
-            assert!(!meta.file_type().is_symlink(), "{owned} is not a link");
-        }
-    }
-
-    #[test]
-    fn a_dangling_symlink_is_replaced_and_its_target_is_never_created() {
-        let base = scratch("dangling");
-        let (out, elsewhere) = (base.join("out"), base.join("elsewhere"));
-        fs::create_dir_all(&out).expect("out");
-        fs::create_dir_all(&elsewhere).expect("elsewhere");
-        for (name, target) in [
-            ("README.md", "readme-target"),
-            ("MANIFEST.json", "manifest-target"),
-            ("TV-R", "vector-dir-target"),
-        ] {
-            symlink(elsewhere.join(target), out.join(name)).expect("a symlink");
-        }
-        write_over(&out);
-        assert!(
-            snapshot(&elsewhere).is_empty(),
-            "nothing was written outside"
-        );
-    }
-
-    #[test]
-    fn a_live_symlink_is_replaced_and_its_target_is_left_alone() {
-        let base = scratch("live");
-        let (out, elsewhere) = (base.join("out"), base.join("elsewhere"));
-        fs::create_dir_all(&out).expect("out");
-        fs::create_dir_all(elsewhere.join("vectors/R-001")).expect("a directory");
-        fs::write(elsewhere.join("readme.md"), "kept").expect("a file");
-        fs::write(elsewhere.join("manifest.json"), "kept").expect("a file");
-        fs::write(elsewhere.join("vectors/R-001/README.md"), "kept").expect("a file");
-        symlink(elsewhere.join("readme.md"), out.join("README.md")).expect("a symlink");
-        symlink(elsewhere.join("manifest.json"), out.join("MANIFEST.json")).expect("a symlink");
-        symlink(elsewhere.join("vectors"), out.join("TV-R")).expect("a symlink");
-        let before = (
-            snapshot(&elsewhere),
-            snapshot(&elsewhere.join("vectors")),
-            snapshot(&elsewhere.join("vectors/R-001")),
-        );
-        write_over(&out);
-        let after = (
-            snapshot(&elsewhere),
-            snapshot(&elsewhere.join("vectors")),
-            snapshot(&elsewhere.join("vectors/R-001")),
-        );
-        assert_eq!(before, after, "the targets are untouched");
-    }
-
-    #[test]
-    fn a_symlink_inside_an_owned_directory_is_removed_without_following_it() {
-        let base = scratch("inside");
-        let (out, elsewhere) = (base.join("out"), base.join("elsewhere"));
-        fs::create_dir_all(out.join("TV-R")).expect("out");
-        fs::create_dir_all(&elsewhere).expect("elsewhere");
-        fs::write(elsewhere.join("keep.txt"), "kept").expect("a file");
-        symlink(&elsewhere, out.join("TV-R/R-001")).expect("a symlink");
-        write_over(&out);
-        assert_eq!(
-            snapshot(&elsewhere),
-            vec![("keep.txt".to_owned(), b"kept".to_vec())]
-        );
-    }
-}
-
-#[cfg(unix)]
-mod staging {
-    use super::{
-        Corpus, OWNED, Phase, WriteOptions, dir_tree_hash, generated, run_binary, scratch,
-    };
-    use std::fs;
-    use std::io;
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
-
-    fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
-        fn visit(base: &Path, path: &Path, out: &mut Vec<(String, Vec<u8>)>) {
-            let metadata = fs::symlink_metadata(path).expect("an entry");
-            let relative = path
-                .strip_prefix(base)
-                .expect("under the base")
-                .display()
-                .to_string();
-            if metadata.file_type().is_symlink() {
-                out.push((format!("{relative} -> link"), Vec::new()));
-            } else if metadata.is_dir() {
-                out.push((format!("{relative}/"), Vec::new()));
-                let mut entries: Vec<PathBuf> = fs::read_dir(path)
-                    .expect("a directory")
-                    .map(|entry| entry.expect("an entry").path())
-                    .collect();
-                entries.sort();
-                for entry in entries {
-                    visit(base, &entry, out);
-                }
-            } else {
-                out.push((relative, fs::read(path).expect("a file")));
-            }
-        }
-        let mut out = Vec::new();
-        visit(dir, dir, &mut out);
-        out
-    }
-
-    fn leftovers(out: &Path) -> Vec<String> {
-        fs::read_dir(out)
-            .expect("the output directory")
-            .map(|entry| {
-                entry
-                    .expect("an entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .filter(|name| name.starts_with(".glemo-vectors"))
-            .collect()
-    }
-
-    fn write_hooked(
-        corpus: &Corpus,
-        out: &Path,
-        resolve_output_link: bool,
-        hook: &mut dyn FnMut(Phase<'_>, &Path),
-    ) -> io::Result<()> {
-        corpus.write_with(
-            out,
-            WriteOptions {
-                resolve_output_link,
-                hook: Some(hook),
-            },
-        )
-    }
-
-    #[test]
-    fn a_link_planted_while_an_owned_entry_is_out_of_the_way_is_never_written_through() {
-        for name in OWNED {
-            let base = scratch(&format!("race-{name}"));
-            let (out, elsewhere) = (base.join("out"), base.join("elsewhere"));
-            fs::create_dir_all(&out).expect("out");
-            fs::create_dir_all(elsewhere.join("inner")).expect("elsewhere");
-            fs::write(elsewhere.join("inner/keep.txt"), "kept").expect("a file");
-            fs::write(elsewhere.join("keep.txt"), "kept").expect("a file");
-            generated().write(&out).expect("a first tree");
-            fs::write(out.join("TV-R/old.txt"), "old").expect("a marker");
-            fs::write(out.join("keys/old.txt"), "old").expect("a marker");
-            let before = tree(&elsewhere);
-
-            let target = if name.contains('.') {
-                elsewhere.join("keep.txt")
-            } else {
-                elsewhere.clone()
-            };
-            let mut planted = false;
-            let result = write_hooked(generated(), &out, false, &mut |phase, out| {
-                if let Phase::OldMovedAside(moved) = phase {
-                    if moved == name {
-                        symlink(&target, out.join(name)).expect("the planter wins the race");
-                        planted = true;
-                    }
-                }
-            });
-            assert!(planted, "{name}: the hook ran");
-            assert_eq!(
-                before,
-                tree(&elsewhere),
-                "{name}: nothing was written outside"
-            );
-            assert!(
-                leftovers(&out).is_empty(),
-                "{name}: the staging directory is gone"
-            );
-            match result {
-                Ok(()) => {
-                    assert_eq!(
-                        dir_tree_hash(&out).expect("the tree"),
-                        generated().tree_hash(),
-                        "{name}: a write that succeeds is the whole corpus"
-                    );
-                    assert!(
-                        !fs::symlink_metadata(out.join(name))
-                            .expect("an entry")
-                            .file_type()
-                            .is_symlink(),
-                        "{name}: the planted link was replaced"
-                    );
-                }
-                Err(_) => {
-                    assert_eq!(
-                        fs::read(out.join("TV-R/old.txt")).expect("restored"),
-                        b"old",
-                        "{name}: a write that fails leaves the old tree"
-                    );
-                    assert_eq!(
-                        fs::read(out.join("keys/old.txt")).expect("restored"),
-                        b"old"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_link_planted_before_the_swap_is_replaced_not_followed() {
-        for name in OWNED {
-            let base = scratch(&format!("early-{name}"));
-            let (out, elsewhere) = (base.join("out"), base.join("elsewhere"));
-            fs::create_dir_all(&out).expect("out");
-            fs::create_dir_all(&elsewhere).expect("elsewhere");
-            fs::write(elsewhere.join("keep.txt"), "kept").expect("a file");
-            let before = tree(&elsewhere);
-            let mut planted = false;
-            write_hooked(generated(), &out, false, &mut |phase, out| {
-                if matches!(phase, Phase::Staged) {
-                    symlink(&elsewhere, out.join(name)).expect("a link");
-                    planted = true;
-                }
-            })
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
-            assert!(planted);
-            assert_eq!(before, tree(&elsewhere), "{name}");
-            assert_eq!(
-                dir_tree_hash(&out).expect("the tree"),
-                generated().tree_hash(),
-                "{name}"
-            );
-            assert!(leftovers(&out).is_empty());
-        }
-    }
-
-    #[test]
-    fn the_staging_directory_is_private_complete_and_apart_from_the_output_until_the_swap() {
-        let base = scratch("staging-private");
-        let out = base.join("out");
-        fs::create_dir_all(&out).expect("out");
-        fs::write(out.join("README.md"), "old readme").expect("an old file");
-        let mut seen = false;
-        write_hooked(generated(), &out, false, &mut |phase, out| {
-            if matches!(phase, Phase::Staged) {
-                let staging = leftovers(out);
-                assert_eq!(staging.len(), 1, "{staging:?}");
-                let staging = out.join(&staging[0]);
-                let mode = fs::metadata(&staging)
-                    .expect("staging")
-                    .permissions()
-                    .mode();
-                assert_eq!(mode & 0o777, 0o700, "owner only");
-                let staged = staging.join("new");
-                for (path, bytes) in generated().files() {
-                    assert_eq!(
-                        &fs::read(staged.join(path)).expect("a staged file"),
-                        bytes,
-                        "{path}"
-                    );
-                }
-                assert_eq!(
-                    fs::read(out.join("README.md")).expect("untouched"),
-                    b"old readme"
-                );
-                assert!(!out.join("MANIFEST.json").exists(), "nothing moved yet");
-                seen = true;
-            }
-        })
-        .expect("a write");
-        assert!(seen);
-        assert_eq!(
-            dir_tree_hash(&out).expect("the tree"),
-            generated().tree_hash()
-        );
-    }
-
-    #[test]
-    fn a_symlinked_output_directory_is_refused_unless_the_caller_resolves_it() {
-        let base = scratch("out-link");
-        let (real, link) = (base.join("real"), base.join("link"));
-        fs::create_dir_all(&real).expect("real");
-        fs::write(real.join("LICENSE"), "kept").expect("a file");
-        fs::create_dir_all(real.join("TV-R")).expect("an old entry");
-        fs::write(real.join("TV-R/old.txt"), "old").expect("a marker");
-        symlink(&real, &link).expect("a link");
-
-        let before = tree(&real);
-        assert!(generated().write(&link).is_err(), "refused");
-        assert_eq!(before, tree(&real), "nothing was removed or written");
-
-        let resolved = WriteOptions {
-            resolve_output_link: true,
-            ..WriteOptions::default()
-        };
-        generated().write_with(&link, resolved).expect("resolved");
-        assert_eq!(
-            dir_tree_hash(&real).expect("the tree"),
-            generated().tree_hash()
-        );
-        assert_eq!(fs::read(real.join("LICENSE")).expect("kept"), b"kept");
-        assert!(
-            fs::symlink_metadata(&link)
-                .expect("the link")
-                .file_type()
-                .is_symlink()
-        );
-    }
-
-    #[test]
-    fn a_dangling_output_link_is_an_error_even_when_resolved_and_a_linked_ancestor_is_fine() {
-        let base = scratch("out-dangling");
-        let (gone, link) = (base.join("gone"), base.join("link"));
-        symlink(&gone, &link).expect("a dangling link");
-        let resolved = WriteOptions {
-            resolve_output_link: true,
-            ..WriteOptions::default()
-        };
-        assert!(generated().write_with(&link, resolved).is_err());
-        assert!(!gone.exists(), "nothing was created behind the link");
-
-        let (real, via) = (base.join("real"), base.join("via"));
-        fs::create_dir_all(&real).expect("real");
-        symlink(&real, &via).expect("a link");
-        generated()
-            .write(&via.join("vectors"))
-            .expect("an ancestor may be a link");
-        assert_eq!(
-            dir_tree_hash(&real.join("vectors")).expect("the tree"),
-            generated().tree_hash()
-        );
-    }
-
-    #[test]
-    fn the_command_refuses_a_linked_output_and_resolves_it_on_request() {
-        let base = scratch("cli-link");
-        let (real, link) = (base.join("real"), base.join("link"));
-        fs::create_dir_all(&real).expect("real");
-        symlink(&real, &link).expect("a link");
-        let refused = Command::new(env!("CARGO_BIN_EXE_glemo-vectors"))
-            .args(["generate", "--out"])
-            .arg(&link)
-            .output()
-            .expect("the emitter runs");
-        assert!(!refused.status.success());
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("--resolve-out-link"));
-        assert!(tree(&real).len() == 1, "nothing was written");
-
-        let status = Command::new(env!("CARGO_BIN_EXE_glemo-vectors"))
-            .args(["generate", "--resolve-out-link", "--out"])
-            .arg(&link)
-            .status()
-            .expect("the emitter runs");
-        assert!(status.success());
-        assert_eq!(
-            dir_tree_hash(&real).expect("the tree"),
-            generated().tree_hash()
-        );
-
-        let direct = scratch("cli-direct");
-        run_binary(&direct);
-        assert_eq!(
-            dir_tree_hash(&direct).expect("the tree"),
-            generated().tree_hash()
-        );
-    }
-
-    #[test]
-    fn help_documents_the_flag_and_the_macos_case() {
-        let output = Command::new(env!("CARGO_BIN_EXE_glemo-vectors"))
-            .arg("--help")
-            .output()
-            .expect("the emitter runs");
-        assert!(output.status.success());
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(text.contains("--resolve-out-link"), "{text}");
-        assert!(text.contains("/tmp"), "{text}");
-        assert!(text.contains("macOS"), "{text}");
-    }
 }
