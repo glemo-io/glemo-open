@@ -88,8 +88,9 @@ pub(crate) fn merge<'a>(
 /// with a member that is already there. `_sd`, `_sd_alg` and `"..."` do not appear in the result, which is the payload
 /// with the disclosed values in place, with no disclosure at all as well.
 ///
-/// The claims that result are validated as step 3 validates a payload, with the disclosed claims in the clear, so that
-/// a claim obeys the same rules, the ones of its kind included, whether it is plain or disclosed.
+/// The claims that result are validated as step 3 validates a payload, with the disclosed claims in the clear and the
+/// top-level `_sd` reduced to the digests no disclosure matched: a disclosed claim obeys the rules of its plain form,
+/// and a required claim that is neither in the clear nor disclosed needs a digest of its own that is left unmatched.
 pub(crate) fn apply(root: &Value, texts: &[&str], max_skew: u64) -> Result<Applied, Rejection> {
     let mut disclosures = BTreeMap::new();
     let mut short_salt = false;
@@ -113,6 +114,11 @@ pub(crate) fn apply(root: &Value, texts: &[&str], max_skew: u64) -> Result<Appli
     }
     let mut plain = root.clone();
     if let Value::Object(members) = &mut plain {
+        if let Some(Value::Array(digests)) = members.get_mut("_sd") {
+            digests.retain(
+                |digest| !matches!(digest, Value::String(digest) if run.used.contains(digest)),
+            );
+        }
         members.extend(run.top);
     }
     if let Err(findings) = Claims::from_value_with_skew(&plain, max_skew) {
