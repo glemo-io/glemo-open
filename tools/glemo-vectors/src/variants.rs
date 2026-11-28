@@ -1150,7 +1150,12 @@ fn a_required_claim_that_no_digest_can_hide_is_missing_even_when_the_others_are_
         }
         only_disclosed(&mut hidden, 0);
         let hidden = verify(&on(&cx, hidden), |_| {});
-        schema_failure(&hidden, "disclosures", &case);
+        let step = if names.len() == 1 {
+            "disclosures"
+        } else {
+            "payload"
+        };
+        schema_failure(&hidden, step, &case);
 
         let mut plain = authorization_receipt(&keys, n);
         for name in names {
