@@ -439,12 +439,17 @@ const FUZZ_TARGETS: [&str; 5] = [
     "verify_receipt",
 ];
 
-fn seed(tree: &Path) {
-    let output = Command::new("sh")
+fn run_seed(tree: &Path, args: &[&Path]) -> std::process::Output {
+    Command::new("sh")
         .arg(tree.join("fuzz/seed.sh"))
+        .args(args)
         .current_dir(tree)
         .output()
-        .expect("sh starts");
+        .expect("sh starts")
+}
+
+fn seed(tree: &Path) {
+    let output = run_seed(tree, &[]);
     assert!(
         output.status.success(),
         "fuzz/seed.sh: {}",
@@ -452,36 +457,41 @@ fn seed(tree: &Path) {
     );
 }
 
+/// A tree with only the files `fuzz/seed.sh` reads, copied from the working tree, as in a fresh checkout: no
+/// `fuzz/corpus` and no `fuzz/seeds`.
+fn seed_tree(name: &str) -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tree = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if tree.exists() {
+        fs::remove_dir_all(&tree).expect("the old scratch directory is removed");
+    }
+    fs::create_dir_all(tree.join("fuzz")).expect("a scratch directory");
+    fs::copy(root.join("fuzz/seed.sh"), tree.join("fuzz/seed.sh")).expect("fuzz/seed.sh is copied");
+    for path in ["fuzz/fuzz_targets", "vectors"] {
+        let status = Command::new("cp")
+            .arg("-R")
+            .arg(root.join(path))
+            .arg(tree.join(path))
+            .status()
+            .expect("cp starts");
+        assert!(status.success(), "cp -R {path}");
+    }
+    tree
+}
+
+fn corpus_entries(tree: &Path) -> Vec<(String, Option<String>)> {
+    FUZZ_TARGETS
+        .iter()
+        .map(|target| {
+            let kept = tree.join("fuzz/corpus").join(target).join("found-earlier");
+            ((*target).to_owned(), fs::read_to_string(kept).ok())
+        })
+        .collect()
+}
+
 #[test]
 fn the_seed_script_creates_every_directory_the_fuzz_commands_name_in_a_fresh_checkout() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("seed");
-    if dir.exists() {
-        fs::remove_dir_all(&dir).expect("the old scratch directory is removed");
-    }
-    let tree = dir.join("tree");
-    fs::create_dir_all(&tree).expect("a scratch directory");
-    let archive = dir.join("head.tar");
-    git(
-        &root,
-        &[
-            "archive",
-            "--format=tar",
-            "--output",
-            archive.to_str().expect("a UTF-8 path"),
-            "HEAD",
-        ],
-        None,
-    );
-    let status = Command::new("tar")
-        .arg("-xf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&tree)
-        .status()
-        .expect("tar starts");
-    assert!(status.success(), "tar -xf");
-
+    let tree = seed_tree("seed");
     let mut targets: Vec<String> = fs::read_dir(tree.join("fuzz/fuzz_targets"))
         .expect("fuzz/fuzz_targets")
         .map(|entry| {
@@ -513,12 +523,60 @@ fn the_seed_script_creates_every_directory_the_fuzz_commands_name_in_a_fresh_che
     }
 
     seed(&tree);
-    for target in FUZZ_TARGETS {
-        let kept = tree.join("fuzz/corpus").join(target).join("found-earlier");
+    for (target, kept) in corpus_entries(&tree) {
         assert_eq!(
-            fs::read_to_string(&kept)
-                .unwrap_or_else(|_| panic!("fuzz/corpus/{target} lost an entry")),
-            target
+            kept,
+            Some(target.clone()),
+            "fuzz/corpus/{target} lost an entry"
         );
     }
+}
+
+#[test]
+fn the_seed_script_refuses_to_write_seeds_into_the_working_corpus() {
+    let tree = seed_tree("seed-refuse");
+    seed(&tree);
+    for target in FUZZ_TARGETS {
+        fs::write(
+            tree.join("fuzz/corpus").join(target).join("found-earlier"),
+            target,
+        )
+        .expect("a corpus entry");
+    }
+    let expected = corpus_entries(&tree);
+    let absolute = tree.join("fuzz/corpus");
+    let refused: [&Path; 5] = [
+        Path::new("fuzz/corpus"),
+        &absolute,
+        Path::new("fuzz/corpus/envelope"),
+        Path::new("fuzz/seeds/../corpus/"),
+        Path::new("fuzz/corpus/new/inner"),
+    ];
+    for argument in refused {
+        let output = run_seed(&tree, &[argument]);
+        assert!(
+            !output.status.success(),
+            "fuzz/seed.sh {} was accepted",
+            argument.display()
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("fuzz/corpus"),
+            "fuzz/seed.sh {}: {}",
+            argument.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(corpus_entries(&tree), expected, "{}", argument.display());
+        assert!(!tree.join("fuzz/corpus/new").exists());
+    }
+
+    let output = run_seed(&tree, &[Path::new("fuzz/corpus-seeds")]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for target in FUZZ_TARGETS {
+        assert!(tree.join("fuzz/corpus-seeds").join(target).is_dir());
+    }
+    assert_eq!(corpus_entries(&tree), expected);
 }
