@@ -435,3 +435,6 @@ mod tests {
         assert!(!short);
     }
 }
+
+#[cfg(test)]
+mod survivors;

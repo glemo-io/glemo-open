@@ -2560,3 +2560,81 @@ proptest! {
         }
     }
 }
+
+fn nested_objects(containers: usize) -> Value {
+    let mut value = text("leaf");
+    for _ in 0..containers {
+        let mut members = BTreeMap::new();
+        members.insert("a".to_owned(), value);
+        value = Value::Object(members);
+    }
+    value
+}
+
+fn nested_arrays(containers: usize) -> Value {
+    let mut value = text("leaf");
+    for _ in 0..containers {
+        value = Value::Array(vec![value]);
+    }
+    value
+}
+
+#[test]
+fn the_nesting_limit_is_32_containers_counted_from_the_payload_object() {
+    // The payload object and `ext` are two containers; the rest come from the chain.
+    for (chain, accepted) in [(29, true), (30, true), (31, false), (32, false)] {
+        for value in [nested_objects(chain), nested_arrays(chain)] {
+            let mut ext = BTreeMap::new();
+            ext.insert("io.example.deep".to_owned(), value);
+            let claims = with_added(decision(), "/ext", Value::Object(ext));
+            match Claims::from_value(&claims) {
+                Ok(_) => assert!(accepted, "a chain of {chain} containers is too deep"),
+                Err(findings) => {
+                    assert!(
+                        !accepted,
+                        "a chain of {chain} containers is accepted: {findings:?}"
+                    );
+                    assert_eq!(codes(&findings), [Code::Parse]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn findings_are_ordered_by_the_clause_and_not_by_the_order_the_claims_are_read() {
+    let claims = with(
+        with(decision(), "/iss", text("not a url")),
+        "/hash_alg",
+        text("sha-512"),
+    );
+    assert_eq!(codes(&rejected(&claims)), [Code::HashAlg, Code::Schema]);
+
+    let claims = with(
+        with(decision(), "/crit_claims", raw("[\"io.example.unknown\"]")),
+        "/policy",
+        text("not a policy"),
+    );
+    assert_eq!(
+        codes(&rejected(&claims)),
+        [Code::Schema, Code::CritUnsupported]
+    );
+}
+
+#[test]
+fn an_api_attestation_needs_the_api_member_and_other_modes_forbid_it() {
+    let claims = without(authorization(), "/evidence/0/source/api");
+    only(&claims, Code::Schema, "/evidence/0/source/api");
+    let claims = with_added(
+        authorization(),
+        "/evidence/0/attestation_mode",
+        text("dkim"),
+    );
+    let findings = rejected(&claims);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.path == "/evidence/0/source/api"),
+        "{findings:?}"
+    );
+}

@@ -1351,3 +1351,220 @@ fn a_selector_value_is_disclosed_or_left_behind_a_digest() {
         "the only digest of a selector names another member",
     );
 }
+
+fn payload_hash_of(receipt: &[u8]) -> String {
+    let envelope = glemo_formats::envelope::Envelope::parse(receipt).expect("a receipt");
+    hash_b64(envelope.payload())
+}
+
+#[test]
+fn prev_is_accepted_only_for_the_previous_receipt_of_the_same_transaction() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    let previous = cx.decision(400);
+    let (previous_jti, previous_txn) = (
+        previous.claims["jti"].clone(),
+        previous.claims["txn"].clone(),
+    );
+    let previous = previous.seal();
+    let hash = payload_hash_of(&previous);
+
+    let prev_check = |txn: Value, hash: &str| {
+        let mut r = cx.decision(401);
+        set(&mut r.claims, "/txn", txn);
+        set(
+            &mut r.claims,
+            "/prev",
+            json!({"jti": previous_jti, "payload_hash": hash}),
+        );
+        let vector = on(&cx, r).with_input("prev.json", previous.clone());
+        let report = verify(&vector, |_| {});
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "prev")
+            .expect("the prev check");
+        (check.status, check.code)
+    };
+    assert_eq!(
+        prev_check(previous_txn.clone(), &hash),
+        (CheckStatus::Pass, None)
+    );
+    assert_eq!(
+        prev_check(json!("another transaction"), &hash),
+        (CheckStatus::Warn, Some(Code::PrevMismatch))
+    );
+    assert_eq!(
+        prev_check(previous_txn, &opaque("another receipt")),
+        (CheckStatus::Warn, Some(Code::PrevMismatch))
+    );
+}
+
+#[test]
+fn a_receipt_expires_after_exp_plus_the_skew() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    let exp = IAT + 1_000;
+    let mut r = cx.decision(402);
+    set(&mut r.claims, "/exp", exp);
+    let mut vector = on(&cx, r);
+    vector.options = Options::at(exp + 300);
+    assert_eq!(verify(&vector, |_| {}).result, Result3::Valid);
+    vector.options = Options::at(exp + 301);
+    let report = verify(&vector, |_| {});
+    assert_eq!(failure(&report), Some(("time", Code::TimeExp)));
+}
+
+#[test]
+fn a_key_is_valid_at_iat_up_to_and_including_its_exp() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    for (exp, valid) in [(IAT - 1, false), (IAT, true)] {
+        let issuer = bundle_with(&keys, BUNDLE_IAT, |p| {
+            set(p, "/issuers/0/keys/0/exp", exp);
+        });
+        let report = verify(&on(&cx, cx.decision(403)).with_bundle(issuer), |_| {});
+        if valid {
+            assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+        } else {
+            assert_eq!(failure(&report), Some(("keys", Code::KeyNotValidAtIat)));
+        }
+        let decider = bundle_with(&keys, BUNDLE_IAT, |p| {
+            set(p, "/deciders/0/keys/0/exp", exp);
+        });
+        let report = verify(&on(&cx, cx.decision(404)).with_bundle(decider), |_| {});
+        if valid {
+            assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+        } else {
+            assert_eq!(
+                failure(&report),
+                Some(("decision_signer", Code::DecisionKeyNotValidAtIat))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_decider_key_of_another_algorithm_than_the_decision_signature_claims_is_a_mismatch() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    let mut impostor = Signer::ml_dsa("decider/bank-a-impostor");
+    let entry = impostor.entry(KEY_NBF, KEY_EXP);
+    let held = bundle_with(&keys, BUNDLE_IAT, |p| {
+        p["deciders"][0]["keys"]
+            .as_array_mut()
+            .expect("an array")
+            .push(entry);
+    });
+    impostor.alg = "ES256";
+    let mut r = cx.decision(405);
+    r.decider = Some(&impostor);
+    set(&mut r.claims, "/decision/signed_by", impostor.kid.clone());
+    set(
+        &mut r.claims,
+        "/sig_policy/decision_signer/kid",
+        impostor.kid.clone(),
+    );
+    let report = verify(&on(&cx, r).with_bundle(held), |_| {});
+    assert_eq!(
+        failure(&report),
+        Some(("decision_signer", Code::AlgMismatch))
+    );
+}
+
+fn detail_of_failure(report: &Report) -> &str {
+    report
+        .checks
+        .iter()
+        .find(|check| check.status == CheckStatus::Fail)
+        .map(|check| check.detail.as_str())
+        .expect("a failed check")
+}
+
+#[test]
+fn each_required_alg_is_the_alg_of_exactly_one_signer_and_is_listed_once() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    let mut r = cx.decision(406);
+    set(
+        &mut r.claims,
+        "/sig_policy/required_algs",
+        json!(["ES256", "ES256", "ML-DSA-65"]),
+    );
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(failure(&report), Some(("sig_policy", Code::SigPolicyUnmet)));
+    assert!(
+        detail_of_failure(&report).contains("required_algs[1]"),
+        "{}",
+        detail_of_failure(&report)
+    );
+
+    let mut r = cx.decision(407);
+    let signers = r.claims["sig_policy"]["signers"].clone();
+    set(
+        &mut r.claims,
+        "/sig_policy/signers",
+        json!([
+            signers[0].clone(),
+            signers[1].clone(),
+            {"alg": "ES256", "kid": keys.issuer_es256_alt.kid}
+        ]),
+    );
+    r.signatures.push(SigPlan::new(&keys.issuer_es256_alt));
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(failure(&report), Some(("sig_policy", Code::SigPolicyUnmet)));
+    assert!(
+        detail_of_failure(&report).contains("required_algs[0]"),
+        "{}",
+        detail_of_failure(&report)
+    );
+}
+
+#[test]
+fn the_signers_are_the_classical_algorithm_and_then_ml_dsa_65_with_nothing_between() {
+    let keys = Keys::new();
+    let cx = Ctx {
+        keys: &keys,
+        base: bundle(&keys),
+    };
+    let between = "A".repeat(43);
+    let mut r = cx.decision(408);
+    let signers = r.claims["sig_policy"]["signers"].clone();
+    set(
+        &mut r.claims,
+        "/sig_policy/signers",
+        json!([
+            signers[0].clone(),
+            {"alg": "EdDSA", "kid": between},
+            signers[1].clone()
+        ]),
+    );
+    r.signatures.insert(
+        1,
+        SigPlan::new(&keys.issuer_es256)
+            .set("alg", "EdDSA")
+            .set("kid", between.clone()),
+    );
+    let report = verify(&on(&cx, r), |_| {});
+    assert_eq!(failure(&report), Some(("sig_policy", Code::SigPolicyUnmet)));
+    assert!(
+        detail_of_failure(&report).contains("ES256 (or EdDSA) first and ML-DSA-65 second"),
+        "{}",
+        detail_of_failure(&report)
+    );
+}

@@ -1235,3 +1235,34 @@ fn a_kid_of_a_cosigner_is_unique_in_the_whole_bundle() {
         schema("/cosigners/0/keys/1/kid")
     );
 }
+
+#[test]
+fn a_label_is_one_to_256_bytes() {
+    let longest = "a".repeat(256);
+    parse(&with(payload(), "/logs/0/origin", longest.into())).expect("256 bytes");
+    let too_long = "a".repeat(257);
+    assert_eq!(
+        rejection(&with(payload(), "/logs/0/origin", too_long.into())),
+        schema("/logs/0/origin")
+    );
+}
+
+#[test]
+fn a_key_may_expire_the_moment_it_becomes_valid_and_not_before() {
+    let at = IAT - 86_400;
+    let same = with(payload(), "/issuers/0/keys/0/exp", at.into());
+    parse(&same).expect("nbf equal to exp");
+    let earlier = with(payload(), "/issuers/0/keys/0/exp", (at - 1).into());
+    assert_eq!(rejection(&earlier), schema("/issuers/0/keys/0/exp"));
+}
+
+#[test]
+fn only_a_known_name_has_a_value() {
+    assert_eq!(Extensible::Known(Alg::Es256).known(), Some(&Alg::Es256));
+    assert_eq!(Extensible::<Alg>::Other("ML-DSA-87".into()).known(), None);
+    let later = with(payload(), "/profile", "glemo-trust-bundle/1.1".into());
+    let later = with(later, "/issuers/0/keys/0/alg", "ML-DSA-87".into());
+    let bundle = parse(&later).expect("an algorithm of a later minor");
+    assert_eq!(bundle.issuers[0].keys[0].alg.known(), None);
+    assert_eq!(bundle.issuers[0].keys[1].alg.known(), Some(&Alg::Es256));
+}

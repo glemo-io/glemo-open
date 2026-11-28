@@ -335,3 +335,6 @@ fn string(out: &mut String, text: &str) {
     }
     out.push('"');
 }
+
+#[cfg(test)]
+mod survivors;

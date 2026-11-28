@@ -247,3 +247,6 @@ pub(crate) fn is_version_part(text: &str) -> bool {
         && !(text.len() > 1 && text.starts_with('0'))
         && text.bytes().all(|byte| byte.is_ascii_digit())
 }
+
+#[cfg(test)]
+mod tests;
