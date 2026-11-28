@@ -28,6 +28,15 @@ fn decodes_rfc_4648_vectors_without_padding() {
 }
 
 #[test]
+fn encodes_without_padding_in_the_url_safe_alphabet() {
+    assert_eq!(base64url::encode(b""), "");
+    assert_eq!(base64url::encode(b"f"), "Zg");
+    assert_eq!(base64url::encode(b"fo"), "Zm8");
+    assert_eq!(base64url::encode(&[0xfb, 0xff, 0xfe]), "-__-");
+    assert_eq!(base64url::decode("-__-"), Ok(Vec::from([0xfb, 0xff, 0xfe])));
+}
+
+#[test]
 fn decodes_the_url_safe_alphabet() {
     assert_eq!(base64url::decode("-_8"), Ok(Vec::from([0xfb, 0xff])));
     assert_eq!(base64url::decode("-_-_"), Ok(Vec::from([0xfb, 0xff, 0xbf])));

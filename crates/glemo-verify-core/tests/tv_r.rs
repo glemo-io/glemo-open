@@ -5,8 +5,11 @@
 //! `tools/glemo-vectors`. `vectors/MANIFEST.json` was written by hand from the profile and is the authority: every
 //! frozen `expected/report.json` must agree with it, and the verifier must reproduce each report byte for byte.
 
+extern crate alloc;
+
 mod common;
 
+use alloc::collections::BTreeSet;
 use common::b64_decode;
 use glemo_formats::Code;
 use glemo_formats::claims::Date;
@@ -15,14 +18,12 @@ use glemo_verify_core::{
     CheckStatus, Disclosure, Inputs, Report, Result3, SmtProof, VerifyOptions, verify_receipt,
 };
 use serde_json::Value;
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
 const ISSUER: &str = "https://issuer.glemo.io";
 const IAT: u64 = 1_793_534_400;
 const EXP: u64 = IAT + 30 * 86_400;
-const NOW: u64 = IAT + 120;
 const BUNDLE_IAT: u64 = IAT - 100_000;
 const BUNDLE_EXP: u64 = BUNDLE_IAT + 90 * 86_400;
 const UNKNOWN: [&str; 2] = ["W_STATUS_UNKNOWN", "W_INCLUSION_UNKNOWN"];
@@ -237,11 +238,15 @@ fn every_frozen_report_agrees_with_the_manifest() {
 #[test]
 fn r_005_and_r_006_an_invalid_signature_of_either_algorithm_is_fatal() {
     rejected("R-005", "signature.0", Code::SigInvalid);
-    let report = report("R-005");
-    assert_eq!(step(&report, "signature.1").status, CheckStatus::Pass);
+    assert_eq!(
+        step(&report("R-005"), "signature.1").status,
+        CheckStatus::Pass
+    );
     rejected("R-006", "signature.1", Code::SigInvalid);
-    let report = report("R-006");
-    assert_eq!(step(&report, "signature.0").status, CheckStatus::Pass);
+    assert_eq!(
+        step(&report("R-006"), "signature.0").status,
+        CheckStatus::Pass
+    );
 }
 
 #[test]
@@ -326,7 +331,7 @@ fn all_present_signatures_are_verified() {
         "both signatures are verified and both failures are reported"
     );
 
-    let report = report("R-034");
+    let report = self::report("R-034");
     for index in 0..3 {
         assert_eq!(
             step(&report, &format!("signature.{index}")).status,
@@ -514,7 +519,9 @@ fn steps_8_to_14_report_skipped_without_inputs() {
     );
     let info = report.status.as_ref().expect("status info");
     assert_eq!(info.as_of, None);
-    assert_eq!(info.idx, 184_233);
+    assert_eq!(info.idx, 184_234);
+    assert_eq!(info.uri, "https://status.glemo.io/receipts/2026-11/07");
+    assert_eq!(info.state.as_str(), "unknown");
     let transparency = report.transparency.as_ref().expect("transparency info");
     assert_eq!((transparency.as_of, transparency.anchored), (None, None));
     assert!(!transparency.witnessed);

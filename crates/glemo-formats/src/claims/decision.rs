@@ -44,8 +44,8 @@ pub struct PolicyModel {
 /// The `decision` claim (profile section 2.5.3).
 ///
 /// The decider's signature is only modelled here. `mode`, `signed_by` and `signature` are optional because step 4b of
-/// profile section 3.2 reports their absence under its own codes. `mode` is required in a decision receipt and
-/// forbidden in an authorization receipt, whose decision is the issuer's.
+/// profile section 3.2 reports their absence under its own codes. `mode` is required in a decision receipt; all three
+/// are forbidden in an authorization receipt, whose decision is the issuer's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Decision {
@@ -194,8 +194,19 @@ impl Ctx {
             }
             _ => self.optional(members, "mode", at, mode_reader),
         };
-        let signed_by = self.optional(members, "signed_by", at, Self::kid);
-        let signature = self.optional(members, "signature", at, Self::decision_signature);
+        let (signed_by, signature) = if kind == Some(Kind::Authorization) {
+            for name in ["signed_by", "signature"] {
+                if members.contains_key(name) {
+                    self.schema(&at.key(name), "belongs to decision receipts only");
+                }
+            }
+            (Some(None), Some(None))
+        } else {
+            (
+                self.optional(members, "signed_by", at, Self::kid),
+                self.optional(members, "signature", at, Self::decision_signature),
+            )
+        };
         let unexplained = reason_codes
             .as_ref()
             .is_some_and(|reasons| reasons.as_ref().is_none_or(Vec::is_empty));

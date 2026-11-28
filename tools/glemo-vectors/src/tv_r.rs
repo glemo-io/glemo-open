@@ -12,7 +12,9 @@ use crate::fixtures::{
 use crate::keys::b64;
 use crate::manifest::{Deferred, Entry, Expectation};
 use crate::receipt::{Bytes, DecisionSignature, Receipt, SigPlan, opaque};
-use base64ct::{Base64, Encoding};
+use base64ct::{Base64, Base64UrlUnpadded, Encoding};
+use glemo_verify_core::trust::TrustBundle;
+use glemo_verify_core::{Inputs, Report, VerifyOptions, verify_receipt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -49,6 +51,15 @@ impl Options {
 struct Bundle {
     bytes: Vec<u8>,
     pin: String,
+}
+
+impl Options {
+    fn verify_options(&self) -> VerifyOptions {
+        let mut options = VerifyOptions::new(self.now);
+        options.historical = self.historical;
+        options.strict_revocation = self.strict_revocation;
+        options
+    }
 }
 
 struct Vector {
@@ -758,7 +769,34 @@ fn all(keys: &Keys) -> Vec<Vector> {
     v
 }
 
-const README: &str = "# TV-R: receipt vectors\n\nVectors R-001 to R-047 of the receipt profile, except the two that other slices own: R-030 needs a log inclusion receipt and R-035 belongs to the mandate profile. They are listed in `../MANIFEST.json` as deferred. The vectors here exercise steps 1 to 7 and step 15 of the verification algorithm of section 3.2.\n\nEach vector has `expected/exit_code` (the exit code of the manifest) and `input/receipt.json` (the receipt), `input/trust.json` (the trust bundle), `input/pin` (the unpadded base64url SHA-256 of the payload of the trust bundle, the anchor the bundle is accepted against), `input/options.json` (the clock `now` in Unix seconds, `max_skew`, `historical` and `strict_revocation`) and, when the vector needs it, `input/prev.json` (the previous receipt). Its `README.md` says what makes the receipt differ from a valid one.\n\nEvery negative vector fails the one check that it names and is otherwise well-formed: signatures that are meant to be valid are made for real, with ES256 (RFC 6979, low `s`) and ML-DSA-65 (the deterministic variant) from the public seeds in `../keys`. The expected result, first fatal code, warnings and exit code of each vector are in `../MANIFEST.json`. The expected report of a vector, `expected/report.json`, is added with the verifier that produces it, and what the verifier reports is checked against the manifest, not the other way round.\n\nThe issuer keys are valid from 2026-10-02 to 2027-11-01 and every receipt is issued at 2026-11-01 12:00:00 UTC; the clock of a vector is in its `input/options.json`.\n\nRegenerating gives the same bytes; `../README.md` says how to check the directory and how to regenerate it.\n\nLicence: CC0-1.0.\n";
+const README: &str = "# TV-R: receipt vectors\n\nVectors R-001 to R-047 of the receipt profile, except the two that other slices own: R-030 needs a log inclusion receipt and R-035 belongs to the mandate profile. They are listed in `../MANIFEST.json` as deferred. The vectors here exercise steps 1 to 7 and step 15 of the verification algorithm of section 3.2.\n\nEach vector has `expected/exit_code` (the exit code of the manifest), `expected/report.json` (the report of the verifier, frozen byte for byte) and `input/receipt.json` (the receipt), `input/trust.json` (the trust bundle), `input/pin` (the unpadded base64url SHA-256 of the payload of the trust bundle, the anchor the bundle is accepted against), `input/options.json` (the clock `now` in Unix seconds, `max_skew`, `historical` and `strict_revocation`) and, when the vector needs it, `input/prev.json` (the previous receipt). Its `README.md` says what makes the receipt differ from a valid one.\n\nEvery negative vector fails the one check that it names and is otherwise well-formed: signatures that are meant to be valid are made for real, with ES256 (RFC 6979, low `s`) and ML-DSA-65 (the deterministic variant) from the public seeds in `../keys`. The expected result, first fatal code, warnings and exit code of each vector are in `../MANIFEST.json`. The expected report of a vector, `expected/report.json`, is what the verifier of this repository reports for the vector, written by the emitter so that one command reproduces the corpus. It is checked against the manifest, not the other way round: where the two differ the manifest, which was written from the profile text, decides. A valid report lists the warnings `W_STATUS_UNKNOWN` and `W_INCLUSION_UNKNOWN` that the absence of a status list and of an inclusion receipt produces (section 3.8); the manifest leaves those two out of `warnings`, and an invalid report stops at its first failing step and does not reach them.\n\nThe issuer keys are valid from 2026-10-02 to 2027-11-01 and every receipt is issued at 2026-11-01 12:00:00 UTC; the clock of a vector is in its `input/options.json`.\n\nRegenerating gives the same bytes; `../README.md` says how to check the directory and how to regenerate it.\n\nLicence: CC0-1.0.\n";
+
+fn trust_bundle(vector: &Vector) -> TrustBundle {
+    let pin: [u8; 32] = Base64UrlUnpadded::decode_vec(&vector.bundle.pin)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .expect("a 32-byte pin");
+    TrustBundle::from_anchor(&vector.bundle.bytes, &pin)
+        .expect("the trust bundle of a vector matches its pin")
+}
+
+/// The report of the verifier over the inputs of `vector`.
+fn verify(vector: &Vector, edit: impl FnOnce(&mut Inputs<'_>)) -> Report {
+    let bundle = trust_bundle(vector);
+    let mut inputs = Inputs::new(&bundle);
+    inputs.prev_receipt = vector
+        .extra
+        .iter()
+        .find(|(name, _)| *name == "prev.json")
+        .map(|(_, bytes)| bytes.as_slice());
+    edit(&mut inputs);
+    verify_receipt(&vector.receipt, &inputs, &vector.options.verify_options())
+}
+
+/// What `expected/report.json` freezes: the report of the verifier over the inputs of `vector`.
+fn report(vector: &Vector) -> String {
+    verify(vector, |_| {}).to_json()
+}
 
 fn readme(vector: &Vector) -> String {
     let inputs = if vector.extra.is_empty() {
@@ -842,6 +880,10 @@ pub(crate) fn add(corpus: &mut Corpus, entries: &mut Vec<Entry>) {
         for (name, bytes) in &vector.extra {
             corpus.insert(format!("TV-R/{id}/input/{name}"), bytes.clone());
         }
+        corpus.insert(
+            format!("TV-R/{id}/expected/report.json"),
+            report(&vector).into_bytes(),
+        );
         entries.push(Entry {
             id: id.to_owned(),
             suite: "TV-R",
@@ -896,4 +938,311 @@ fn add_authorization_fixture(corpus: &mut Corpus, keys: &Keys) {
         format!("{dir}/input/options.json"),
         Options::at(NOW).render(),
     );
+}
+
+#[cfg(test)]
+mod variants {
+    //! Receipts that are not vectors of the profile's list: each is valid except for one thing and exercises a branch
+    //! of the verifier that the vectors do not reach.
+
+    use super::*;
+    use glemo_formats::Code;
+    use glemo_verify_core::{CheckStatus, Result3};
+
+    fn on(cx: &Ctx<'_>, receipt: Receipt<'_>) -> Vector {
+        cx.vector(
+            "V-000",
+            "variant",
+            "3.2",
+            "",
+            receipt.seal(),
+            Expectation::valid(),
+        )
+    }
+
+    fn failure(report: &Report) -> Option<(&str, Code)> {
+        report
+            .checks
+            .iter()
+            .find(|check| check.status == CheckStatus::Fail)
+            .and_then(|check| Some((check.id.as_str(), check.code?)))
+    }
+
+    fn warnings(report: &Report) -> Vec<(&str, Code)> {
+        report
+            .checks
+            .iter()
+            .filter(|check| check.status == CheckStatus::Warn)
+            .filter_map(|check| Some((check.id.as_str(), check.code?)))
+            .collect()
+    }
+
+    fn cosigner(keys: &Keys, required: bool) -> Value {
+        json!([{"alg": "ES256", "kid": keys.cosigner.kid, "role": "bank", "required": required}])
+    }
+
+    #[test]
+    fn a_receipt_bound_to_a_holder_key_needs_a_key_binding_unless_the_verifier_is_the_audience() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = cx.decision(101);
+        set(&mut r.claims, "/cnf", json!({"jkt": opaque("holder key")}));
+        let vector = on(&cx, r);
+
+        let report = verify(&vector, |_| {});
+        assert_eq!(failure(&report), Some(("key_binding", Code::KbRequired)));
+        assert_eq!(report.result, Result3::Invalid);
+
+        let report = verify_with(&vector, |options| options.i_am_audience = true);
+        assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+
+        let report = verify(&vector, |inputs| inputs.kb_jwt = Some("a.b.c"));
+        assert_eq!(report.result, Result3::Indeterminate);
+        assert_eq!(
+            report
+                .checks
+                .iter()
+                .find(|c| c.id == "key_binding")
+                .map(|c| c.status),
+            Some(CheckStatus::Unsupported)
+        );
+    }
+
+    fn verify_with(vector: &Vector, edit: impl FnOnce(&mut VerifyOptions)) -> Report {
+        let bundle = trust_bundle(vector);
+        let mut options = vector.options.verify_options();
+        edit(&mut options);
+        verify_receipt(&vector.receipt, &Inputs::new(&bundle), &options)
+    }
+
+    #[test]
+    fn an_nbf_in_the_future_beyond_the_skew_is_fatal() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = cx.decision(102);
+        set(&mut r.claims, "/nbf", IAT + 250);
+        let mut vector = on(&cx, r);
+        vector.options = Options::at(IAT - 100);
+        let report = verify(&vector, |_| {});
+        assert_eq!(failure(&report), Some(("time", Code::TimeNbf)));
+        vector.options = Options::at(IAT - 40);
+        assert_eq!(verify(&vector, |_| {}).result, Result3::Valid);
+    }
+
+    #[test]
+    fn a_required_cosigner_whose_signature_is_invalid_is_fatal() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = cx.decision(103);
+        set(
+            &mut r.claims,
+            "/sig_policy/cosigners",
+            cosigner(&keys, true),
+        );
+        r.signatures
+            .push(SigPlan::new(&keys.cosigner).with_bytes(Bytes::OverAnotherMessage));
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(failure(&report), Some(("signature.2", Code::SigInvalid)));
+
+        let mut r = cx.decision(104);
+        set(
+            &mut r.claims,
+            "/sig_policy/cosigners",
+            cosigner(&keys, true),
+        );
+        r.signatures.push(SigPlan::new(&keys.cosigner));
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+        assert!(warnings(&report).is_empty());
+    }
+
+    #[test]
+    fn an_optional_cosigner_that_did_not_sign_is_a_warning() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = cx.decision(105);
+        set(
+            &mut r.claims,
+            "/sig_policy/cosigners",
+            cosigner(&keys, false),
+        );
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(report.result, Result3::Valid);
+        assert_eq!(warnings(&report), [("sig_policy", Code::CosignerMissing)]);
+    }
+
+    #[test]
+    fn a_cosigner_key_the_bundle_does_not_list_fails_only_when_the_cosigner_is_required() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let without_cosigner = bundle_with(&keys, BUNDLE_IAT, |p| {
+            p["deciders"][0]["keys"]
+                .as_array_mut()
+                .expect("an array")
+                .retain(|entry| entry["kid"] != keys.cosigner.kid.as_str());
+        });
+        for (required, n) in [(false, 106), (true, 107)] {
+            let mut r = cx.decision(n);
+            set(
+                &mut r.claims,
+                "/sig_policy/cosigners",
+                cosigner(&keys, required),
+            );
+            r.signatures.push(SigPlan::new(&keys.cosigner));
+            let vector = on(&cx, r).with_bundle(without_cosigner.clone());
+            let report = verify(&vector, |_| {});
+            if required {
+                assert_eq!(failure(&report), Some(("keys", Code::KeyUnknown)));
+            } else {
+                assert_eq!(report.result, Result3::Valid);
+                assert_eq!(warnings(&report), [("signature.2", Code::CosignerInvalid)]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_declared_post_quantum_decision_signature_must_be_present() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = cx.decision(108);
+        set(
+            &mut r.claims,
+            "/sig_policy/decision_signer/pq_alg",
+            "ML-DSA-65",
+        );
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(
+            failure(&report),
+            Some(("decision_signer", Code::DecisionSigInvalid))
+        );
+    }
+
+    #[test]
+    fn the_signature_policy_demands_a_post_quantum_algorithm_from_min_pq_from() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        for (min_pq_from, post_quantum) in [("2026-11-01", true), ("2999-01-01", false)] {
+            let mut r = cx.decision(109);
+            set(&mut r.claims, "/sig_policy/required_algs", json!(["ES256"]));
+            set(&mut r.claims, "/sig_policy/min_pq_from", min_pq_from);
+            let signers = r.claims["sig_policy"]["signers"][0].clone();
+            set(&mut r.claims, "/sig_policy/signers", json!([signers]));
+            r.signatures.truncate(1);
+            let report = verify(&on(&cx, r), |_| {});
+            assert_eq!(failure(&report), Some(("sig_policy", Code::SigPolicyUnmet)));
+            let detail = &report.checks.last().expect("a check").detail;
+            assert_eq!(detail.contains("post-quantum"), post_quantum, "{detail}");
+        }
+    }
+
+    #[test]
+    fn an_issuer_verdict_needs_the_decision_in_the_issuer_scope() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let mut r = decision_receipt(&keys, &spec(110, |s| s.mode = "issuer_verdict"));
+        let scope = r.claims["sig_policy"]["issuer_scope"]
+            .as_array()
+            .expect("an array")
+            .clone();
+        let without: Vec<Value> = scope.into_iter().filter(|c| c != "decision").collect();
+        set(
+            &mut r.claims,
+            "/sig_policy/issuer_scope",
+            Value::Array(without),
+        );
+        let report = verify(&on(&cx, r), |_| {});
+        assert_eq!(
+            failure(&report),
+            Some(("decision_signer", Code::IssuerScope))
+        );
+    }
+
+    #[test]
+    fn the_key_of_the_decision_is_held_to_its_validity_and_revocation_at_iat() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let cases = [
+            (
+                "exp",
+                json!(IAT - 86_400),
+                Some(Code::DecisionKeyNotValidAtIat),
+                IAT + 3_600,
+            ),
+            (
+                "revoked_at",
+                json!(IAT - 3_600),
+                Some(Code::KeyRevoked),
+                IAT + 3_600,
+            ),
+            ("revoked_at", json!(IAT + 86_400), None, IAT + 90_100),
+        ];
+        for (member, value, code, bundle_iat) in cases {
+            let held = bundle_with(&keys, bundle_iat - 100, |p| {
+                set(p, &format!("/deciders/0/keys/0/{member}"), value.clone());
+            });
+            let mut vector = on(&cx, cx.decision(111)).with_bundle(held);
+            vector.options = Options::at(bundle_iat);
+            let report = verify(&vector, |_| {});
+            match code {
+                Some(code) => assert_eq!(failure(&report), Some(("decision_signer", code))),
+                None => {
+                    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+                    assert_eq!(
+                        warnings(&report),
+                        [("decision_signer", Code::KeyRevokedAfterIat)]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mandate_chain_and_an_agent_identity_are_not_verified_by_a_receipt_check() {
+        let keys = Keys::new();
+        let cx = Ctx {
+            keys: &keys,
+            base: bundle(&keys),
+        };
+        let vector = on(&cx, authorization_receipt(&keys, 112));
+        let report = verify(&vector, |_| {});
+        assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+        let chain: [&[u8]; 1] = [b"mandate"];
+        let bundle = trust_bundle(&vector);
+        let mut inputs = Inputs::new(&bundle);
+        inputs.mandate_chain = &chain;
+        inputs.agent_identity = Some(glemo_verify_core::AgentIdentity::Wit("a.b.c"));
+        let report = verify_receipt(&vector.receipt, &inputs, &vector.options.verify_options());
+        assert_eq!(report.result, Result3::Indeterminate);
+        for id in ["mandate_chain", "agent_identity"] {
+            let check = report.checks.iter().find(|c| c.id == id).expect("a check");
+            assert_eq!(check.status, CheckStatus::Unsupported);
+        }
+    }
 }
