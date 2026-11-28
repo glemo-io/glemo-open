@@ -13,7 +13,8 @@ use common::{b64, b64_decode, order_minus, rs};
 use glemo_formats::Code;
 use glemo_formats::claims::{AttestorRole, DEFAULT_MAX_SKEW};
 use glemo_formats::header::Alg;
-use glemo_verify_core::sig::{Es256, SignatureBackend};
+use glemo_formats::trust_bundle::Extensible;
+use glemo_verify_core::sig::{Es256, SigError, SignatureBackend};
 use glemo_verify_core::trust::{TrustBundle, TrustError};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -226,7 +227,7 @@ fn requires_both_root_signatures() {
                 Sig::honest(&extra.es256)
             ]
         )),
-        Code::SigPolicyUnmet
+        Code::KeyUnknown
     );
     let eddsa = Sig {
         alg: "EdDSA".into(),
@@ -486,30 +487,156 @@ fn the_expiry_of_the_held_bundle_does_not_block_its_successor() {
     assert_eq!(accepted.version(), CURRENT_VERSION + 1);
 }
 
+fn both<'a>(first: &'a Roots, second: &'a Roots) -> Vec<Sig<'a>> {
+    [first, second]
+        .into_iter()
+        .flat_map(|roots| [Sig::honest(&roots.es256), Sig::honest(&roots.ml_dsa)])
+        .collect()
+}
+
 #[test]
 fn the_root_keys_rotate_through_the_chain() {
     let (a, b, c) = (Roots::new("a"), Roots::new("b"), Roots::new("c"));
-    let v18 = signed(&payload(18, CANDIDATE_IAT, &b), &a);
-    let second =
-        verify(&v18).expect("version 18 is signed by the old roots and lists the new ones");
+    let v18_payload = payload(18, CANDIDATE_IAT, &b);
+
+    let by_old = signed(&v18_payload, &a);
+    let by_new = signed(&v18_payload, &b);
+    for (name, bytes) in [
+        ("only the old roots", &by_old),
+        ("only the new roots", &by_new),
+    ] {
+        let error = verify(bytes).expect_err(name);
+        assert_eq!(
+            (error.code, error.path.as_str()),
+            (Code::KeyUnknown, "/signatures"),
+            "{name}"
+        );
+    }
+
+    let by_both = envelope(&v18_payload, &both(&a, &b));
+    let second = verify(&by_both).expect("version 18 is signed by the old and by the new roots");
     assert_eq!(
         second.root_key(&b.es256.kid).map(|key| key.entry.alg),
         Some(Alg::Es256)
     );
     assert!(second.root_key(&a.es256.kid).is_none());
 
-    let v19 = signed(&payload(19, CANDIDATE_IAT + 86_400, &c), &b);
+    let half_new = envelope(
+        &v18_payload,
+        &[
+            Sig::honest(&a.es256),
+            Sig::honest(&a.ml_dsa),
+            Sig::honest(&b.es256),
+        ],
+    );
+    assert_eq!(code(&half_new), Code::SigPolicyUnmet);
+    let half_old = envelope(
+        &v18_payload,
+        &[
+            Sig::honest(&a.ml_dsa),
+            Sig::honest(&b.es256),
+            Sig::honest(&b.ml_dsa),
+        ],
+    );
+    assert_eq!(code(&half_old), Code::SigPolicyUnmet);
+    let corrupt = edited_signature_bytes(&by_both, 3, |raw| raw[0] ^= 1);
+    assert_eq!(
+        rejection(&corrupt),
+        (Code::SigInvalid, "/signatures/3".into())
+    );
+    let swapped = edited_signatures(&by_both, |sigs| sigs.swap(0, 3));
+    verify(&swapped).expect("the order of the signatures does not matter");
+    let mixed = envelope(
+        &v18_payload,
+        &[
+            Sig::honest(&a.es256),
+            Sig::honest(&a.ml_dsa),
+            Sig::honest(&c.es256),
+            Sig::honest(&c.ml_dsa),
+        ],
+    );
+    assert_eq!(
+        rejection(&mixed).0,
+        Code::KeyUnknown,
+        "signers that belong to neither set"
+    );
+
+    let v19_payload = payload(19, CANDIDATE_IAT + 86_400, &c);
+    let v19 = envelope(&v19_payload, &both(&b, &c));
     let third = TrustBundle::verify_chain(&v19, Some(&second), NOW, false)
-        .expect("signed by the new roots");
+        .expect("signed by the held roots and by its own");
     assert_eq!(third.version(), 19);
 
-    let by_old = signed(&payload(19, CANDIDATE_IAT + 86_400, &c), &a);
-    let error = TrustBundle::verify_chain(&by_old, Some(&second), NOW, false)
+    let stale = envelope(&v19_payload, &both(&a, &c));
+    let error = TrustBundle::verify_chain(&stale, Some(&second), NOW, false)
         .expect_err("the old roots no longer sign");
     assert_eq!(error.code, Code::KeyUnknown);
     let skipped = TrustBundle::verify_chain(&v19, Some(held()), NOW, false)
         .expect_err("version 19 is not signed by the roots of version 17");
     assert_eq!(skipped.code, Code::KeyUnknown);
+}
+
+#[test]
+fn a_candidate_that_keeps_the_root_keys_needs_only_their_signatures() {
+    let a = Roots::new("a");
+    let accepted = verify(&signed(&payload(18, CANDIDATE_IAT, &a), &a)).expect("the same roots");
+    assert_eq!(accepted.version(), 18);
+}
+
+#[test]
+fn a_rotation_bundle_signed_by_both_generations_can_be_a_pin() {
+    let (a, b) = (Roots::new("a"), Roots::new("b"));
+    let payload = payload(18, CANDIDATE_IAT, &b);
+    let bytes = envelope(
+        &payload,
+        &[
+            Sig::honest(&a.es256),
+            Sig::honest(&a.ml_dsa),
+            Sig::honest(&b.es256),
+            Sig::honest(&b.ml_dsa),
+        ],
+    );
+    let anchor =
+        TrustBundle::from_anchor(&bytes, &payload_hash(&payload)).expect("signed by its own roots");
+    assert_eq!(anchor.version(), 18);
+    let only_old = envelope(&payload, &[Sig::honest(&a.es256), Sig::honest(&a.ml_dsa)]);
+    let error = TrustBundle::from_anchor(&only_old, &payload_hash(&payload))
+        .expect_err("not by its own roots");
+    assert_eq!(error.code, Code::KeyUnknown);
+}
+
+#[test]
+fn an_outsider_cannot_install_root_keys_by_signing_with_them() {
+    let outsiders = Roots::new("outsider");
+    let a = Roots::new("a");
+    for (name, historical) in [("operational", false), ("historical", true)] {
+        let payload = payload(CURRENT_VERSION + 1, CANDIDATE_IAT, &outsiders);
+        let bytes = signed(&payload, &outsiders);
+        let error = verify_at(&bytes, NOW, historical).expect_err(name);
+        assert_eq!(
+            (error.code, error.path.as_str()),
+            (Code::KeyUnknown, "/signatures"),
+            "{name}"
+        );
+    }
+    let mut roots = a.keys();
+    roots.as_array_mut().expect("an array").extend(
+        outsiders
+            .keys()
+            .as_array()
+            .expect("an array")
+            .iter()
+            .cloned(),
+    );
+    let payload = with(next_payload(), "/root_keys", roots);
+    let bytes = signed(&payload, &outsiders);
+    assert_eq!(
+        code(&bytes),
+        Code::KeyUnknown,
+        "listing the old roots too does not help"
+    );
+    let by_old = signed(&payload, &a);
+    verify(&by_old).expect("the held roots may add keys that never sign here");
 }
 
 #[test]
@@ -670,15 +797,16 @@ fn the_lookups_resolve_each_role_only_in_its_own_section() {
 
     let found = bundle.issuer_key(iss, &issuer.kid).expect("an issuer key");
     assert_eq!(
-        (found.entry.kid.as_str(), found.entry.alg),
-        (issuer.kid.as_str(), Alg::Es256)
+        (found.entry.kid.as_str(), found.entry.alg.clone()),
+        (issuer.kid.as_str(), Extensible::Known(Alg::Es256))
     );
-    assert_eq!(found.key.alg(), Alg::Es256);
+    assert_eq!(found.key().expect("loaded").alg(), Alg::Es256);
     assert_eq!(
         bundle
             .issuer_key(iss, &issuer_pq.kid)
             .expect("a PQ key")
-            .key
+            .key()
+            .expect("loaded")
             .alg(),
         Alg::MlDsa65
     );
@@ -735,15 +863,15 @@ fn the_lookups_resolve_each_role_only_in_its_own_section() {
 
     let found = bundle.attestor_key(&attestor.kid).expect("an attestor");
     assert_eq!(
-        (found.entry.role, found.entry.tee.platform.as_str()),
-        (AttestorRole::K, "aws-nitro")
+        (found.entry.role.clone(), found.entry.tee.platform.as_str()),
+        (Extensible::Known(AttestorRole::K), "aws-nitro")
     );
     assert!(bundle.attestor_key(&issuer.kid).is_none());
 
     let found = bundle
         .status_list_key("https://status.glemo.io", &status.kid)
         .expect("a status list key");
-    assert_eq!(found.key.alg(), Alg::MlDsa65);
+    assert_eq!(found.key().expect("loaded").alg(), Alg::MlDsa65);
     assert!(bundle.status_list_key(iss, &status.kid).is_none());
 
     let found = bundle.root_key(&roots.ml_dsa.kid).expect("a root key");
@@ -760,10 +888,13 @@ fn a_key_from_the_bundle_verifies_a_signature_by_its_owner() {
     let found = bundle
         .issuer_key("https://issuer.glemo.io", &issuer.kid)
         .expect("an issuer key");
-    assert_eq!(Es256.verify(found.key, message, &signature), Ok(()));
+    assert_eq!(
+        Es256.verify(found.key().expect("loaded"), message, &signature),
+        Ok(())
+    );
     assert!(
         Es256
-            .verify(found.key, b"another input", &signature)
+            .verify(found.key().expect("loaded"), b"another input", &signature)
             .is_err()
     );
     let pq = Signer::ml_dsa("issuer/ml-dsa-65");
@@ -771,7 +902,11 @@ fn a_key_from_the_bundle_verifies_a_signature_by_its_owner() {
         .issuer_key("https://issuer.glemo.io", &pq.kid)
         .expect("a PQ key");
     assert_eq!(
-        glemo_verify_core::sig::MlDsa65.verify(found.key, message, &pq.sign(message)),
+        glemo_verify_core::sig::MlDsa65.verify(
+            found.key().expect("loaded"),
+            message,
+            &pq.sign(message)
+        ),
         Ok(())
     );
 }
@@ -809,6 +944,177 @@ fn a_single_changed_byte_never_yields_a_bundle() {
         }
         index += step;
     }
+}
+
+fn eddsa_entry(n: u8) -> Value {
+    json!({
+        "kid": b64(&[n; 32]),
+        "alg": "EdDSA",
+        "jwk": {"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "x": b64(&[n; 32])},
+        "nbf": CANDIDATE_IAT - 86_400,
+        "exp": CANDIDATE_IAT + 365 * 86_400,
+        "revoked_at": null,
+        "key_leaf_hash": b64(&[n; 32])
+    })
+}
+
+#[test]
+fn a_key_of_an_algorithm_this_verifier_does_not_implement_does_not_reject_the_bundle() {
+    let roots = Roots::new("a");
+    let mut payload = next_payload();
+    payload["issuers"][0]["keys"]
+        .as_array_mut()
+        .expect("an array")
+        .push(eddsa_entry(42));
+    payload["issuers"]
+        .as_array_mut()
+        .expect("an array")
+        .push(json!({
+            "iss": "https://tenant.glemo.io",
+            "keys": [eddsa_entry(43)]
+        }));
+    payload["deciders"][0]["keys"]
+        .as_array_mut()
+        .expect("an array")
+        .push(eddsa_entry(44));
+    let mut attestor = eddsa_entry(45);
+    attestor["role"] = "K".into();
+    attestor["operator"] = "tenant".into();
+    attestor["tee"] = json!({"platform": "none"});
+    payload["attestors"]
+        .as_array_mut()
+        .expect("an array")
+        .push(attestor);
+    let bundle = verify(&signed(&payload, &roots)).expect("the bundle is accepted");
+    assert_eq!(bundle.version(), CURRENT_VERSION + 1);
+
+    for (found, kid) in [
+        (
+            bundle.issuer_key("https://issuer.glemo.io", &b64(&[42; 32])),
+            42,
+        ),
+        (
+            bundle.issuer_key("https://tenant.glemo.io", &b64(&[43; 32])),
+            43,
+        ),
+        (bundle.decider_key("operator-bank-a", &b64(&[44; 32])), 44),
+    ] {
+        let found = found.unwrap_or_else(|| panic!("the entry {kid} is kept"));
+        assert_eq!(found.entry.alg, Extensible::Known(Alg::EdDsa));
+        let error = found.key().expect_err("no key is loaded");
+        assert_eq!(error, SigError::KeyUnsupported);
+        assert_eq!(error.code(), Code::KeyUnknown);
+    }
+    let attestor = bundle
+        .attestor_key(&b64(&[45; 32]))
+        .expect("the attestor is kept");
+    assert_eq!(
+        attestor.key().expect_err("no key is loaded").code(),
+        Code::KeyUnknown
+    );
+
+    let issuer = Signer::es256("issuer/es256");
+    let found = bundle
+        .issuer_key("https://issuer.glemo.io", &issuer.kid)
+        .expect("an ES256 key");
+    assert_eq!(found.key().expect("loaded").alg(), Alg::Es256);
+    assert!(
+        bundle
+            .issuer_key("https://tenant.glemo.io", &issuer.kid)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_key_that_is_listed_with_an_implemented_algorithm_must_still_be_valid() {
+    let roots = Roots::new("a");
+    let mut entry = eddsa_entry(42);
+    entry["alg"] = "ES256".into();
+    let payload = with(next_payload(), "/issuers/0/keys/0", entry);
+    assert_eq!(code(&signed(&payload, &roots)), Code::KeyUnknown);
+}
+
+#[test]
+fn a_later_minor_may_list_algorithms_and_roles_this_verifier_does_not_know() {
+    let roots = Roots::new("a");
+    let mut payload = with(next_payload(), "/profile", "glemo-trust-bundle/1.1".into());
+    let mut entry = eddsa_entry(42);
+    entry["alg"] = "ML-DSA-87".into();
+    entry["jwk"] = json!({"kty": "AKP", "alg": "ML-DSA-87", "pub": b64(&[1; 8])});
+    payload["issuers"][0]["keys"]
+        .as_array_mut()
+        .expect("an array")
+        .push(entry);
+    payload["attestors"][0]["role"] = "enclave-proxy".into();
+    payload["quorum"] = json!({"of": 3});
+    let bundle = verify(&signed(&payload, &roots)).expect("a bundle of a later minor");
+    let found = bundle
+        .issuer_key("https://issuer.glemo.io", &b64(&[42; 32]))
+        .expect("the entry is kept");
+    assert_eq!(found.entry.alg, Extensible::Other("ML-DSA-87".into()));
+    assert_eq!(
+        found.key().expect_err("no key is loaded").code(),
+        Code::KeyUnknown
+    );
+    let kid = Signer::es256("attestor/k").kid;
+    let attestor = bundle.attestor_key(&kid).expect("the attestor is kept");
+    assert_eq!(
+        attestor.entry.role,
+        Extensible::Other("enclave-proxy".into())
+    );
+    assert_eq!(attestor.key().expect("loaded").alg(), Alg::Es256);
+    assert_eq!(bundle.claims().unknown.len(), 1);
+    assert!(bundle.claims().unknown.contains_key("quorum"));
+
+    let major_two = with(next_payload(), "/profile", "glemo-trust-bundle/2.0".into());
+    assert_eq!(code(&signed(&major_two, &roots)), Code::ProfileUnsupported);
+}
+
+#[test]
+fn a_root_key_must_still_be_es256_or_ml_dsa_65() {
+    let roots = Roots::new("a");
+    for profile in ["glemo-trust-bundle/1.0", "glemo-trust-bundle/1.2"] {
+        let mut payload = with(next_payload(), "/profile", profile.into());
+        payload["root_keys"]
+            .as_array_mut()
+            .expect("an array")
+            .push(eddsa_entry(42));
+        assert_eq!(
+            code(&signed(&payload, &roots)),
+            Code::AlgNotAllowed,
+            "{profile}"
+        );
+    }
+}
+
+#[test]
+fn a_kid_is_unique_in_the_whole_bundle() {
+    let roots = Roots::new("a");
+    let witness = Signer::es256("witness/bank-a");
+    let twin = witness.entry(CANDIDATE_IAT - 86_400, CANDIDATE_IAT + 86_400);
+    let payload = with(next_payload(), "/witnesses/1/keys/0", twin);
+    assert_eq!(
+        rejection(&signed(&payload, &roots)),
+        (Code::Schema, "/witnesses/1/keys/0/kid".into())
+    );
+}
+
+#[test]
+fn deciders_are_optional() {
+    let roots = Roots::new("a");
+    let mut payload = next_payload();
+    payload
+        .as_object_mut()
+        .expect("an object")
+        .remove("deciders");
+    let bundle = verify(&signed(&payload, &roots)).expect("a bundle without deciders");
+    let decider = Signer::es256("decider/bank-a");
+    assert!(
+        bundle
+            .decider_key("operator-bank-a", &decider.kid)
+            .is_none()
+    );
+    assert!(bundle.claims().deciders.is_empty());
 }
 
 proptest! {

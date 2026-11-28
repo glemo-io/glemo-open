@@ -12,7 +12,7 @@ use base64ct::{Base64UrlUnpadded, Encoding};
 use glemo_formats::claims::{AttestorRole, Digest};
 use glemo_formats::header::Alg;
 use glemo_formats::trust_bundle::{
-    BundleClaims, BundleEnvelope, BundleError, MAX_BUNDLE_BYTES, MAX_LIFETIME, TYP,
+    BundleClaims, BundleEnvelope, BundleError, Extensible, MAX_BUNDLE_BYTES, MAX_LIFETIME, TYP,
 };
 use glemo_formats::{Code, jcs, json};
 use proptest::prelude::*;
@@ -154,7 +154,10 @@ fn parses_every_member_of_section_3_3_2() {
     assert_eq!(issuer.iss, "https://issuer.glemo.io");
     assert_eq!(issuer.keys.len(), 2);
     let first = &issuer.keys[0];
-    assert_eq!((first.kid.as_str(), first.alg), (h(3).as_str(), Alg::Es256));
+    assert_eq!(
+        (first.kid.as_str(), first.alg.clone()),
+        (h(3).as_str(), Extensible::Known(Alg::Es256))
+    );
     assert_eq!((first.nbf, first.exp), (IAT - 86_400, IAT + 31_536_000));
     assert_eq!(first.revoked_at, None);
     assert_eq!(
@@ -176,8 +179,8 @@ fn parses_every_member_of_section_3_3_2() {
     assert_eq!(bundle.attestors.len(), 2);
     let k = &bundle.attestors[0];
     assert_eq!(
-        (k.role, k.operator.as_str()),
-        (AttestorRole::K, "operator-9")
+        (k.role.clone(), k.operator.as_str()),
+        (Extensible::Known(AttestorRole::K), "operator-9")
     );
     assert_eq!(k.tee.platform, "aws-nitro");
     assert_eq!(
@@ -185,7 +188,8 @@ fn parses_every_member_of_section_3_3_2() {
         Some(Digest::from_base64url(&h(79)).expect("a value"))
     );
     assert_eq!(k.key.kid, h(9));
-    assert_eq!(bundle.attestors[1].role, AttestorRole::T);
+    assert_eq!(bundle.attestors[1].role, Extensible::Known(AttestorRole::T));
+    assert!(bundle.unknown.is_empty());
 
     let status = &bundle.status_list_issuers[0];
     assert_eq!(status.iss, "https://status.glemo.io");
@@ -231,6 +235,77 @@ fn unknown_members_and_a_higher_minor_are_accepted() {
     value["issuers"][0]["note"] = "ignored".into();
     let bundle = parse(&value).expect("members of a later minor are ignored");
     assert_eq!(bundle.profile_minor, 7);
+    assert_eq!(bundle.unknown.len(), 1);
+    assert_eq!(
+        bundle.unknown["extension"],
+        to_value(&json!({"anything": [1, 2, 3]}))
+    );
+}
+
+#[test]
+fn a_later_minor_may_add_algorithms_and_attestor_roles_that_are_kept_and_ignored() {
+    let later = |value: Value| with(value, "/profile", "glemo-trust-bundle/1.1".into());
+    let value = later(with(payload(), "/issuers/0/keys/0/alg", "ML-DSA-87".into()));
+    let bundle = parse(&value).expect("an algorithm of a later minor");
+    assert_eq!(
+        bundle.issuers[0].keys[0].alg,
+        Extensible::Other("ML-DSA-87".into())
+    );
+    assert_eq!(bundle.issuers[0].keys[1].alg, Extensible::Known(Alg::Es256));
+
+    let value = later(with(payload(), "/attestors/0/role", "enclave-proxy".into()));
+    let bundle = parse(&value).expect("a role of a later minor");
+    assert_eq!(
+        bundle.attestors[0].role,
+        Extensible::Other("enclave-proxy".into())
+    );
+
+    for pointer in ["/issuers/0/keys/0/alg", "/witnesses/0/keys/0/alg"] {
+        assert_eq!(
+            rejection(&with(payload(), pointer, "ML-DSA-87".into())),
+            (Code::AlgNotAllowed, pointer.into()),
+            "{pointer} in minor 0"
+        );
+    }
+    assert_eq!(
+        rejection(&with(
+            payload(),
+            "/attestors/0/role",
+            "enclave-proxy".into()
+        )),
+        (Code::EnumUnknown, "/attestors/0/role".into())
+    );
+    assert_eq!(
+        rejection(&later(with(payload(), "/issuers/0/keys/0/alg", 7.into()))),
+        schema("/issuers/0/keys/0/alg")
+    );
+    assert_eq!(
+        rejection(&later(with(payload(), "/attestors/0/role", 7.into()))),
+        schema("/attestors/0/role")
+    );
+}
+
+#[test]
+fn eddsa_is_a_known_algorithm_for_every_key_but_a_root_key() {
+    let value = with(payload(), "/issuers/0/keys/0/alg", "EdDSA".into());
+    let bundle = parse(&value).expect("an EdDSA key is kept");
+    assert_eq!(bundle.issuers[0].keys[0].alg, Extensible::Known(Alg::EdDsa));
+    for pointer in ["/root_keys/0/alg", "/root_keys/1/alg"] {
+        assert_eq!(
+            rejection(&with(payload(), pointer, "EdDSA".into())),
+            (Code::AlgNotAllowed, pointer.into()),
+            "{pointer}"
+        );
+    }
+    let value = later_minor(with(payload(), "/root_keys/0/alg", "ML-DSA-87".into()));
+    assert_eq!(
+        rejection(&value),
+        (Code::AlgNotAllowed, "/root_keys/0/alg".into())
+    );
+}
+
+fn later_minor(value: Value) -> Value {
+    with(value, "/profile", "glemo-trust-bundle/1.3".into())
 }
 
 #[test]
@@ -356,6 +431,20 @@ fn version_iat_and_exp_are_required_non_negative_integers() {
 }
 
 #[test]
+fn deciders_are_optional_and_absent_means_none() {
+    let bundle = parse(&without(payload(), "/deciders")).expect("a bundle without deciders");
+    assert!(bundle.deciders.is_empty());
+    assert_eq!(
+        rejection(&with(payload(), "/deciders", json!(7))),
+        schema("/deciders")
+    );
+    assert_eq!(
+        rejection(&with(payload(), "/deciders", json!({}))),
+        schema("/deciders")
+    );
+}
+
+#[test]
 fn every_member_of_the_payload_is_required() {
     for member in [
         "root_keys",
@@ -366,7 +455,6 @@ fn every_member_of_the_payload_is_required() {
         "attestors",
         "status_list_issuers",
         "verifier_releases",
-        "deciders",
     ] {
         let pointer = format!("/{member}");
         assert_eq!(rejection(&without(payload(), &pointer)), schema(&pointer));
@@ -482,7 +570,7 @@ fn a_timed_key_needs_nbf_and_exp_and_a_leaf_hash_for_an_issuer() {
 }
 
 #[test]
-fn kids_are_unique_in_a_list_and_each_belongs_to_one_role() {
+fn a_kid_is_unique_in_the_whole_bundle() {
     let issuer_keys = |second: Value| json!([key(3), second]);
     let duplicate = with(payload(), "/issuers/0/keys", issuer_keys(key(3)));
     assert_eq!(rejection(&duplicate), schema("/issuers/0/keys/1/kid"));
@@ -495,8 +583,18 @@ fn kids_are_unique_in_a_list_and_each_belongs_to_one_role() {
         schema("/root_keys/2/kid")
     );
 
-    let witnesses = with(payload(), "/witnesses/1/keys/0", key(6));
-    parse(&witnesses).expect("the same witness key under two witnesses is not a role mix-up");
+    let twin_witness = with(payload(), "/witnesses/1/keys/0", key(6));
+    assert_eq!(rejection(&twin_witness), schema("/witnesses/1/keys/0/kid"));
+    let mut issuers = payload()["issuers"].clone();
+    let mut second = issuers[0].clone();
+    second["iss"] = "https://tenant.glemo.io".into();
+    issuers.as_array_mut().expect("a value").push(second);
+    assert_eq!(
+        rejection(&with(payload(), "/issuers", issuers)),
+        schema("/issuers/1/keys/0/kid")
+    );
+    let twin_log_key = with(payload(), "/logs/0/keys", json!([key(5), key(5)]));
+    assert_eq!(rejection(&twin_log_key), schema("/logs/0/keys/1/kid"));
 
     let mixed = [
         ("a root key as an issuer key", "/issuers/0/keys/0", key(1)),
