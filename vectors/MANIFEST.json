@@ -747,7 +747,7 @@
       "warnings": []
     },
     {
-      "code": "E_SIG_POLICY_UNMET",
+      "code": "E_SIG_UNEXPECTED",
       "command": "receipt",
       "exit_code": 1,
       "id": "R-047",

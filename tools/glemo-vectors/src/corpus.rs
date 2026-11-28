@@ -7,7 +7,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The directories and files of the output directory that the emitter owns, and rewrites completely.
-pub const OWNED: [&str; 6] = ["README.md", "TV-C", "TV-K", "TV-R", "keys", "MANIFEST.json"];
+pub const OWNED: [&str; 7] = [
+    "README.md",
+    "TV-C",
+    "TV-K",
+    "TV-R",
+    "fixtures",
+    "keys",
+    "MANIFEST.json",
+];
 
 /// Every file of the corpus, by path relative to the output directory, with `/` as the separator.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,12 +53,7 @@ impl Corpus {
     /// Returns the first I/O error.
     pub fn write(&self, out: &Path) -> io::Result<()> {
         for owned in OWNED {
-            let path = out.join(owned);
-            if path.is_dir() {
-                fs::remove_dir_all(&path)?;
-            } else if path.exists() {
-                fs::remove_file(&path)?;
-            }
+            remove_without_following(&out.join(owned))?;
         }
         for (path, bytes) in &self.files {
             let target = out.join(path);
@@ -60,6 +63,18 @@ impl Corpus {
             fs::write(target, bytes)?;
         }
         Ok(())
+    }
+}
+
+/// Removes `path` whatever it is. A symbolic link, live or dangling, is unlinked and never followed, so nothing outside
+/// the output directory is read, written or deleted through it; the same holds for every link inside a directory,
+/// which `remove_dir_all` unlinks without entering.
+fn remove_without_following(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
@@ -81,7 +96,18 @@ fn hash_entries(entries: impl Iterator<Item = (String, Vec<u8>)>) -> [u8; 32] {
 /// Returns the first I/O error.
 pub fn read_owned(dir: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
     fn visit(base: &Path, path: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> io::Result<()> {
-        if path.is_dir() {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(io::Error::other(format!(
+                "{} is a symbolic link",
+                path.display()
+            )));
+        }
+        if metadata.is_dir() {
             let mut entries: Vec<PathBuf> = fs::read_dir(path)?
                 .map(|entry| entry.map(|entry| entry.path()))
                 .collect::<io::Result<_>>()?;
@@ -89,7 +115,7 @@ pub fn read_owned(dir: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
             for entry in entries {
                 visit(base, &entry, out)?;
             }
-        } else if path.exists() {
+        } else {
             let relative = path.strip_prefix(base).map_err(io::Error::other)?;
             out.insert(
                 relative.to_string_lossy().replace('\\', "/"),

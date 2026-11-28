@@ -750,15 +750,15 @@ fn all(keys: &Keys) -> Vec<Vector> {
         "R-047",
         "A third signature that is the decider's",
         "2.1, 2.5.3, 3.2 step 4",
-        "The receipt carries a third entry in `signatures`, a valid ES256 signature by the bank's decision key over the receipt. The decision signature belongs in the payload, so the receipt carries a signature that `sig_policy` does not list. Step 4 of section 3.2 names `E_SIG_UNEXPECTED` for a signature beyond the signers that no cosigner explains, while the list of vectors in section 6.6 names `E_SIG_POLICY_UNMET` for this receipt; the vector follows the list.",
+        "The receipt carries a third entry in `signatures`, a valid ES256 signature by the bank's decision key over the receipt. The decision signature belongs in the payload, so the receipt carries a signature beyond the signers of `sig_policy` that matches no declared cosigner, which step 4 of section 3.2 rejects.",
         r.seal(),
-        Expectation::invalid("E_SIG_POLICY_UNMET"),
+        Expectation::invalid("E_SIG_UNEXPECTED"),
     ));
 
     v
 }
 
-const README: &str = "# TV-R: receipt vectors\n\nVectors R-001 to R-047 of the receipt profile, except the two that other slices own: R-030 needs a log inclusion receipt and R-035 belongs to the mandate profile. They are listed in `../MANIFEST.json` as deferred. The vectors here exercise steps 1 to 7 and step 15 of the verification algorithm of section 3.2.\n\nEach vector has `input/receipt.json` (the receipt), `input/trust.json` (the trust bundle), `input/pin` (the unpadded base64url SHA-256 of the payload of the trust bundle, the anchor the bundle is accepted against), `input/options.json` (the clock `now` in Unix seconds, `max_skew`, `historical` and `strict_revocation`) and, when the vector needs it, `input/prev.json` (the previous receipt). Its `README.md` says what makes the receipt differ from a valid one.\n\nEvery negative vector fails the one check that it names and is otherwise well-formed: signatures that are meant to be valid are made for real, with ES256 (RFC 6979, low `s`) and ML-DSA-65 (the deterministic variant) from the public seeds in `../keys`. The expected result, first fatal code, warnings and exit code of each vector are in `../MANIFEST.json`. The expected report of a vector, `expected/report.json`, is added with the verifier that produces it and must agree with the manifest.\n\nThe issuer keys are valid from 2026-10-02 to 2027-11-01 and every receipt is issued at 2026-11-01 12:00:00 UTC; the clock of a vector is in its `input/options.json`.\n\n`cargo run -p glemo-vectors -- generate --out vectors` rewrites the directory, byte for byte.\n\nLicence: CC0-1.0.\n";
+const README: &str = "# TV-R: receipt vectors\n\nVectors R-001 to R-047 of the receipt profile, except the two that other slices own: R-030 needs a log inclusion receipt and R-035 belongs to the mandate profile. They are listed in `../MANIFEST.json` as deferred. The vectors here exercise steps 1 to 7 and step 15 of the verification algorithm of section 3.2.\n\nEach vector has `expected/exit_code` (the exit code of the manifest) and `input/receipt.json` (the receipt), `input/trust.json` (the trust bundle), `input/pin` (the unpadded base64url SHA-256 of the payload of the trust bundle, the anchor the bundle is accepted against), `input/options.json` (the clock `now` in Unix seconds, `max_skew`, `historical` and `strict_revocation`) and, when the vector needs it, `input/prev.json` (the previous receipt). Its `README.md` says what makes the receipt differ from a valid one.\n\nEvery negative vector fails the one check that it names and is otherwise well-formed: signatures that are meant to be valid are made for real, with ES256 (RFC 6979, low `s`) and ML-DSA-65 (the deterministic variant) from the public seeds in `../keys`. The expected result, first fatal code, warnings and exit code of each vector are in `../MANIFEST.json`. The expected report of a vector, `expected/report.json`, is added with the verifier that produces it, and what the verifier reports is checked against the manifest, not the other way round.\n\nThe issuer keys are valid from 2026-10-02 to 2027-11-01 and every receipt is issued at 2026-11-01 12:00:00 UTC; the clock of a vector is in its `input/options.json`.\n\n`cargo run -p glemo-vectors -- generate --out vectors` rewrites the directory, byte for byte.\n\nLicence: CC0-1.0.\n";
 
 fn readme(vector: &Vector) -> String {
     let inputs = if vector.extra.is_empty() {
@@ -829,6 +829,16 @@ pub(crate) fn add(corpus: &mut Corpus, entries: &mut Vec<Entry>) {
             format!("TV-R/{id}/input/options.json"),
             vector.options.render(),
         );
+        corpus.insert(
+            format!("TV-R/{id}/expected/exit_code"),
+            format!(
+                "{}\n",
+                vector
+                    .expectation
+                    .exit_code
+                    .expect("a receipt has an exit code")
+            ),
+        );
         for (name, bytes) in &vector.extra {
             corpus.insert(format!("TV-R/{id}/input/{name}"), bytes.clone());
         }
@@ -842,6 +852,7 @@ pub(crate) fn add(corpus: &mut Corpus, entries: &mut Vec<Entry>) {
             deferred: None,
         });
     }
+    add_authorization_fixture(corpus, &keys);
     entries.push(Entry {
         id: "R-030".to_owned(),
         suite: "TV-R",
@@ -866,4 +877,23 @@ pub(crate) fn add(corpus: &mut Corpus, entries: &mut Vec<Entry>) {
             reason: "belongs to the mandate profile, which the specification lists under TV-M",
         }),
     });
+}
+
+const FIXTURE_README: &str = "# Authorization receipt with its mandate\n\nA `kind: authorization` receipt of the shape of the profile example of section 9.7.4, with the `mandate` object that R-020 leaves out. It is not a vector of the profile's list: it is the positive control of R-020, and the tests of this repository check that R-020 is this receipt minus its mandate and that this receipt passes steps 1 to 7 and has no schema finding.\n\nIn an authorization receipt `decision` has no `mode`, no signer and no signature, because the authorization service decides and the issuer is its only signer. The mandate chain, the status evidence and the facts it names are not verified by the steps this slice covers.\n\n`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds the clock.\n\nThe keys are derived from public seeds and are not production keys.\n\nLicence: CC0-1.0.\n";
+
+/// The authorization receipt with its mandate, which the tests use as the positive control of R-020.
+fn add_authorization_fixture(corpus: &mut Corpus, keys: &Keys) {
+    let dir = "fixtures/authorization-receipt-with-mandate";
+    let bundle = bundle(keys);
+    corpus.insert(format!("{dir}/README.md"), FIXTURE_README);
+    corpus.insert(
+        format!("{dir}/input/receipt.json"),
+        authorization_receipt(keys, 20).seal(),
+    );
+    corpus.insert(format!("{dir}/input/trust.json"), bundle.bytes);
+    corpus.insert(format!("{dir}/input/pin"), bundle.pin);
+    corpus.insert(
+        format!("{dir}/input/options.json"),
+        Options::at(NOW).render(),
+    );
 }

@@ -18,6 +18,13 @@ const D: Fe = [
 ];
 const ONE: Fe = [1, 0, 0, 0];
 const ZERO: Fe = [0; 4];
+/// The `y` of the points of order 8, with the sign of `x` either way: `y` and `p - y` give the four.
+const ORDER_8_Y: Fe = [
+    0x4fd8_4d3d_706a_17c7,
+    0x0f67_100d_760b_3cba,
+    0xc6cc_392c_fa53_202a,
+    0x7a03_ac92_77fd_c74e,
+];
 const HALF_ORDER: Fe = [
     0xffff_ffff_ffff_fff6,
     u64::MAX,
@@ -25,15 +32,16 @@ const HALF_ORDER: Fe = [
     0x3fff_ffff_ffff_ffff,
 ];
 
-/// Whether `encoding` is the encoding of a point of Ed25519, as RFC 8032 section 5.1.3 decodes it.
+/// Whether `encoding` is the encoding of a point of Ed25519 of large order, as RFC 8032 section 5.1.3 decodes it.
 ///
 /// The low 255 bits, read little-endian, are `y` and the top bit is the sign of `x`. The encoding is a point if `y` is
 /// below `2^255 - 19`, `x^2 = (y^2 - 1) / (d * y^2 + 1)` has a solution, and `x = 0` does not come with the sign bit.
-/// The check does not look at the order of the point: a small-order point decodes. It is the decoding that RFC 8037
-/// section 2 requires of the `x` of an `OKP` key with `crv` `Ed25519`.
+/// The eight points of order 1, 2, 4 and 8 decode but are refused: the identity makes every message verify under a
+/// verifier that does not check the order, and a strict verifier such as `verify_strict` of `ed25519-dalek` rejects such
+/// a key, so a bundle must not list one. They are the points with `y` equal to 1, `p - 1`, 0 and the two values of
+/// [`ORDER_8_Y`]. RFC 8037 section 2 requires the decoding for the `x` of an `OKP` key with `crv` `Ed25519`.
 #[must_use]
 pub fn is_ed25519_point(encoding: &[u8; 32]) -> bool {
-    let sign = encoding[31] >> 7 == 1;
     let mut bytes = *encoding;
     bytes[31] &= 0x7f;
     let mut y = ZERO;
@@ -47,8 +55,8 @@ pub fn is_ed25519_point(encoding: &[u8; 32]) -> bool {
     }
     let y_squared = mul(&y, &y);
     let numerator = canonical(sub(&y_squared, &ONE));
-    if numerator == ZERO {
-        return !sign;
+    if numerator == ZERO || y == ZERO || y == ORDER_8_Y || y == sub_raw(&P, &ORDER_8_Y) {
+        return false;
     }
     let denominator = add(&mul(&D, &y_squared), &ONE);
     let ratio = mul(&numerator, &denominator);
