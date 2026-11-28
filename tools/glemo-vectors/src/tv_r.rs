@@ -28,6 +28,7 @@ pub(crate) struct Options {
     pub(crate) now: u64,
     pub(crate) historical: bool,
     pub(crate) strict_revocation: bool,
+    pub(crate) i_am_audience: bool,
 }
 
 impl Options {
@@ -36,12 +37,18 @@ impl Options {
             now,
             historical: false,
             strict_revocation: false,
+            i_am_audience: false,
         }
     }
 
     pub(crate) fn render(&self) -> String {
+        let audience = if self.i_am_audience {
+            "\"i_am_audience\":true,"
+        } else {
+            ""
+        };
         format!(
-            "{{\"historical\":{},\"max_skew\":300,\"now\":{},\"strict_revocation\":{}}}\n",
+            "{{\"historical\":{},{audience}\"max_skew\":300,\"now\":{},\"strict_revocation\":{}}}\n",
             self.historical, self.now, self.strict_revocation
         )
     }
@@ -58,6 +65,7 @@ impl Options {
         let mut options = VerifyOptions::new(self.now);
         options.historical = self.historical;
         options.strict_revocation = self.strict_revocation;
+        options.i_am_audience = self.i_am_audience;
         options
     }
 }
@@ -415,6 +423,7 @@ fn all(keys: &Keys) -> Vec<Vector> {
             now: EXP + 301,
             historical: true,
             strict_revocation: false,
+            i_am_audience: false,
         }),
     );
 
@@ -543,6 +552,7 @@ fn all(keys: &Keys) -> Vec<Vector> {
             now: IAT + 90_100,
             historical: false,
             strict_revocation: true,
+            i_am_audience: false,
         }),
     );
 
@@ -900,6 +910,7 @@ pub(crate) fn add(corpus: &mut Corpus, entries: &mut Vec<Entry>) {
     }
     add_authorization_fixture(corpus, &keys);
     add_disclosure_fixtures(corpus, &keys);
+    add_holder_bound_fixtures(corpus, &keys);
     entries.push(Entry {
         id: "R-030".to_owned(),
         suite: "TV-R",
@@ -1024,6 +1035,54 @@ fn add_disclosure_fixtures(corpus: &mut Corpus, keys: &Keys) {
             format!("{dir}/expected/report.json"),
             report(&vector).into_bytes(),
         );
+    }
+}
+
+const HOLDER_BOUND_FIXTURES: [(&str, bool, &str); 2] = [
+    (
+        "holder-bound-receipt",
+        false,
+        "The receipt carries `cnf`, a binding to a holder key, and no key-binding JWT is given. Step 9 of section 3.2 rejects it with `E_KB_REQUIRED` and the exit code is 1.",
+    ),
+    (
+        "holder-bound-receipt-as-audience",
+        true,
+        "The same receipt, verified by the party that is its audience (`i_am_audience` in `input/options.json`, `--i-am-audience` on the command line), which needs no key binding. The receipt is valid and the exit code is 0.",
+    ),
+];
+
+/// A valid receipt that carries `cnf`, verified with and without the verifier being its audience.
+fn add_holder_bound_fixtures(corpus: &mut Corpus, keys: &Keys) {
+    let bundle = bundle(keys);
+    let mut receipt = decision_receipt(keys, &Spec::new(204));
+    set(
+        &mut receipt.claims,
+        "/cnf",
+        json!({"jkt": opaque("holder key")}),
+    );
+    let receipt = receipt.seal();
+    for (name, audience, description) in HOLDER_BOUND_FIXTURES {
+        let dir = format!("fixtures/{name}");
+        let mut options = Options::at(NOW);
+        options.i_am_audience = audience;
+        let mut vector = fixture_vector(&receipt, &bundle);
+        vector.options = options;
+        let report = report(&vector);
+        corpus.insert(
+            format!("{dir}/README.md"),
+            format!(
+                "# {name}\n\nA fixture of the key binding rule of step 9 of the receipt verification, not a vector of the profile's list.\n\n{description}\n\n`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds the clock and the audience. `expected/report.json` is the report of the verifier and `expected/exit_code` its exit code.\n\nThe keys are derived from public seeds and are not production keys.\n\nLicence: CC0-1.0.\n"
+            ),
+        );
+        corpus.insert(
+            format!("{dir}/expected/exit_code"),
+            format!("{}\n", verify(&vector, |_| {}).exit_code()),
+        );
+        corpus.insert(format!("{dir}/expected/report.json"), report.into_bytes());
+        corpus.insert(format!("{dir}/input/receipt.json"), receipt.clone());
+        corpus.insert(format!("{dir}/input/trust.json"), bundle.bytes.clone());
+        corpus.insert(format!("{dir}/input/pin"), bundle.pin.clone());
+        corpus.insert(format!("{dir}/input/options.json"), vector.options.render());
     }
 }
 

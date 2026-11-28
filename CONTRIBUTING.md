@@ -78,4 +78,6 @@ cargo deny check
 cargo vet --locked
 ```
 
+The test `no_network_syscalls` of `glemo-verify` runs the binary in a network namespace that has no interface but loopback, with `unshare -n` or, without privileges, `unshare -Urn`. It fails if neither works, because then nothing shows that the binary needs no network. On Ubuntu 24.04 an AppArmor setting forbids unprivileged user namespaces; allow them with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, which CI does before it runs the tests. A developer whose machine cannot create a namespace at all may set `GLEMO_ALLOW_MISSING_NETWORK_SANDBOX=1` to skip that one test; CI never sets it. Tests never run `sudo`.
+
 New third-party dependencies need a justification in the pull request, a licence allowed by `deny.toml`, and a pass of `cargo vet --locked`. Cover the crate with an imported audit or with an audit you have actually performed. An exemption needs a note that states its basis: `safe-to-run` for a crate used only by tests, and `safe-to-deploy` for a production crate only if it is also listed in the dependency table of [SECURITY.md](SECURITY.md) by name and version, which CI checks. Do not add a publisher trust entry unless an imported set currently publishes an unexpired trust entry for that crate and publisher, and cite that set in the note.
