@@ -236,3 +236,19 @@ fn the_dco_check_exempts_the_dependabot_identity_and_no_other_bot_name() {
     let (status, out) = dco(&dir, &impostor, &renamed);
     assert_eq!(status, 1, "{out}");
 }
+
+#[test]
+fn the_weekly_mutation_run_allows_each_mutant_the_timeout_of_the_last_full_run() {
+    let workflow = read(".github/workflows/mutants.yml");
+    let runs: Vec<Vec<&str>> = workflow
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("run: cargo mutants "))
+        .map(|command| command.split_whitespace().collect())
+        .collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert!(
+        runs.iter()
+            .all(|words| words.windows(2).any(|pair| pair == ["--timeout", "900"])),
+        "{runs:?}"
+    );
+}
