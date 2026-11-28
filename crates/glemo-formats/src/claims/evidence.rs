@@ -293,6 +293,8 @@ fn attestor_set_violation(mode: AttestationMode, attestors: &[Attestor]) -> Opti
                 (AttestorRole::K, AttestorRole::T) | (AttestorRole::T, AttestorRole::K)
             ) {
                 Some("a two-attestor set is exactly one K and one T")
+            } else if first.tee.platform == "none" || second.tee.platform == "none" {
+                Some("both attestors of a two-attestor set run in a trusted execution environment")
             } else if first.operator == second.operator {
                 Some("the two attestors must have different operators")
             } else if first.tee.platform == second.tee.platform {

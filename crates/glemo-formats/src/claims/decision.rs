@@ -44,8 +44,8 @@ pub struct PolicyModel {
 /// The `decision` claim (profile section 2.5.3).
 ///
 /// The decider's signature is only modelled here. `mode`, `signed_by` and `signature` are optional because step 4b of
-/// profile section 3.2 reports their absence under its own codes, and an authorization receipt, whose decision is the
-/// issuer's, carries none of them.
+/// profile section 3.2 reports their absence under its own codes. `mode` is required in a decision receipt and
+/// forbidden in an authorization receipt, whose decision is the issuer's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Decision {
@@ -57,7 +57,7 @@ pub struct Decision {
     pub evaluated_at: u64,
     /// The channel for human review, if any.
     pub human_review: Option<HumanReview>,
-    /// Who asserts the decision; required in a `decision` receipt.
+    /// Who asserts the decision; required in a `decision` receipt and absent from an `authorization` receipt.
     pub mode: Option<DecisionMode>,
     /// The `kid` of the decider's key.
     pub signed_by: Option<String>,
@@ -182,10 +182,17 @@ impl Ctx {
         let mode_reader = |ctx: &mut Self, value: &Value, at: &At<'_>| {
             ctx.choice(value, at, DecisionMode::from_text)
         };
-        let mode = if kind == Some(Kind::Decision) {
-            self.field(members, "mode", at, mode_reader).map(Some)
-        } else {
-            self.optional(members, "mode", at, mode_reader)
+        let mode = match kind {
+            Some(Kind::Decision) => self.field(members, "mode", at, mode_reader).map(Some),
+            Some(Kind::Authorization) => {
+                if members.contains_key("mode") {
+                    self.schema(&at.key("mode"), "belongs to decision receipts only");
+                    None
+                } else {
+                    Some(None)
+                }
+            }
+            _ => self.optional(members, "mode", at, mode_reader),
         };
         let signed_by = self.optional(members, "signed_by", at, Self::kid);
         let signature = self.optional(members, "signature", at, Self::decision_signature);
