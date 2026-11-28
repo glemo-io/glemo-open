@@ -367,8 +367,9 @@ fn root_kids(bundle: &TrustBundle) -> BTreeSet<&str> {
 /// Checks the signatures of a bundle against one or two sets of root keys.
 ///
 /// Each set that is given must have signed: at least one valid ES256 and one valid ML-DSA-65 signature are by its keys.
-/// Every signature is verified, each is by a distinct key, and one by a key of either set may be extra. With `strict`,
-/// a signature by a key of none of the sets is an error; without it such a signature is ignored.
+/// Every signature is verified and each is by a distinct key. Any number of signatures beyond the ones each set needs
+/// is allowed, so long as each is by a distinct key of either set. With `strict`, a signature by a key of none of the
+/// sets is an error; without it such a signature is ignored.
 fn verify_roots(
     envelope: &BundleEnvelope,
     sets: &[&TrustBundle],
