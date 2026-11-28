@@ -5,7 +5,8 @@ extern crate alloc;
 
 use alloc::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn read(path: &str) -> String {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -131,4 +132,107 @@ fn every_fuzz_command_names_the_same_dated_nightly() {
         .map(|c| if c.is_ascii_digit() { 'd' } else { c })
         .collect();
     assert_eq!(shape, "dddd-dd-dd", "{toolchain}");
+}
+
+fn dco_script() -> String {
+    let ci = read(".github/workflows/ci.yml");
+    let job = &ci[ci.find("\n  dco:\n").expect("the dco job")..];
+    let start = job.find("        run: |\n").expect("the script of the dco job");
+    job[start + "        run: |\n".len()..]
+        .lines()
+        .take_while(|line| line.is_empty() || line.starts_with("          "))
+        .map(|line| line.get(10..).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn git(dir: &Path, args: &[&str], author: Option<(&str, &str)>) -> String {
+    let mut command = Command::new("git");
+    command
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_COMMITTER_NAME", "Committer")
+        .env("GIT_COMMITTER_EMAIL", "committer@example.test");
+    if let Some((name, email)) = author {
+        command
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email);
+    }
+    let output = command.args(args).output().expect("git starts");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .trim()
+        .to_owned()
+}
+
+fn commit(dir: &Path, author: (&str, &str), message: &str) -> String {
+    git(
+        dir,
+        &["commit", "--allow-empty", "--quiet", "--message", message],
+        Some(author),
+    );
+    git(dir, &["rev-parse", "HEAD"], None)
+}
+
+fn dco(dir: &Path, base: &str, head: &str) -> (i32, String) {
+    let output = Command::new("bash")
+        .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
+        .arg(dco_script())
+        .current_dir(dir)
+        .env("EVENT", "pull_request")
+        .env("BASE", base)
+        .env("HEAD", head)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("bash starts");
+    (
+        output.status.code().expect("the script exited by itself"),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn the_dco_check_exempts_the_dependabot_identity_and_no_other_bot_name() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dco");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("the old scratch directory is removed");
+    }
+    fs::create_dir_all(&dir).expect("a scratch directory");
+    git(&dir, &["init", "--quiet"], None);
+    let human = ("Ada Lovelace", "ada@example.test");
+    let sign_off = "Signed-off-by: Ada Lovelace <ada@example.test>";
+    let base = commit(&dir, human, &format!("chore: base\n\n{sign_off}"));
+    let dependabot = commit(
+        &dir,
+        (
+            "dependabot[bot]",
+            "49699333+dependabot[bot]@users.noreply.github.com",
+        ),
+        "chore(deps): bump a crate",
+    );
+    assert_eq!(dco(&dir, &base, &dependabot), (0, String::new()));
+    let signed = commit(&dir, human, &format!("fix: a change\n\n{sign_off}"));
+    assert_eq!(dco(&dir, &dependabot, &signed), (0, String::new()));
+    let impostor = commit(
+        &dir,
+        ("Mallory [bot]", "mallory@example.test"),
+        "feat: no sign-off",
+    );
+    let (status, out) = dco(&dir, &signed, &impostor);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.contains(&impostor), "{out}");
+    let renamed = commit(
+        &dir,
+        ("dependabot[bot]", "mallory@example.test"),
+        "feat: no sign-off",
+    );
+    let (status, out) = dco(&dir, &impostor, &renamed);
+    assert_eq!(status, 1, "{out}");
 }
