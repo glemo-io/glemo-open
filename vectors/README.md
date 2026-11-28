@@ -1,6 +1,6 @@
 # Glemo conformance vectors
 
-Test vectors for the Glemo Receipt Profile and its verifier, in the layout of section 6.6 of the profile. Any implementation can run them.
+Test vectors for the Glemo Receipt Profile and its verifier, in the layout of section 6.6 of the profile, except that the canonicalization vectors TV-C and the trust bundle vectors TV-K keep their own `expected/` files, described below. Any implementation can run them.
 
 - `MANIFEST.json` lists every vector with the result, the first fatal code, the warnings and the exit code that the profile requires. The expectations are written from the profile text and not copied from the output of a verifier. A vector that this version of the verifier does not yet cover is listed as deferred, with the feature that will cover it.
 - `TV-C` holds the canonicalization vectors C-001 to C-005, `TV-K` the trust bundle vectors K-001 to K-007 and `TV-R` the receipt vectors R-001 to R-047 except R-030 and R-035.
