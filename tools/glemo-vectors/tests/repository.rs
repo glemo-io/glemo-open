@@ -430,3 +430,95 @@ fn contributing_lists_the_commands_of_every_ci_job_in_order() {
         assert_eq!(in_contributing, in_ci, "{name}");
     }
 }
+
+const FUZZ_TARGETS: [&str; 5] = [
+    "disclosures",
+    "envelope",
+    "json_jcs",
+    "trust_bundle",
+    "verify_receipt",
+];
+
+fn seed(tree: &Path) {
+    let output = Command::new("sh")
+        .arg(tree.join("fuzz/seed.sh"))
+        .current_dir(tree)
+        .output()
+        .expect("sh starts");
+    assert!(
+        output.status.success(),
+        "fuzz/seed.sh: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_seed_script_creates_every_directory_the_fuzz_commands_name_in_a_fresh_checkout() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("seed");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("the old scratch directory is removed");
+    }
+    let tree = dir.join("tree");
+    fs::create_dir_all(&tree).expect("a scratch directory");
+    let archive = dir.join("head.tar");
+    git(
+        &root,
+        &[
+            "archive",
+            "--format=tar",
+            "--output",
+            archive.to_str().expect("a UTF-8 path"),
+            "HEAD",
+        ],
+        None,
+    );
+    let status = Command::new("tar")
+        .arg("-xf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&tree)
+        .status()
+        .expect("tar starts");
+    assert!(status.success(), "tar -xf");
+
+    let mut targets: Vec<String> = fs::read_dir(tree.join("fuzz/fuzz_targets"))
+        .expect("fuzz/fuzz_targets")
+        .map(|entry| {
+            let path = entry.expect("a directory entry").path();
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .expect("a UTF-8 file name")
+                .to_owned()
+        })
+        .collect();
+    targets.sort();
+    assert_eq!(targets, FUZZ_TARGETS);
+    assert!(!tree.join("fuzz/corpus").exists());
+    assert!(!tree.join("fuzz/seeds").exists());
+
+    seed(&tree);
+    for target in FUZZ_TARGETS {
+        let seeds = tree.join("fuzz/seeds").join(target);
+        assert!(
+            fs::read_dir(&seeds)
+                .unwrap_or_else(|_| panic!("fuzz/seeds/{target}"))
+                .next()
+                .is_some(),
+            "fuzz/seeds/{target} is empty"
+        );
+        let corpus = tree.join("fuzz/corpus").join(target);
+        assert!(corpus.is_dir(), "fuzz/corpus/{target} does not exist");
+        fs::write(corpus.join("found-earlier"), target).expect("a corpus entry");
+    }
+
+    seed(&tree);
+    for target in FUZZ_TARGETS {
+        let kept = tree.join("fuzz/corpus").join(target).join("found-earlier");
+        assert_eq!(
+            fs::read_to_string(&kept)
+                .unwrap_or_else(|_| panic!("fuzz/corpus/{target} lost an entry")),
+            target
+        );
+    }
+}
