@@ -1,4 +1,5 @@
-//! The check that the `x` of an Ed25519 JWK is a point encoding (RFC 8032 section 5.1.3), against an independent oracle.
+//! The check that the `x` of an Ed25519 JWK is a point encoding (RFC 8032 section 5.1.3) of a point of large order, against
+//! an independent oracle.
 
 mod common;
 
@@ -13,7 +14,7 @@ fn encoding(text: &str) -> [u8; 32] {
 fn the_decoding_agrees_with_the_oracle_on_every_string() {
     let cases = data_json("ed25519/points.json");
     let cases = cases.as_array().expect("an array");
-    assert_eq!(cases.len(), 1224);
+    assert_eq!(cases.len(), 1232);
     let mut valid = 0;
     for case in cases {
         let name = case["name"].as_str().expect("a name");
@@ -22,7 +23,7 @@ fn the_decoding_agrees_with_the_oracle_on_every_string() {
         assert_eq!(is_ed25519_point(&x), expected, "{name}: {}", case["x"]);
         valid += usize::from(expected);
     }
-    assert_eq!(valid, 624);
+    assert_eq!(valid, 620);
 }
 
 #[test]
@@ -45,7 +46,10 @@ fn the_cases_of_the_decoding_rule_are_decided_as_section_5_1_3_says() {
         x[31] = last;
         x
     };
-    assert!(is_ed25519_point(&one(0, 1)), "y = 1, the identity");
+    assert!(
+        !is_ed25519_point(&one(0, 1)),
+        "y = 1, the identity, has order 1"
+    );
     assert!(!is_ed25519_point(&one(0x80, 1)), "x = 0 with the sign bit");
     assert!(!is_ed25519_point(&one(0, 2)), "y = 2 has no x");
     let mut y_equal_p = [0xff; 32];
@@ -53,4 +57,24 @@ fn the_cases_of_the_decoding_rule_are_decided_as_section_5_1_3_says() {
     y_equal_p[31] = 0x7f;
     assert!(!is_ed25519_point(&y_equal_p), "y = p is not canonical");
     assert!(!is_ed25519_point(&[0xff; 32]), "y above p");
+}
+
+#[test]
+fn the_eight_points_of_small_order_are_rejected() {
+    let cases = data_json("ed25519/points.json");
+    let small: Vec<&serde_json::Value> = cases
+        .as_array()
+        .expect("an array")
+        .iter()
+        .filter(|case| {
+            case["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("small order"))
+        })
+        .collect();
+    assert_eq!(small.len(), 8);
+    for case in small {
+        let x = encoding(case["x"].as_str().expect("hexadecimal"));
+        assert!(!is_ed25519_point(&x), "{}", case["name"]);
+    }
 }

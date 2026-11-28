@@ -344,3 +344,151 @@ fn the_committed_vectors_are_the_generated_ones() {
         "files that the emitter does not generate: {extra:?}"
     );
 }
+
+#[test]
+fn every_receipt_vector_has_the_exit_code_of_the_manifest() {
+    let manifest = manifest();
+    let mut checked = 0;
+    for entry in manifest["vectors"].as_array().expect("an array") {
+        if entry["suite"] != "TV-R" || entry.get("deferred").is_some() {
+            continue;
+        }
+        let id = entry["id"].as_str().expect("an id");
+        let path = format!("TV-R/{id}/expected/exit_code");
+        let written = generated()
+            .files()
+            .get(&path)
+            .unwrap_or_else(|| panic!("{path}"));
+        assert_eq!(
+            written.as_slice(),
+            format!("{}\n", entry["exit_code"]).as_bytes(),
+            "{id}"
+        );
+        assert!(
+            !generated()
+                .files()
+                .contains_key(&format!("TV-R/{id}/expected/report.json")),
+            "{id}: the report is frozen with the verifier"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 45);
+}
+
+#[test]
+fn the_authorization_receipt_fixture_is_emitted_outside_the_vector_ids() {
+    for name in ["receipt.json", "trust.json", "pin", "options.json"] {
+        let path = format!("fixtures/authorization-receipt-with-mandate/input/{name}");
+        assert!(generated().files().contains_key(&path), "{path}");
+    }
+    assert!(
+        generated()
+            .files()
+            .contains_key("fixtures/authorization-receipt-with-mandate/README.md")
+    );
+    assert!(OWNED.contains(&"fixtures"));
+    let listed = manifest();
+    assert!(
+        listed["vectors"]
+            .as_array()
+            .expect("an array")
+            .iter()
+            .all(|entry| entry["id"] != "fixtures/authorization-receipt-with-mandate"),
+        "a fixture is not a vector"
+    );
+}
+
+#[cfg(unix)]
+mod symlinks {
+    use super::{dir_tree_hash, generated, scratch};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(dir).expect("a directory") {
+            let entry = entry.expect("an entry");
+            files.push((
+                entry.file_name().to_string_lossy().into_owned(),
+                fs::read(entry.path()).unwrap_or_default(),
+            ));
+        }
+        files.sort();
+        files
+    }
+
+    fn write_over(out: &Path) {
+        generated().write(out).expect("the corpus is written");
+        assert_eq!(
+            dir_tree_hash(out).expect("the tree"),
+            generated().tree_hash(),
+            "the tree under {out:?} is the corpus"
+        );
+        for owned in glemo_vectors::OWNED {
+            let meta = fs::symlink_metadata(out.join(owned)).expect("an owned path");
+            assert!(!meta.file_type().is_symlink(), "{owned} is not a link");
+        }
+    }
+
+    #[test]
+    fn a_dangling_symlink_is_replaced_and_its_target_is_never_created() {
+        let base = scratch("dangling");
+        let (out, elsewhere) = (base.join("out"), base.join("elsewhere"));
+        fs::create_dir_all(&out).expect("out");
+        fs::create_dir_all(&elsewhere).expect("elsewhere");
+        for (name, target) in [
+            ("README.md", "readme-target"),
+            ("MANIFEST.json", "manifest-target"),
+            ("TV-R", "vector-dir-target"),
+        ] {
+            symlink(elsewhere.join(target), out.join(name)).expect("a symlink");
+        }
+        write_over(&out);
+        assert!(
+            snapshot(&elsewhere).is_empty(),
+            "nothing was written outside"
+        );
+    }
+
+    #[test]
+    fn a_live_symlink_is_replaced_and_its_target_is_left_alone() {
+        let base = scratch("live");
+        let (out, elsewhere) = (base.join("out"), base.join("elsewhere"));
+        fs::create_dir_all(&out).expect("out");
+        fs::create_dir_all(elsewhere.join("vectors/R-001")).expect("a directory");
+        fs::write(elsewhere.join("readme.md"), "kept").expect("a file");
+        fs::write(elsewhere.join("manifest.json"), "kept").expect("a file");
+        fs::write(elsewhere.join("vectors/R-001/README.md"), "kept").expect("a file");
+        symlink(elsewhere.join("readme.md"), out.join("README.md")).expect("a symlink");
+        symlink(elsewhere.join("manifest.json"), out.join("MANIFEST.json")).expect("a symlink");
+        symlink(elsewhere.join("vectors"), out.join("TV-R")).expect("a symlink");
+        let before = (
+            snapshot(&elsewhere),
+            snapshot(&elsewhere.join("vectors")),
+            snapshot(&elsewhere.join("vectors/R-001")),
+        );
+        write_over(&out);
+        let after = (
+            snapshot(&elsewhere),
+            snapshot(&elsewhere.join("vectors")),
+            snapshot(&elsewhere.join("vectors/R-001")),
+        );
+        assert_eq!(before, after, "the targets are untouched");
+    }
+
+    #[test]
+    fn a_symlink_inside_an_owned_directory_is_removed_without_following_it() {
+        let base = scratch("inside");
+        let (out, elsewhere) = (base.join("out"), base.join("elsewhere"));
+        fs::create_dir_all(out.join("TV-R")).expect("out");
+        fs::create_dir_all(&elsewhere).expect("elsewhere");
+        fs::write(elsewhere.join("keep.txt"), "kept").expect("a file");
+        symlink(&elsewhere, out.join("TV-R/R-001")).expect("a symlink");
+        write_over(&out);
+        assert_eq!(
+            snapshot(&elsewhere),
+            vec![("keep.txt".to_owned(), b"kept".to_vec())]
+        );
+    }
+}

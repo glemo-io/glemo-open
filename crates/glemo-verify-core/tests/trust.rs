@@ -1523,6 +1523,28 @@ fn an_ed25519_entry_is_validated_even_though_no_backend_loads_it() {
             "/issuers/0/keys/0/jwk",
         ),
         (
+            "an x that is the identity, a point of order 1",
+            ed25519(7, |jwk, kid| {
+                let mut x = [0u8; 32];
+                x[0] = 1;
+                jwk["x"] = b64(&x).into();
+                *kid = eddsa_thumbprint(&x).into();
+            }),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "an x that is a point of order 8",
+            ed25519(7, |jwk, kid| {
+                let x =
+                    common::hex("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a");
+                jwk["x"] = b64(&x).into();
+                *kid = eddsa_thumbprint(&x.try_into().expect("32 bytes")).into();
+            }),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
             "an x whose y is not below the field prime",
             ed25519(7, |jwk, kid| {
                 let x = [0xff; 32];

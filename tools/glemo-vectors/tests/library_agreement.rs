@@ -3,7 +3,7 @@
 //!
 //! The expectations are the ones in `MANIFEST.json`, which were written from the profile text. This file walks steps 1
 //! to 7 and 15 of section 3.2 with the parsers and the signature backends that exist, collects every fatal check
-//! instead of stopping at the first, and compares the set with the manifest. It does not produce expectations, and it
+//! instead of stopping at the first, and compares the whole list, repeats included, with the manifest. It does not produce expectations, and it
 //! is not the verifier.
 
 #![allow(
@@ -29,10 +29,16 @@ fn generated() -> &'static Corpus {
     &CORPUS
 }
 
+/// A file of the inputs of a vector, named by its id or, for a fixture, by its directory.
 fn file(id: &str, name: &str) -> Option<&'static [u8]> {
+    let dir = if id.contains('/') {
+        id.to_owned()
+    } else {
+        format!("TV-R/{id}")
+    };
     generated()
         .files()
-        .get(&format!("TV-R/{id}/input/{name}"))
+        .get(&format!("{dir}/input/{name}"))
         .map(Vec::as_slice)
 }
 
@@ -51,14 +57,14 @@ fn canonical(value: &Value) -> Vec<u8> {
 
 #[derive(Default, Debug)]
 struct Run {
-    fatal: BTreeSet<String>,
+    fatal: Vec<String>,
     warnings: BTreeSet<String>,
     asserted_by: Option<String>,
 }
 
 impl Run {
     fn fail(&mut self, code: &str) {
-        self.fatal.insert(code.to_owned());
+        self.fatal.push(code.to_owned());
     }
 
     fn warn(&mut self, code: &str) {
@@ -214,9 +220,7 @@ fn run(id: &str) -> Run {
         if matched.is_some() {
             cosigner_signatures.push(extra);
         } else {
-            // The vector list gives E_SIG_POLICY_UNMET for a signature the policy does not list (R-047); the
-            // algorithm text of step 4 names E_SIG_UNEXPECTED for it.
-            run.fail("E_SIG_POLICY_UNMET");
+            run.fail("E_SIG_UNEXPECTED");
         }
     }
     for cosigner in cosigners {
@@ -404,8 +408,8 @@ fn every_receipt_vector_fails_exactly_the_check_it_names() {
         match entry["code"].as_str() {
             Some(code) => assert_eq!(
                 found.fatal,
-                BTreeSet::from([code.to_owned()]),
-                "{id}: the fatal checks"
+                vec![code.to_owned()],
+                "{id}: the fatal checks, in order and with repeats"
             ),
             None => assert!(found.fatal.is_empty(), "{id}: {:?}", found.fatal),
         }
@@ -559,4 +563,40 @@ fn every_disclosure_of_every_receipt_hashes_to_one_digest_of_its_payload() {
             );
         }
     }
+}
+
+const AUTHORIZATION: &str = "fixtures/authorization-receipt-with-mandate";
+
+#[test]
+fn the_authorization_receipt_fixture_is_valid_with_its_mandate() {
+    let receipt = file(AUTHORIZATION, "receipt.json").expect("the fixture receipt");
+    let envelope = Envelope::parse(receipt).expect("steps 1 and 2");
+    let parsed = jcs::parse_canonical(envelope.payload()).expect("a canonical payload");
+    let claims = Claims::from_value(&parsed).unwrap_or_else(|findings| panic!("{findings:?}"));
+    assert!(claims.mandate.is_some());
+    assert!(claims.decision.mode.is_none());
+    assert!(claims.decision.signed_by.is_none());
+    assert!(claims.decision.signature.is_none());
+    assert!(claims.sig_policy.decision_signer.is_none());
+    let found = run(AUTHORIZATION);
+    assert!(found.fatal.is_empty(), "{:?}", found.fatal);
+    assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    assert_eq!(found.asserted_by, None);
+}
+
+#[test]
+fn r_020_is_the_authorization_fixture_without_its_mandate() {
+    let claims = |dir: &str| -> Value {
+        let object: Value =
+            serde_json::from_slice(file(dir, "receipt.json").expect("a receipt")).expect("JSON");
+        serde_json::from_slice(&decode(object["payload"].as_str().expect("payload")))
+            .expect("claims")
+    };
+    let mut fixture = claims(AUTHORIZATION);
+    fixture
+        .as_object_mut()
+        .expect("an object")
+        .remove("mandate")
+        .expect("a mandate");
+    assert_eq!(claims("R-020"), fixture);
 }
