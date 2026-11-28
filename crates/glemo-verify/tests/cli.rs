@@ -269,7 +269,9 @@ fn exit_4_bad_trust_bundle() {
     args[3] = garbage.into();
     assert_eq!(code(&run(&args)), 4, "a file that is not a bundle");
 
-    let output = run(with(&case, &["--now", "1900000000"]));
+    let mut args = case.args();
+    args[7] = "1900000000".into();
+    let output = run(&args);
     assert_eq!(code(&output), 4, "an expired bundle in operational mode");
     let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
     assert_eq!(report["result"], "invalid");
