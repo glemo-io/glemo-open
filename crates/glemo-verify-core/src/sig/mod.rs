@@ -3,13 +3,16 @@
 //! A [`PublicKey`] is built from a JWK ([`PublicKey::from_jwk`]), bound to the protected header of a signature
 //! ([`PublicKey::check_header`]) and used by the [`SignatureBackend`] of its algorithm.
 
+mod ed25519;
 mod error;
 mod es256;
 mod jwk;
 mod mldsa65;
 
+pub use ed25519::is_ed25519_point;
 pub use error::SigError;
 pub use es256::Es256;
+pub(crate) use jwk::check_declared;
 pub use jwk::{PublicKey, thumbprint};
 pub use mldsa65::MlDsa65;
 

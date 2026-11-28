@@ -75,16 +75,7 @@ impl PublicKey {
             "AKP" => akp(members)?,
             _ => return Err(SigError::KeyUnsupported),
         };
-        check_use(members)?;
-        match members.get("kid") {
-            None => {}
-            Some(Value::String(kid)) => {
-                if base64url::decode(kid).as_deref() != Ok(key.thumbprint.as_slice()) {
-                    return Err(SigError::KidMismatch);
-                }
-            }
-            Some(_) => return Err(SigError::KeyMalformed),
-        }
+        check_declared(members, &key.thumbprint)?;
         Ok(key)
     }
 
@@ -192,6 +183,29 @@ fn reject_private(members: &BTreeMap<String, Value>, name: &str) -> Result<(), S
         Err(SigError::KeyPrivate)
     } else {
         Ok(())
+    }
+}
+
+/// The members of a JWK that declare how the key may be used and what it is called: `use`, `key_ops` and `kid`.
+///
+/// `use` must be `sig`, `key_ops` must contain `verify` and no value twice, and a `kid` must be the base64url of
+/// `thumbprint`, when present. The checks do not depend on the key type, so a key of an algorithm that has no backend
+/// here is held to the same rules.
+pub(crate) fn check_declared(
+    members: &BTreeMap<String, Value>,
+    thumbprint: &[u8; 32],
+) -> Result<(), SigError> {
+    check_use(members)?;
+    match members.get("kid") {
+        None => Ok(()),
+        Some(Value::String(kid)) => {
+            if base64url::decode(kid).as_deref() == Ok(thumbprint.as_slice()) {
+                Ok(())
+            } else {
+                Err(SigError::KidMismatch)
+            }
+        }
+        Some(_) => Err(SigError::KeyMalformed),
     }
 }
 

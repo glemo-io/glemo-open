@@ -9,7 +9,10 @@
 //! of an algorithm this verifier does not implement, `EdDSA` or one that a later minor version adds, is listed without
 //! being loaded, and only what depends on that key fails.
 
-use crate::sig::{Es256, MlDsa65, PublicKey, SigError, SignatureBackend, thumbprint};
+use crate::sig::{
+    Es256, MlDsa65, PublicKey, SigError, SignatureBackend, check_declared, is_ed25519_point,
+    thumbprint,
+};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -510,8 +513,9 @@ fn load_keys(claims: &BundleClaims) -> Result<BTreeMap<String, PublicKey>, Trust
 
 /// Loads the key of an entry, or checks the entry without loading it.
 ///
-/// An ES256 or ML-DSA-65 key is loaded. An `EdDSA` key has no backend here, but its entry is checked against the
-/// members and thumbprint that RFC 8037 and RFC 7638 fix, so a verifier that implements it later accepts the same
+/// An ES256 or ML-DSA-65 key is loaded. An `EdDSA` key has no backend here, but its entry gets the checks of the other
+/// keys that need no backend: the members and the point that RFC 8037 and RFC 8032 fix, the thumbprint of RFC 7638 and
+/// the `use`, `key_ops` and `kid` rules of a JWK. A verifier that implements the algorithm later accepts the same
 /// bundles. An entry of any other algorithm, one that a later minor version adds, is kept as written.
 fn load_entry(
     at: &str,
@@ -554,11 +558,23 @@ fn check_ed25519(at: &str, kid: &str, jwk: &Value) -> Result<(), TrustError> {
         ));
     }
     let x = text("x").ok_or_else(malformed)?;
-    if base64url::decode(x).map_or(true, |bytes| bytes.len() != 32) {
+    let point = base64url::decode(x)
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or_else(malformed)?;
+    if !is_ed25519_point(&point) {
         return Err(malformed());
     }
     let canonical = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#);
-    if base64url::decode(kid).as_deref() != Ok(Sha256::digest(canonical.as_bytes()).as_slice()) {
+    let thumbprint: [u8; 32] = Sha256::digest(canonical.as_bytes()).into();
+    check_declared(members, &thumbprint).map_err(|error| {
+        TrustError::new(
+            error.code(),
+            format!("{at}/jwk"),
+            "the jwk declares a use, key_ops or kid that does not fit a verification key",
+        )
+    })?;
+    if base64url::decode(kid).as_deref() != Ok(thumbprint.as_slice()) {
         return Err(TrustError::new(
             Code::KeyUnknown,
             format!("{at}/kid"),
