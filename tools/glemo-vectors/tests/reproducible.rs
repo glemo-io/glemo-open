@@ -185,6 +185,33 @@ fn generation_creates_the_output_directory_and_its_parents_and_writes_only_the_c
     assert_eq!(written, expected, "every file is the generated one");
 }
 
+#[cfg(unix)]
+#[test]
+fn generation_creates_the_output_directory_and_every_directory_inside_it_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = scratch("owner-only");
+    let out = base.join("parent/out");
+    generated().write(&out).expect("the corpus is written");
+    let mut checked = 0;
+    for (path, _) in tree(&out) {
+        let Some(relative) = path.strip_suffix('/') else {
+            continue;
+        };
+        let dir = if relative.is_empty() {
+            out.clone()
+        } else {
+            out.join(relative)
+        };
+        let mode = fs::symlink_metadata(&dir)
+            .expect("a directory")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "{} is owner-only", dir.display());
+        checked += 1;
+    }
+    assert!(checked > 100, "the output and its subdirectories: {checked}");
+}
+
 #[test]
 fn generation_refuses_an_existing_directory() {
     let base = scratch("refuse-dir");
