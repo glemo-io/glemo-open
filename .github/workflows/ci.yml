@@ -117,12 +117,10 @@ jobs:
         env:
           KANI_VERSION: 0.68.0
       - name: Prove the decoders of fixed-size values in glemo-formats
-        run: cargo kani -p glemo-formats -j 4
+        run: cargo kani -p glemo-formats -j 4 --output-format=terse
       - name: Prove the decoders of fixed-size values in glemo-verify-core
         # cpufeatures reads CPUID with inline assembly, which Kani cannot model, unless cfg(miri) is set.
-        env:
-          RUSTFLAGS: --cfg miri
-        run: cargo kani -p glemo-verify-core -j 4
+        run: RUSTFLAGS="--cfg miri" cargo kani -p glemo-verify-core -j 4 --output-format=terse
 
   fuzz-smoke:
     name: Fuzz smoke (${{ matrix.target }})

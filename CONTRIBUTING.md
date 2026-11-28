@@ -88,14 +88,14 @@ fuzz/seed.sh
 cargo +nightly-2026-11-27 fuzz run verify_receipt fuzz/corpus/verify_receipt fuzz/seeds/verify_receipt -- -max_total_time=60
 
 cargo install --locked --version 0.68.0 kani-verifier && cargo kani setup
-cargo kani -p glemo-formats
-cargo kani -p glemo-verify-core
+cargo kani -p glemo-formats -j 4 --output-format=terse
+RUSTFLAGS="--cfg miri" cargo kani -p glemo-verify-core -j 4 --output-format=terse
 
 cargo install --locked --version 27.1.0 cargo-mutants
 cargo mutants --package glemo-formats --package glemo-verify-core --jobs 8 --output /var/tmp/mutants
 ```
 
-A crash found by a fuzz target is fixed with a regression test and its reproducer committed. A mutant that survives in the signature backends, receipt verification, disclosures, trust bundles or claims validation needs a test that fails on it; one that cannot be killed is listed in `.cargo/mutants.toml` with the reason it is equivalent. Large builds go to a disk, not to a RAM-backed `/tmp`: set `CARGO_TARGET_DIR` and `TMPDIR`.
+A crash found by a fuzz target is fixed with a regression test and its reproducer committed. A mutant that survives in the signature backends, receipt verification, disclosures, trust bundles or claims validation needs a test that fails on it; one that cannot be killed is named in `mutants-equivalent.md` with the reason no test can kill it, and left out by a pattern in `exclude_re` of `.cargo/mutants.toml` that matches that name alone; `tools/glemo-vectors/tests/repository.rs` fails when the two files disagree. Large builds go to a disk, not to a RAM-backed `/tmp`: set `CARGO_TARGET_DIR` and `TMPDIR`.
 
 The test `no_network_syscalls` of `glemo-verify` runs the binary in a network namespace that has no interface but loopback, with `unshare -n` or, without privileges, `unshare -Urn`. It fails if neither works, because then nothing shows that the binary needs no network. On Ubuntu 24.04 an AppArmor setting forbids unprivileged user namespaces; allow them with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, which CI does before it runs the tests. A developer whose machine cannot create a namespace at all may set `GLEMO_ALLOW_MISSING_NETWORK_SANDBOX=1` to skip that one test; CI never sets it. Tests never run `sudo`.
 
