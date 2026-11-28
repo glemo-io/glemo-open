@@ -9,6 +9,6 @@ Every signature in the vectors is made with a key from this list. The keys are p
 
 `jwk` is the public key as the trust bundles carry it and `kid` is its RFC 7638 thumbprint with SHA-256. For an ML-DSA-65 key (`kty` `AKP`) the thumbprint covers `alg`, `kty` and `pub`, as RFC 9964 says.
 
-`cargo run -p glemo-vectors -- generate --out vectors` rewrites the directory.
+`../README.md` says how to check the directory and how to regenerate it.
 
 Licence: CC0-1.0.

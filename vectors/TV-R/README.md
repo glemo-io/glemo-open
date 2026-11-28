@@ -8,6 +8,6 @@ Every negative vector fails the one check that it names and is otherwise well-fo
 
 The issuer keys are valid from 2026-10-02 to 2027-11-01 and every receipt is issued at 2026-11-01 12:00:00 UTC; the clock of a vector is in its `input/options.json`.
 
-`cargo run -p glemo-vectors -- generate --out vectors` rewrites the directory, byte for byte.
+Regenerating gives the same bytes; `../README.md` says how to check the directory and how to regenerate it.
 
 Licence: CC0-1.0.

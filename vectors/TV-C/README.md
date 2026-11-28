@@ -4,6 +4,6 @@ Vectors C-001 to C-005 exercise strict JSON parsing and RFC 8785 canonicalizatio
 
 The vectors test the canonicalization functions, not a command, so their manifest entries have no exit code.
 
-`cargo run -p glemo-vectors -- generate --out vectors` rewrites the directory.
+`../README.md` says how to check the directory and how to regenerate it.
 
 Licence: CC0-1.0.

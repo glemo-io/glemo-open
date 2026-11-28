@@ -61,7 +61,7 @@ const VECTORS: [Vector; 5] = [
     },
 ];
 
-const README: &str = "# TV-C: canonicalization vectors\n\nVectors C-001 to C-005 exercise strict JSON parsing and RFC 8785 canonicalization. Each vector has `input/payload.json`, `expected/` and a `README.md`, and an entry in `../MANIFEST.json`. Accepted payloads carry `expected/canonical.json`; rejected payloads carry `expected/error` with the profile error code.\n\nThe vectors test the canonicalization functions, not a command, so their manifest entries have no exit code.\n\n`cargo run -p glemo-vectors -- generate --out vectors` rewrites the directory.\n\nLicence: CC0-1.0.\n";
+const README: &str = "# TV-C: canonicalization vectors\n\nVectors C-001 to C-005 exercise strict JSON parsing and RFC 8785 canonicalization. Each vector has `input/payload.json`, `expected/` and a `README.md`, and an entry in `../MANIFEST.json`. Accepted payloads carry `expected/canonical.json`; rejected payloads carry `expected/error` with the profile error code.\n\nThe vectors test the canonicalization functions, not a command, so their manifest entries have no exit code.\n\n`../README.md` says how to check the directory and how to regenerate it.\n\nLicence: CC0-1.0.\n";
 
 pub(crate) fn add(corpus: &mut Corpus, entries: &mut Vec<Entry>) {
     corpus.insert("TV-C/README.md", README);

@@ -8,8 +8,21 @@ Test vectors for the Glemo Receipt Profile and its verifier, in the layout of se
 - `keys` publishes every test key by label, seed and public JWK. The keys are public and never production keys.
 - `fixtures` holds receipts that are not vectors of the profile's list but that the tests use, such as the authorization receipt with its mandate that R-020 leaves out.
 
-Signatures are real: ES256 follows RFC 6979 with a low `s` and ML-DSA-65 is deterministic, so regenerating gives the same bytes. `cargo run -p glemo-vectors -- generate --out vectors` rewrites everything except this licence file, and a test fails if what is committed differs from what it writes.
+Signatures are real: ES256 follows RFC 6979 with a low `s` and ML-DSA-65 is deterministic, so regenerating gives the same bytes.
 
-The emitter builds the corpus in a private staging directory inside the output directory and moves it into place by rename, so a link planted in the output directory is never written through, and it refuses an output directory that is itself a symbolic link unless `--resolve-out-link` is passed. Only the last component of the path is checked: on macOS `/tmp` is a link to `/private/tmp`, so `--out /tmp/vectors` works as it is and `--out /tmp` needs the flag. `glemo-vectors --help` says the same.
+`cargo run -p glemo-vectors -- check --against vectors` builds the corpus in memory and compares it byte for byte with the emitter's entries here (everything except `LICENSE`), reporting the first file that differs, is missing or is not generated. It writes nothing, and the test suite runs the same comparison.
+
+`generate --out <dir>` writes only into a directory that it creates: it fails, writing nothing, if anything already exists at `<dir>`, even a symbolic link, and it never replaces a file in place. To regenerate this directory after changing the emitter, run from the root of the repository, where `target/vectors-new` does not exist:
+
+```sh
+cargo run -p glemo-vectors -- generate --out target/vectors-new
+diff -r vectors target/vectors-new
+rm -r vectors/README.md vectors/MANIFEST.json vectors/TV-C vectors/TV-K vectors/TV-R vectors/fixtures vectors/keys
+mv target/vectors-new/* vectors/
+rmdir target/vectors-new
+cargo run -p glemo-vectors -- check --against vectors
+```
+
+Review the diff before replacing anything: besides the intended change it should show only that `LICENSE` is in `vectors` alone. The `rm` and `mv` steps keep `LICENSE`. `glemo-vectors --help` says the same.
 
 Licence: CC0-1.0, see `LICENSE`.
