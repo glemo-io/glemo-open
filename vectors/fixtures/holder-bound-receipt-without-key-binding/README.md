@@ -1,4 +1,4 @@
-# holder-bound-receipt
+# holder-bound-receipt-without-key-binding
 
 A fixture of the key binding rule of step 9 of the receipt verification, not a vector of the profile's list.
 

@@ -1040,7 +1040,7 @@ fn add_disclosure_fixtures(corpus: &mut Corpus, keys: &Keys) {
 
 const HOLDER_BOUND_FIXTURES: [(&str, bool, &str); 2] = [
     (
-        "holder-bound-receipt",
+        "holder-bound-receipt-without-key-binding",
         false,
         "The receipt carries `cnf`, a binding to a holder key, and no key-binding JWT is given. Step 9 of section 3.2 rejects it with `E_KB_REQUIRED` and the exit code is 1.",
     ),
