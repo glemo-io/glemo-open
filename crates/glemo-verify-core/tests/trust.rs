@@ -6,8 +6,8 @@
 mod common;
 
 use common::bundle::{
-    CANDIDATE_IAT, CURRENT_IAT, CURRENT_VERSION, LIFETIME, NOW, Roots, Sig, Signer, TYP, current,
-    envelope, payload, payload_hash, signed,
+    CANDIDATE_IAT, CURRENT_IAT, CURRENT_VERSION, LIFETIME, NOW, Roots, Sig, Signer, TYP, canonical,
+    current, envelope, payload, payload_hash, signed,
 };
 use common::{b64, b64_decode, order_minus, rs};
 use glemo_formats::Code;
@@ -18,6 +18,7 @@ use glemo_verify_core::sig::{Es256, SigError, SignatureBackend};
 use glemo_verify_core::trust::{TrustBundle, TrustError};
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
 fn held() -> &'static TrustBundle {
@@ -946,9 +947,15 @@ fn a_single_changed_byte_never_yields_a_bundle() {
     }
 }
 
+/// The RFC 7638 thumbprint of the Ed25519 key whose `x` is 32 bytes of `n` (RFC 8037 section 2).
+fn eddsa_kid(n: u8) -> String {
+    let canonical = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#, b64(&[n; 32]));
+    b64(&Sha256::digest(canonical.as_bytes()))
+}
+
 fn eddsa_entry(n: u8) -> Value {
     json!({
-        "kid": b64(&[n; 32]),
+        "kid": eddsa_kid(n),
         "alg": "EdDSA",
         "jwk": {"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "x": b64(&[n; 32])},
         "nbf": CANDIDATE_IAT - 86_400,
@@ -990,14 +997,14 @@ fn a_key_of_an_algorithm_this_verifier_does_not_implement_does_not_reject_the_bu
 
     for (found, kid) in [
         (
-            bundle.issuer_key("https://issuer.glemo.io", &b64(&[42; 32])),
+            bundle.issuer_key("https://issuer.glemo.io", &eddsa_kid(42)),
             42,
         ),
         (
-            bundle.issuer_key("https://tenant.glemo.io", &b64(&[43; 32])),
+            bundle.issuer_key("https://tenant.glemo.io", &eddsa_kid(43)),
             43,
         ),
-        (bundle.decider_key("operator-bank-a", &b64(&[44; 32])), 44),
+        (bundle.decider_key("operator-bank-a", &eddsa_kid(44)), 44),
     ] {
         let found = found.unwrap_or_else(|| panic!("the entry {kid} is kept"));
         assert_eq!(found.entry.alg, Extensible::Known(Alg::EdDsa));
@@ -1006,7 +1013,7 @@ fn a_key_of_an_algorithm_this_verifier_does_not_implement_does_not_reject_the_bu
         assert_eq!(error.code(), Code::KeyUnknown);
     }
     let attestor = bundle
-        .attestor_key(&b64(&[45; 32]))
+        .attestor_key(&eddsa_kid(45))
         .expect("the attestor is kept");
     assert_eq!(
         attestor.key().expect_err("no key is loaded").code(),
@@ -1049,7 +1056,7 @@ fn a_later_minor_may_list_algorithms_and_roles_this_verifier_does_not_know() {
     payload["quorum"] = json!({"of": 3});
     let bundle = verify(&signed(&payload, &roots)).expect("a bundle of a later minor");
     let found = bundle
-        .issuer_key("https://issuer.glemo.io", &b64(&[42; 32]))
+        .issuer_key("https://issuer.glemo.io", &eddsa_kid(42))
         .expect("the entry is kept");
     assert_eq!(found.entry.alg, Extensible::Other("ML-DSA-87".into()));
     assert_eq!(
@@ -1115,6 +1122,352 @@ fn deciders_are_optional() {
             .is_none()
     );
     assert!(bundle.claims().deciders.is_empty());
+}
+
+/// The root keys of the matrix: indexes 0 to 2 are ES256, 3 to 5 are ML-DSA-65.
+fn matrix_signers() -> Vec<Signer> {
+    (1..=3)
+        .map(|n| Signer::es256(&format!("matrix/es/{n}")))
+        .chain((1..=3).map(|n| Signer::ml_dsa(&format!("matrix/ml/{n}"))))
+        .collect()
+}
+
+fn root_keys_of(signers: &[Signer], set: &[usize]) -> Value {
+    Value::Array(set.iter().map(|index| signers[*index].root()).collect())
+}
+
+/// Whether a signer set covers a root set: some ES256 and some ML-DSA-65 key of the set signed.
+fn covers(set: &[usize], signed_by: &[usize]) -> bool {
+    let by_set = |range: core::ops::Range<usize>| {
+        signed_by
+            .iter()
+            .any(|index| set.contains(index) && range.contains(index))
+    };
+    by_set(0..3) && by_set(3..6)
+}
+
+/// The rule of profile section 3.3.2 and TUF 5.3.4, written without reference to the implementation.
+fn expected_outcome(held: &[usize], candidate: &[usize], signed_by: &[usize]) -> Option<Code> {
+    if signed_by
+        .iter()
+        .any(|index| !held.contains(index) && !candidate.contains(index))
+    {
+        return Some(Code::KeyUnknown);
+    }
+    let mut sets = vec![held];
+    if held != candidate {
+        sets.push(candidate);
+    }
+    for set in sets {
+        if !signed_by.iter().any(|index| set.contains(index)) {
+            return Some(Code::KeyUnknown);
+        }
+        if !covers(set, signed_by) {
+            return Some(Code::SigPolicyUnmet);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_rotation_is_accepted_for_every_signer_set_that_covers_both_root_sets() {
+    let signers = matrix_signers();
+    let pairs: [(&[usize], &[usize], &str); 6] = [
+        (&[0, 3], &[0, 3, 1, 4], "the candidate adds keys"),
+        (&[0, 3, 1, 4], &[0, 3], "the candidate drops keys"),
+        (&[0, 3, 1], &[1, 4, 3], "the sets overlap in part"),
+        (&[0, 3], &[1, 4], "the sets are disjoint"),
+        (
+            &[0, 1, 3],
+            &[0, 1, 3],
+            "the sets are the same, with two ES256 keys",
+        ),
+        (&[0, 3, 4], &[0, 2, 5], "the sets share one key"),
+    ];
+    for (held_set, candidate_set, name) in pairs {
+        let held_roots = root_keys_of(&signers, held_set);
+        let held_payload = with(
+            payload(CURRENT_VERSION, CURRENT_IAT, &Roots::new("a")),
+            "/root_keys",
+            held_roots,
+        );
+        let first_es = held_set
+            .iter()
+            .copied()
+            .find(|index| *index < 3)
+            .expect("ES256");
+        let first_ml = held_set
+            .iter()
+            .copied()
+            .find(|index| *index >= 3)
+            .expect("ML-DSA-65");
+        let held_bytes = envelope(
+            &held_payload,
+            &[
+                Sig::honest(&signers[first_es]),
+                Sig::honest(&signers[first_ml]),
+            ],
+        );
+        let held = TrustBundle::from_anchor(&held_bytes, &payload_hash(&held_payload))
+            .expect("the held bundle");
+
+        let payload = with(
+            payload(CURRENT_VERSION + 1, CANDIDATE_IAT, &Roots::new("a")),
+            "/root_keys",
+            root_keys_of(&signers, candidate_set),
+        );
+        let payload_b64 = b64(&canonical(&payload));
+        let signed_entries: Vec<Value> = signers
+            .iter()
+            .map(|signer| {
+                let protected = b64(&canonical(
+                    &json!({"alg": signer.alg, "kid": signer.kid, "typ": TYP}),
+                ));
+                let signature = signer.sign(format!("{protected}.{payload_b64}").as_bytes());
+                json!({"protected": protected, "signature": b64(&signature)})
+            })
+            .collect();
+
+        for mask in 1u32..64 {
+            let signed_by: Vec<usize> = (0..6).filter(|index| mask & (1 << index) != 0).collect();
+            let entries: Vec<Value> = signed_by
+                .iter()
+                .map(|index| signed_entries[*index].clone())
+                .collect();
+            let bytes = serde_json::to_vec(&json!({"payload": payload_b64, "signatures": entries}))
+                .expect("serializable");
+            let result = TrustBundle::verify_chain(&bytes, Some(&held), NOW, false);
+            let expected = expected_outcome(held_set, candidate_set, &signed_by);
+            assert_eq!(
+                result.as_ref().err().map(|error| error.code),
+                expected,
+                "{name}: held {held_set:?}, candidate {candidate_set:?}, signed by {signed_by:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_signature_entry_is_by_a_distinct_key_and_counts_once() {
+    let signers = matrix_signers();
+    let roots = root_keys_of(&signers, &[0, 1, 3, 4]);
+    let held_payload = with(
+        payload(CURRENT_VERSION, CURRENT_IAT, &Roots::new("a")),
+        "/root_keys",
+        roots.clone(),
+    );
+    let held_bytes = envelope(
+        &held_payload,
+        &[Sig::honest(&signers[0]), Sig::honest(&signers[3])],
+    );
+    let held = TrustBundle::from_anchor(&held_bytes, &payload_hash(&held_payload)).expect("held");
+    let payload = with(
+        payload(CURRENT_VERSION + 1, CANDIDATE_IAT, &Roots::new("a")),
+        "/root_keys",
+        roots,
+    );
+
+    let honest = envelope(
+        &payload,
+        &[
+            Sig::honest(&signers[0]),
+            Sig::honest(&signers[3]),
+            Sig::honest(&signers[1]),
+        ],
+    );
+    TrustBundle::verify_chain(&honest, Some(&held), NOW, false)
+        .expect("an extra valid signature by a root key");
+
+    let repeated = envelope(
+        &payload,
+        &[
+            Sig::honest(&signers[0]),
+            Sig::honest(&signers[3]),
+            Sig::honest(&signers[0]),
+        ],
+    );
+    let error =
+        TrustBundle::verify_chain(&repeated, Some(&held), NOW, false).expect_err("one key twice");
+    assert_eq!(
+        (error.code, error.path.as_str()),
+        (Code::SigPolicyUnmet, "/signatures/2")
+    );
+
+    let invalid = edited_signature_bytes(&honest, 2, |raw| raw[0] ^= 1);
+    let error = TrustBundle::verify_chain(&invalid, Some(&held), NOW, false)
+        .expect_err("an extra signature is checked too");
+    assert_eq!(
+        (error.code, error.path.as_str()),
+        (Code::SigInvalid, "/signatures/2")
+    );
+
+    let wrong_alg = Sig {
+        alg: "ML-DSA-65".into(),
+        ..Sig::honest(&signers[1])
+    };
+    let error = TrustBundle::verify_chain(
+        &envelope(
+            &payload,
+            &[
+                Sig::honest(&signers[0]),
+                Sig::honest(&signers[3]),
+                wrong_alg,
+            ],
+        ),
+        Some(&held),
+        NOW,
+        false,
+    )
+    .expect_err("an ES256 key under an ML-DSA-65 header");
+    assert_eq!(error.code, Code::AlgMismatch);
+
+    let only_es = envelope(
+        &payload,
+        &[Sig::honest(&signers[0]), Sig::honest(&signers[1])],
+    );
+    assert_eq!(
+        TrustBundle::verify_chain(&only_es, Some(&held), NOW, false)
+            .expect_err("two ES256")
+            .code,
+        Code::SigPolicyUnmet,
+        "two ES256 signatures never stand for the ML-DSA-65 one"
+    );
+}
+
+#[test]
+fn the_key_that_signs_checkpoints_may_also_sign_status_lists() {
+    let roots = Roots::new("a");
+    let mut payload = next_payload();
+    let log_key = payload["logs"][0]["keys"][0].clone();
+    payload["status_list_issuers"][0]["keys"]
+        .as_array_mut()
+        .expect("an array")
+        .push(log_key.clone());
+    let bundle = verify(&signed(&payload, &roots)).expect("the log key as a status list key");
+    let kid = log_key["kid"].as_str().expect("a kid");
+    let as_log = bundle
+        .log_key("glemo-log-us-east-1-2026", kid)
+        .expect("a log key");
+    let as_status = bundle
+        .status_list_key("https://status.glemo.io", kid)
+        .expect("a status key");
+    assert_eq!(as_log.key().expect("loaded").alg(), Alg::Es256);
+    assert_eq!(as_status.key().expect("loaded").alg(), Alg::Es256);
+
+    let mut witness = next_payload();
+    witness["witnesses"][0]["keys"][0] = log_key;
+    assert_eq!(rejection(&signed(&witness, &roots)).0, Code::Schema);
+}
+
+fn ed25519(n: u8, edit: impl FnOnce(&mut Value, &mut Value)) -> Value {
+    let mut entry = eddsa_entry(n);
+    let mut jwk = entry["jwk"].take();
+    let mut kid = entry["kid"].take();
+    edit(&mut jwk, &mut kid);
+    entry["jwk"] = jwk;
+    entry["kid"] = kid;
+    entry
+}
+
+#[test]
+fn an_ed25519_entry_is_validated_even_though_no_backend_loads_it() {
+    let roots = Roots::new("a");
+    let place = |entry: Value| {
+        let payload = with(next_payload(), "/issuers/0/keys/0", entry);
+        rejection(&signed(&payload, &roots))
+    };
+    verify(&signed(
+        &with(next_payload(), "/issuers/0/keys/0", eddsa_entry(7)),
+        &roots,
+    ))
+    .expect("a well-formed Ed25519 entry");
+
+    let cases: Vec<(&str, Value, Code, &str)> = vec![
+        (
+            "a kid that is not the thumbprint",
+            ed25519(7, |_, kid| *kid = eddsa_kid(8).into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/kid",
+        ),
+        (
+            "a thumbprint over another key",
+            ed25519(7, |jwk, _| jwk["x"] = b64(&[9; 32]).into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/kid",
+        ),
+        (
+            "kty EC",
+            ed25519(7, |jwk, _| jwk["kty"] = "EC".into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "crv X25519",
+            ed25519(7, |jwk, _| jwk["crv"] = "X25519".into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "an x of 31 bytes",
+            ed25519(7, |jwk, _| jwk["x"] = b64(&[7; 31]).into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "an x with padding",
+            ed25519(7, |jwk, _| jwk["x"] = format!("{}=", b64(&[7; 32])).into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "a missing x",
+            ed25519(7, |jwk, _| {
+                jwk.as_object_mut().expect("an object").remove("x");
+            }),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "the private member d",
+            ed25519(7, |jwk, _| jwk["d"] = b64(&[1; 32]).into()),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+        (
+            "a jwk alg other than EdDSA",
+            ed25519(7, |jwk, _| jwk["alg"] = "ES256".into()),
+            Code::AlgMismatch,
+            "/issuers/0/keys/0/alg",
+        ),
+        (
+            "no jwk alg",
+            ed25519(7, |jwk, _| {
+                jwk.as_object_mut().expect("an object").remove("alg");
+            }),
+            Code::KeyUnknown,
+            "/issuers/0/keys/0/jwk",
+        ),
+    ];
+    for (name, entry, code, path) in cases {
+        assert_eq!(place(entry), (code, path.into()), "{name}");
+    }
+    for (pointer, name) in [
+        ("/deciders/0/keys/0", "a decider key"),
+        ("/attestors/0", "an attestor key"),
+    ] {
+        let mut entry = ed25519(7, |_, kid| *kid = eddsa_kid(8).into());
+        if pointer == "/attestors/0" {
+            entry["role"] = "K".into();
+            entry["operator"] = "tenant".into();
+            entry["tee"] = json!({"platform": "none"});
+        }
+        let payload = with(next_payload(), pointer, entry);
+        assert_eq!(
+            rejection(&signed(&payload, &roots)).0,
+            Code::KeyUnknown,
+            "{name}"
+        );
+    }
 }
 
 proptest! {

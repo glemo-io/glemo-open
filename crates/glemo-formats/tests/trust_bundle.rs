@@ -609,11 +609,6 @@ fn a_kid_is_unique_in_the_whole_bundle() {
             "/deciders/0/keys/0",
             key(9),
         ),
-        (
-            "a log key as a status key",
-            "/status_list_issuers/0/keys/0",
-            key(5),
-        ),
     ];
     for (name, pointer, entry) in mixed {
         assert_eq!(
@@ -624,6 +619,90 @@ fn a_kid_is_unique_in_the_whole_bundle() {
     }
     let attestors = with(payload(), "/attestors/1", attestor(9, "T", "gcp-tdx"));
     assert_eq!(rejection(&attestors), schema("/attestors/1/kid"));
+}
+
+#[test]
+fn the_key_that_signs_checkpoints_may_also_sign_status_lists() {
+    let shared = with(payload(), "/status_list_issuers/0/keys/0", key(5));
+    let bundle = parse(&shared).expect("the log key as a status list key, entry for entry");
+    assert_eq!(
+        bundle.logs[0].keys[0],
+        bundle.status_list_issuers[0].keys[0]
+    );
+
+    let mut other_jwk = key(5);
+    other_jwk["jwk"]["x"] = h(77).into();
+    let mut other_alg = key(5);
+    other_alg["alg"] = "ML-DSA-65".into();
+    let mut other_validity = key(5);
+    other_validity["exp"] = (IAT + 31_536_001).into();
+    let mut revoked = key(5);
+    revoked["revoked_at"] = (IAT - 10).into();
+    for (name, entry) in [
+        ("another jwk", other_jwk),
+        ("another alg", other_alg),
+        ("another validity", other_validity),
+        ("a revocation only on one side", revoked),
+    ] {
+        let value = with(payload(), "/status_list_issuers/0/keys/0", entry);
+        assert_eq!(
+            rejection(&value),
+            schema("/status_list_issuers/0/keys/0/kid"),
+            "{name}"
+        );
+    }
+
+    let two_status = with(
+        payload(),
+        "/status_list_issuers/0/keys",
+        json!([key(5), key(5)]),
+    );
+    assert_eq!(
+        rejection(&two_status),
+        schema("/status_list_issuers/0/keys/1/kid"),
+        "once under a log and once under a status list issuer"
+    );
+    let mut second_issuer = payload()["status_list_issuers"][0].clone();
+    second_issuer["iss"] = "https://status2.glemo.io".into();
+    second_issuer["keys"] = json!([key(5)]);
+    let mut issuers = payload()["status_list_issuers"].clone();
+    issuers.as_array_mut().expect("a value").push(second_issuer);
+    let third = with(
+        with(payload(), "/status_list_issuers", issuers),
+        "/status_list_issuers/0/keys/0",
+        key(5),
+    );
+    assert_eq!(
+        rejection(&third),
+        schema("/status_list_issuers/1/keys/0/kid")
+    );
+
+    let mut logs = payload()["logs"].clone();
+    let mut second_log = logs[0].clone();
+    second_log["log_id"] = "glemo-log-eu".into();
+    logs.as_array_mut().expect("a value").push(second_log);
+    assert_eq!(
+        rejection(&with(payload(), "/logs", logs)),
+        schema("/logs/1/keys/0/kid"),
+        "a log key under two logs"
+    );
+
+    let as_witness = with(
+        with(payload(), "/status_list_issuers/0/keys/0", key(5)),
+        "/witnesses/0/keys/0",
+        key(5),
+    );
+    assert_eq!(
+        rejection(&as_witness),
+        schema("/witnesses/0/keys/0/kid"),
+        "a log key is never a witness key"
+    );
+    let as_issuer = with(
+        with(payload(), "/status_list_issuers/0/keys/0", key(5)),
+        "/issuers/0/keys/0",
+        key(5),
+    );
+    assert_eq!(rejection(&as_issuer), schema("/logs/0/keys/0/kid"));
 }
 
 #[test]
