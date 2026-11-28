@@ -96,7 +96,9 @@ pub(crate) struct ReceiptArgs {
     /// Print no report; the exit code is the only output
     #[arg(long)]
     pub(crate) quiet: bool,
-    /// Exit 1 instead of 0 when a valid result carries any warning (a W_ code); other exit codes are unchanged
+    /// Exit 1 instead of 0 when a valid result carries any warning (a W_ code); other exit codes are unchanged. In this
+    /// version every valid result carries W_STATUS_UNKNOWN and W_INCLUSION_UNKNOWN, because status lists and log
+    /// inclusion are not verified yet, so with this flag a valid receipt exits 1
     #[arg(long)]
     pub(crate) warnings_as_errors: bool,
     /// The previous receipt that the receipt names in `prev`
