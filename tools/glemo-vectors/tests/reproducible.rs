@@ -674,12 +674,12 @@ fn every_receipt_vector_has_the_exit_code_of_the_manifest() {
             format!("{}\n", entry["exit_code"]).as_bytes(),
             "{id}"
         );
-        assert!(
-            !generated()
-                .files()
-                .contains_key(&format!("TV-R/{id}/expected/report.json")),
-            "{id}: the report is frozen with the verifier"
-        );
+        let report = generated()
+            .files()
+            .get(&format!("TV-R/{id}/expected/report.json"))
+            .unwrap_or_else(|| panic!("{id}: the report is frozen with the verifier"));
+        let parsed: Value = serde_json::from_slice(report).expect("the report is JSON");
+        assert_eq!(parsed["result"], entry["result"], "{id}");
         checked += 1;
     }
     assert_eq!(checked, 45);

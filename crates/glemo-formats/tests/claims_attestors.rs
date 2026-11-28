@@ -414,3 +414,28 @@ fn decision_mode_belongs_to_decision_receipts_only() {
     inner.remove("mode");
     assert_eq!(codes(&missing), [Code::Schema]);
 }
+
+#[test]
+fn decision_signer_members_belong_to_decision_receipts_only() {
+    let signature = raw(&format!(
+        r#"{{"alg":"ES256","kid":"{}","sig":"{}"}}"#,
+        h(27),
+        b64(&[0xAB; 64])
+    ));
+    for (name, value) in [
+        ("signed_by", text(&h(27))),
+        ("signature", signature),
+        ("signed_by", Value::Null),
+        ("signature", Value::Null),
+    ] {
+        let pointer = format!("/decision/{name}");
+        let findings = match Claims::from_value(&with(authorization(), &pointer, value)) {
+            Ok(_) => panic!("{name} was accepted in an authorization receipt"),
+            Err(findings) => findings,
+        };
+        assert_eq!(findings.len(), 1, "{name}: {findings:?}");
+        assert_eq!(findings[0].code, Code::Schema, "{name}");
+        assert_eq!(findings[0].path, pointer);
+    }
+    assert!(Claims::from_value(&decision()).is_ok());
+}
