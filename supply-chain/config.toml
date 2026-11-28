@@ -22,6 +22,10 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
+[policy.glemo-vectors]
+criteria = "safe-to-run"
+notes = "Reference vector generator: never published and never linked into the verifier, so its dependencies need safe-to-run only."
+
 [[exemptions.autocfg]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
@@ -117,6 +121,11 @@ version = "0.14.0"
 criteria = "safe-to-deploy"
 notes = "Production dependency of glemo-verify-core, required by elliptic-curve, group, primefield and wnaf. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
 
+[[exemptions.fiat-crypto]]
+version = "0.3.0"
+criteria = "safe-to-run"
+notes = "Dependency of p384 in glemo-vectors, which signs the ES384 vector R-008. Never linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+
 [[exemptions.fips204]]
 version = "0.5.0"
 criteria = "safe-to-run"
@@ -171,6 +180,11 @@ notes = "Production dependency of glemo-verify-core, required by ml-dsa. On 2026
 version = "0.14.0"
 criteria = "safe-to-deploy"
 notes = "Production dependency of glemo-verify-core, required by glemo-verify-core. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.p384]]
+version = "0.14.0"
+criteria = "safe-to-run"
+notes = "Dependency of glemo-vectors, which signs the ES384 vector R-008. Never linked into the verifier. On 2026-11-27 no imported audit set covers this version."
 
 [[exemptions.pkcs8]]
 version = "0.11.0"

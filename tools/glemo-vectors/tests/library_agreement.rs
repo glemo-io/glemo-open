@@ -1,0 +1,562 @@
+//! Every receipt vector is checked against the libraries of this workspace, to show that a negative vector fails the one
+//! check it names and nothing else.
+//!
+//! The expectations are the ones in `MANIFEST.json`, which were written from the profile text. This file walks steps 1
+//! to 7 and 15 of section 3.2 with the parsers and the signature backends that exist, collects every fatal check
+//! instead of stopping at the first, and compares the set with the manifest. It does not produce expectations, and it
+//! is not the verifier.
+
+#![allow(
+    clippy::integer_division_remainder_used,
+    clippy::std_instead_of_alloc,
+    clippy::std_instead_of_core
+)]
+
+use base64ct::{Base64UrlUnpadded, Encoding};
+use glemo_formats::claims::Claims;
+use glemo_formats::envelope::Envelope;
+use glemo_formats::{FormatError, jcs, json};
+use glemo_vectors::{Corpus, corpus};
+use glemo_verify_core::sig::{Es256, MlDsa65, SigError, SignatureBackend};
+use glemo_verify_core::trust::TrustBundle;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+fn generated() -> &'static Corpus {
+    static CORPUS: LazyLock<Corpus> = LazyLock::new(corpus);
+    &CORPUS
+}
+
+fn file(id: &str, name: &str) -> Option<&'static [u8]> {
+    generated()
+        .files()
+        .get(&format!("TV-R/{id}/input/{name}"))
+        .map(Vec::as_slice)
+}
+
+fn decode(text: &str) -> Vec<u8> {
+    Base64UrlUnpadded::decode_vec(text).expect("canonical base64url")
+}
+
+fn encode(bytes: &[u8]) -> String {
+    Base64UrlUnpadded::encode_string(bytes)
+}
+
+/// The JCS bytes of a `serde_json` value.
+fn canonical(value: &Value) -> Vec<u8> {
+    jcs::to_vec(&json::parse(&serde_json::to_vec(value).expect("JSON")).expect("receipt JSON"))
+}
+
+#[derive(Default, Debug)]
+struct Run {
+    fatal: BTreeSet<String>,
+    warnings: BTreeSet<String>,
+    asserted_by: Option<String>,
+}
+
+impl Run {
+    fn fail(&mut self, code: &str) {
+        self.fatal.insert(code.to_owned());
+    }
+
+    fn warn(&mut self, code: &str) {
+        self.warnings.insert(code.to_owned());
+    }
+}
+
+struct Signature {
+    header: Value,
+    signature: Vec<u8>,
+    signing_input: Vec<u8>,
+}
+
+fn civil(timestamp: u64) -> String {
+    let days = i64::try_from(timestamp / 86_400).expect("a date");
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn backend(alg: &str) -> Option<&'static dyn SignatureBackend> {
+    match alg {
+        "ES256" => Some(&Es256),
+        "ML-DSA-65" => Some(&MlDsa65),
+        _ => None,
+    }
+}
+
+fn run(id: &str) -> Run {
+    let mut run = Run::default();
+    let receipt = file(id, "receipt.json").expect("a receipt");
+    let options: Value = serde_json::from_slice(file(id, "options.json").expect("options"))
+        .expect("options are JSON");
+    let now = options["now"].as_u64().expect("now");
+    let historical = options["historical"].as_bool().expect("historical");
+    let strict = options["strict_revocation"]
+        .as_bool()
+        .expect("strict_revocation");
+    let skew = options["max_skew"].as_u64().expect("max_skew");
+
+    let pin: [u8; 32] = decode(std::str::from_utf8(file(id, "pin").expect("a pin")).expect("text"))
+        .try_into()
+        .expect("a 32-byte pin");
+    let bundle = TrustBundle::from_anchor(file(id, "trust.json").expect("a bundle"), &pin)
+        .unwrap_or_else(|error| panic!("{id}: the trust bundle is accepted: {error}"));
+    bundle
+        .check_clock(now, historical)
+        .unwrap_or_else(|error| panic!("{id}: the trust bundle is current: {error}"));
+
+    // Steps 1 and 2.
+    match Envelope::parse(receipt) {
+        Ok(_) => {}
+        Err(error) => run.fail(error.code().as_str()),
+    }
+
+    // The raw object, read without the checks above, so that later steps can be walked for a receipt that failed them.
+    let object: Value = serde_json::from_slice(receipt).expect("the receipt is JSON");
+    let payload_text = object["payload"].as_str().expect("a payload");
+    let payload_bytes = decode(payload_text);
+    let signatures: Vec<Signature> = object["signatures"]
+        .as_array()
+        .expect("signatures")
+        .iter()
+        .map(|entry| {
+            let protected_text = entry["protected"].as_str().expect("protected");
+            let protected = decode(protected_text);
+            Signature {
+                header: serde_json::from_slice(&protected).expect("a header"),
+                signature: decode(entry["signature"].as_str().expect("a signature")),
+                signing_input: format!("{protected_text}.{payload_text}").into_bytes(),
+            }
+        })
+        .collect();
+    let closed = ["ES256", "ML-DSA-65", "EdDSA"];
+    if signatures
+        .iter()
+        .any(|signature| !closed.contains(&signature.header["alg"].as_str().unwrap_or_default()))
+    {
+        return run;
+    }
+
+    // Step 3.
+    match json::parse(&payload_bytes) {
+        Ok(parsed) => {
+            if jcs::to_vec(&parsed) != payload_bytes {
+                run.fail("E_CANON");
+            }
+            if let Err(findings) = Claims::from_value_with_skew(&parsed, skew) {
+                for finding in findings {
+                    run.fail(finding.code.as_str());
+                }
+            }
+        }
+        Err(error) => run.fail(FormatError::code(error).as_str()),
+    }
+    let claims: Value = serde_json::from_slice(&payload_bytes).expect("the payload is JSON");
+    let iat = claims["iat"].as_u64().expect("iat");
+    let iss = claims["iss"].as_str().expect("iss");
+    let policy = &claims["sig_policy"];
+    let signers = policy["signers"].as_array().expect("signers");
+    let cosigners = policy["cosigners"].as_array().expect("cosigners");
+
+    // Step 4.
+    let kid = |signature: &Signature| {
+        signature.header["kid"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let alg = |signature: &Signature| {
+        signature.header["alg"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    if signatures.len() < signers.len() {
+        run.fail("E_SIG_POLICY_UNMET");
+    }
+    for (signature, signer) in signatures.iter().zip(signers) {
+        if alg(signature) != signer["alg"] || kid(signature) != signer["kid"] {
+            run.fail("E_SIG_POLICY_UNMET");
+        }
+    }
+    let signer_algs: Vec<&str> = signers.iter().filter_map(|s| s["alg"].as_str()).collect();
+    for required in policy["required_algs"].as_array().expect("required_algs") {
+        let required = required.as_str().expect("an alg");
+        if signer_algs.iter().filter(|alg| **alg == required).count() != 1 {
+            run.fail("E_SIG_POLICY_UNMET");
+        }
+    }
+    if civil(iat).as_str() >= policy["min_pq_from"].as_str().expect("min_pq_from")
+        && !signer_algs.contains(&"ML-DSA-65")
+    {
+        run.fail("E_SIG_POLICY_UNMET");
+    }
+    let mut cosigner_signatures = Vec::new();
+    for extra in signatures.iter().skip(signers.len()) {
+        let matched = cosigners.iter().find(|cosigner| {
+            cosigner["kid"] == kid(extra).as_str() && cosigner["alg"] == alg(extra).as_str()
+        });
+        if matched.is_some() {
+            cosigner_signatures.push(extra);
+        } else {
+            // The vector list gives E_SIG_POLICY_UNMET for a signature the policy does not list (R-047); the
+            // algorithm text of step 4 names E_SIG_UNEXPECTED for it.
+            run.fail("E_SIG_POLICY_UNMET");
+        }
+    }
+    for cosigner in cosigners {
+        let present = cosigner_signatures
+            .iter()
+            .any(|signature| cosigner["kid"] == kid(signature).as_str());
+        if cosigner["required"] == true && !present {
+            run.fail("E_SIG_POLICY_UNMET");
+        }
+    }
+
+    // Step 4b.
+    let decision = &claims["decision"];
+    let mode = decision["mode"].as_str();
+    let scope: Vec<&str> = policy["issuer_scope"]
+        .as_array()
+        .map(|scope| scope.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    match mode {
+        Some("evidence" | "client_runtime") => {
+            let declared = &policy["decision_signer"];
+            run.asserted_by = decision["signed_by"].as_str().map(str::to_owned);
+            if declared["required"] != true {
+                run.fail("E_DECISION_SIGNER_POLICY");
+            } else if decision["signed_by"] != declared["kid"] {
+                run.fail("E_DECISION_SIGNER_MISMATCH");
+            } else if decision["signature"]["kid"] != declared["kid"] {
+                run.fail("E_DECISION_SIGNER_MISSING");
+            } else {
+                let key = declared["operator_id"]
+                    .as_str()
+                    .zip(declared["kid"].as_str())
+                    .and_then(|(operator, kid)| bundle.decider_key(operator, kid));
+                match key {
+                    None => run.fail("E_DECISION_KEY_UNKNOWN"),
+                    Some(trusted) => {
+                        if iat < trusted.entry.nbf || iat > trusted.entry.exp {
+                            run.fail("E_DECISION_KEY_NOT_VALID_AT_IAT");
+                        }
+                        let mut shown = decision.clone();
+                        shown
+                            .as_object_mut()
+                            .expect("an object")
+                            .remove("signature");
+                        let input = serde_json::json!({
+                            "jti": claims["jti"],
+                            "policy_hash": claims["policy"]["policy_hash"],
+                            "evidence_hash": encode(&Sha256::digest(canonical(&claims["evidence"]))),
+                            "decision": shown,
+                        });
+                        let header = serde_json::json!({
+                            "alg": declared["alg"],
+                            "kid": declared["kid"],
+                            "typ": "glemo-decision+jwt"
+                        });
+                        let message = format!(
+                            "{}.{}",
+                            encode(&canonical(&header)),
+                            encode(&canonical(&input))
+                        );
+                        let signature =
+                            decode(decision["signature"]["sig"].as_str().unwrap_or_default());
+                        let verified = trusted
+                            .key()
+                            .ok()
+                            .zip(backend(declared["alg"].as_str().unwrap_or_default()))
+                            .is_some_and(|(key, backend)| {
+                                backend.verify(key, message.as_bytes(), &signature).is_ok()
+                            });
+                        if !verified {
+                            run.fail("E_DECISION_SIG_INVALID");
+                        }
+                    }
+                }
+            }
+            if scope.contains(&"decision") {
+                run.fail("E_ISSUER_SCOPE");
+            }
+        }
+        Some("issuer_verdict") => {
+            run.warn("W_MODE_ISSUER_VERDICT");
+            run.asserted_by = Some(iss.to_owned());
+            if !scope.contains(&"decision") {
+                run.fail("E_ISSUER_SCOPE");
+            }
+        }
+        _ => {}
+    }
+
+    // Steps 5 and 6.
+    for signature in signatures.iter().take(signers.len()) {
+        let Some(trusted) = bundle.issuer_key(iss, &kid(signature)) else {
+            run.fail("E_KEY_UNKNOWN");
+            continue;
+        };
+        let Ok(key) = trusted.key() else {
+            run.fail("E_KEY_UNKNOWN");
+            continue;
+        };
+        if key.alg().as_str() != alg(signature) {
+            run.fail("E_ALG_MISMATCH");
+        }
+        if iat < trusted.entry.nbf || iat > trusted.entry.exp {
+            run.fail("E_KEY_NOT_VALID_AT_IAT");
+        }
+        if let Some(revoked_at) = trusted.entry.revoked_at {
+            if iat + skew >= revoked_at || strict {
+                run.fail("E_KEY_REVOKED");
+            } else {
+                run.warn("W_KEY_REVOKED_AFTER_IAT");
+            }
+        }
+        match backend(&alg(signature))
+            .map(|backend| backend.verify(key, &signature.signing_input, &signature.signature))
+        {
+            Some(Ok(())) | None => {}
+            Some(Err(SigError::HighS)) => run.fail("E_SIG_HIGH_S"),
+            Some(Err(_)) => run.fail("E_SIG_INVALID"),
+        }
+    }
+    for signature in cosigner_signatures {
+        let required = cosigners.iter().any(|cosigner| {
+            cosigner["kid"] == kid(signature).as_str() && cosigner["required"] == true
+        });
+        let verified = bundle
+            .decider_key("operator-bank-a", &kid(signature))
+            .and_then(|trusted| trusted.key().ok())
+            .zip(backend(&alg(signature)))
+            .is_some_and(|(key, backend)| {
+                backend
+                    .verify(key, &signature.signing_input, &signature.signature)
+                    .is_ok()
+            });
+        if !verified {
+            if required {
+                run.fail("E_SIG_INVALID");
+            } else {
+                run.warn("W_COSIGNER_INVALID");
+            }
+        }
+    }
+
+    // Step 7.
+    if iat > now + skew {
+        run.fail("E_TIME_IAT_FUTURE");
+    }
+    if let Some(exp) = claims["exp"].as_u64() {
+        if now > exp + skew {
+            if historical {
+                run.warn("W_EXPIRED");
+            } else {
+                run.fail("E_TIME_EXP");
+            }
+        }
+    }
+
+    // Step 15.
+    if let (Some(prev), Some(previous)) = (claims.get("prev"), file(id, "prev.json")) {
+        let previous: Value = serde_json::from_slice(previous).expect("a receipt");
+        let bytes = decode(previous["payload"].as_str().expect("a payload"));
+        let earlier: Value = serde_json::from_slice(&bytes).expect("claims");
+        if prev["payload_hash"] != encode(&Sha256::digest(&bytes)).as_str()
+            || claims["txn"] != earlier["txn"]
+        {
+            run.warn("W_PREV_MISMATCH");
+        }
+    }
+    run
+}
+
+fn manifest() -> Value {
+    serde_json::from_slice(&generated().files()["MANIFEST.json"]).expect("the manifest is JSON")
+}
+
+#[test]
+fn every_receipt_vector_fails_exactly_the_check_it_names() {
+    let manifest = manifest();
+    let mut checked = 0;
+    for entry in manifest["vectors"].as_array().expect("vectors") {
+        if entry["suite"] != "TV-R" || entry.get("deferred").is_some() {
+            continue;
+        }
+        let id = entry["id"].as_str().expect("an id");
+        let found = run(id);
+        match entry["code"].as_str() {
+            Some(code) => assert_eq!(
+                found.fatal,
+                BTreeSet::from([code.to_owned()]),
+                "{id}: the fatal checks"
+            ),
+            None => assert!(found.fatal.is_empty(), "{id}: {:?}", found.fatal),
+        }
+        let expected: BTreeSet<String> = entry["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .map(|code| code.as_str().expect("a code").to_owned())
+            .collect();
+        if entry["code"].is_null() {
+            assert_eq!(found.warnings, expected, "{id}: the warnings");
+            assert_eq!(
+                found.asserted_by.as_deref(),
+                entry["asserted_by"]["decision"].as_str(),
+                "{id}: asserted_by"
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 45);
+}
+
+#[test]
+fn the_receipts_of_the_valid_vectors_are_valid_receipts_in_every_part_the_libraries_read() {
+    for entry in manifest()["vectors"].as_array().expect("vectors") {
+        if entry["suite"] != "TV-R" || entry["result"] != "valid" {
+            continue;
+        }
+        let id = entry["id"].as_str().expect("an id");
+        let receipt = file(id, "receipt.json").expect("a receipt");
+        let envelope = Envelope::parse(receipt).unwrap_or_else(|error| panic!("{id}: {error}"));
+        let parsed = jcs::parse_canonical(envelope.payload())
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+        Claims::from_value(&parsed).unwrap_or_else(|findings| panic!("{id}: {findings:?}"));
+        assert!(
+            envelope
+                .unprotected()
+                .disclosures()
+                .is_some_and(|list| !list.is_empty()),
+            "{id}: disclosures"
+        );
+    }
+}
+
+/// The signature of the first entry of R-025 and R-008, which the profile rejects although the mathematics accepts it.
+fn first_signature(id: &str) -> (Vec<u8>, Vec<u8>) {
+    let object: Value =
+        serde_json::from_slice(file(id, "receipt.json").expect("a receipt")).expect("JSON");
+    let entry = &object["signatures"][0];
+    let message = format!(
+        "{}.{}",
+        entry["protected"].as_str().expect("protected"),
+        object["payload"].as_str().expect("payload")
+    );
+    (
+        message.into_bytes(),
+        decode(entry["signature"].as_str().expect("signature")),
+    )
+}
+
+fn published_jwk(label: &str) -> Value {
+    let seeds: Value =
+        serde_json::from_slice(&generated().files()["keys/seeds.json"]).expect("JSON");
+    seeds["keys"]
+        .as_array()
+        .expect("keys")
+        .iter()
+        .find(|key| key["label"] == label)
+        .unwrap_or_else(|| panic!("{label} is published"))["jwk"]
+        .clone()
+}
+
+#[test]
+fn the_es384_signature_of_r_008_is_a_valid_ecdsa_signature() {
+    use p384::ecdsa::signature::Verifier as _;
+    let jwk = published_jwk("other/es384");
+    let mut point = vec![4u8];
+    point.extend(decode(jwk["x"].as_str().expect("x")));
+    point.extend(decode(jwk["y"].as_str().expect("y")));
+    let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(&point).expect("a P-384 key");
+    let (message, signature) = first_signature("R-008");
+    let signature = p384::ecdsa::Signature::from_slice(&signature).expect("96 bytes");
+    key.verify(&message, &signature)
+        .expect("the ES384 signature verifies");
+}
+
+#[test]
+fn the_high_s_signature_of_r_025_is_a_valid_ecdsa_signature() {
+    use p256::ecdsa::signature::Verifier as _;
+    let jwk = published_jwk("issuer/es256");
+    let mut point = vec![4u8];
+    point.extend(decode(jwk["x"].as_str().expect("x")));
+    point.extend(decode(jwk["y"].as_str().expect("y")));
+    let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(&point).expect("a P-256 key");
+    let (message, signature) = first_signature("R-025");
+    let signature = p256::ecdsa::Signature::from_slice(&signature).expect("64 bytes");
+    assert_ne!(signature.normalize_s(), signature, "s is in the upper half");
+    key.verify(&message, &signature)
+        .expect("the signature verifies");
+}
+
+fn digests(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(members) => {
+            for (name, member) in members {
+                if name == "_sd" {
+                    out.extend(
+                        member
+                            .as_array()
+                            .expect("_sd")
+                            .iter()
+                            .map(|d| d.as_str().expect("a digest").to_owned()),
+                    );
+                } else {
+                    digests(member, out);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| digests(item, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_disclosure_of_every_receipt_hashes_to_one_digest_of_its_payload() {
+    for (path, bytes) in generated().files() {
+        if !path.ends_with("/input/receipt.json") {
+            continue;
+        }
+        let object: Value = serde_json::from_slice(bytes).expect("a receipt");
+        let claims: Value =
+            serde_json::from_slice(&decode(object["payload"].as_str().expect("payload")))
+                .expect("claims");
+        let mut listed = Vec::new();
+        digests(&claims, &mut listed);
+        let disclosures = object["signatures"][0]["header"]["disclosures"]
+            .as_array()
+            .expect("disclosures");
+        for disclosure in disclosures {
+            let text = disclosure.as_str().expect("a disclosure");
+            let digest = encode(&Sha256::digest(text.as_bytes()));
+            assert_eq!(
+                listed.iter().filter(|listed| **listed == digest).count(),
+                1,
+                "{path}: {text}"
+            );
+            let parsed: Value = serde_json::from_slice(&decode(text)).expect("a JSON array");
+            assert!(
+                matches!(parsed.as_array().map(Vec::len), Some(2 | 3)),
+                "{path}"
+            );
+        }
+    }
+}
