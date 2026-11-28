@@ -66,17 +66,38 @@ Code is contributed under `Apache-2.0 OR MIT`. Profile text is contributed under
 
 ## Checks
 
-CI runs these, and so should you before opening a pull request:
+CI runs these, job by job in the order of `.github/workflows/ci.yml`, and so should you before opening a pull request;
+`tools/glemo-vectors/tests/repository.rs` fails when this list and the workflow differ:
 
 ```sh
+# fmt
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace
-cargo test --release --workspace
-cargo build -p glemo-formats -p glemo-verify-core --no-default-features --target wasm32-unknown-unknown
-cargo build -p glemo-formats -p glemo-verify-core --no-default-features --target thumbv7em-none-eabi
-cargo deny check
+# clippy
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
+# test: on the pinned toolchain, and again with cargo +1.87.0, the minimum supported version
+cargo test --locked --workspace
+cargo test --locked --workspace --no-default-features
+cargo test --locked --workspace --all-features
+# test-release
+cargo test --locked --release --workspace
+# kani: the bounded proofs, below
+# fuzz-smoke: one minute of each of the five fuzz targets, below
+# no-std: on the pinned toolchain, and again with cargo +1.87.0
+rustup target add wasm32-unknown-unknown thumbv7em-none-eabi
+cargo build --locked --release -p glemo-formats -p glemo-verify-core --target wasm32-unknown-unknown --no-default-features
+cargo build --locked --release -p glemo-formats -p glemo-verify-core --target thumbv7em-none-eabi --no-default-features
+# doc
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features
+# dco: every commit carries a Signed-off-by line with its author's name and email (git commit -s)
+# deny: advisories, bans, licences and sources, of the workspace and of the fuzz targets
+cargo deny --locked check
+cargo deny --locked --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml check
+# vet: and every safe-to-deploy exemption is listed in SECURITY.md by name and version
 cargo vet --locked
+cargo vet --locked --manifest-path fuzz/Cargo.toml
+# zizmor: version 1.33.1
+zizmor --persona pedantic .github
 ```
 
 Fuzzing, bounded proofs and mutation testing need tools in your home directory, never `sudo`:
