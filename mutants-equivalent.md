@@ -1,7 +1,8 @@
 # Mutants that no test can kill
 
-`cargo mutants` over `glemo-formats` and `glemo-verify-core` (`.cargo/mutants.toml`) leaves out exactly the mutants
-named here, each with the reason no test can kill it. Every bullet that starts with a mutant name, written as
+`cargo mutants` over `glemo-formats` and `glemo-verify-core` (`.cargo/mutants.toml`) leaves out every mutant in a file
+that matches `**/kani.rs`, through `exclude_globs`, because those files hold the Kani harnesses, which `cargo test` does
+not run, and apart from those exactly the mutants named here, each with the reason no test can kill it. Every bullet that starts with a mutant name, written as
 `cargo mutants --list` prints it, has a pattern in `exclude_re` that matches that name and nothing else, and every
 pattern there has its bullet here; a test in `tools/glemo-vectors/tests/repository.rs` keeps the two lists the same. A
 mutant that a test can distinguish is not listed: it has a test that fails on it. When the code moves, the line and
