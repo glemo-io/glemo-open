@@ -2090,3 +2090,34 @@ fn the_network_test_never_calls_sudo() {
         "tests never invoke sudo"
     );
 }
+
+#[test]
+fn warnings_as_errors_turns_every_valid_receipt_of_this_version_into_exit_1_and_says_so() {
+    let help = run(["receipt", "--help"]);
+    assert_eq!(code(&help), 0);
+    let help = stdout(&help);
+    let flag = help
+        .split("\n\n")
+        .find(|paragraph| paragraph.contains("--warnings-as-errors"))
+        .expect("the help of --warnings-as-errors");
+    assert!(
+        flag.contains("W_STATUS_UNKNOWN") && flag.contains("W_INCLUSION_UNKNOWN"),
+        "{flag}"
+    );
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/TV-R/R-001/input");
+    let pin = fs::read_to_string(input.join("pin")).expect("the pin");
+    let mut args: Vec<OsString> = vec![
+        "receipt".into(),
+        input.join("receipt.json").into(),
+        "--trust".into(),
+        input.join("trust.json").into(),
+        "--trust-pin".into(),
+        pin.trim_end().into(),
+        "--now".into(),
+        "1793534520".into(),
+        "--quiet".into(),
+    ];
+    assert_eq!(code(&run(&args)), 0);
+    args.push("--warnings-as-errors".into());
+    assert_eq!(code(&run(&args)), 1);
+}
