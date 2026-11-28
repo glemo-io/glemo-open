@@ -12,22 +12,22 @@ fn root() -> PathBuf {
 
 /// The words of a command, with `"$(cat FILE)"` replaced by the contents of `FILE` as the shell would read them.
 fn arguments(command: &str) -> Vec<String> {
-    command
-        .split_whitespace()
-        .map(|word| {
-            word.strip_prefix("\"$(cat ")
-                .and_then(|rest| rest.strip_suffix(")\""))
-                .map_or_else(
-                    || word.to_owned(),
-                    |path| {
-                        fs::read_to_string(root().join(path))
-                            .unwrap_or_else(|_| panic!("{path}"))
-                            .trim_end_matches('\n')
-                            .to_owned()
-                    },
-                )
-        })
-        .collect()
+    let mut words = Vec::new();
+    let mut rest = command.trim();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("\"$(cat ") {
+            let end = after.find(")\"").expect("the end of the substitution");
+            let path = &after[..end];
+            let text = fs::read_to_string(root().join(path)).unwrap_or_else(|_| panic!("{path}"));
+            words.push(text.trim_end_matches('\n').to_owned());
+            rest = after[end + 2..].trim_start();
+        } else {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            words.push(rest[..end].to_owned());
+            rest = rest[end..].trim_start();
+        }
+    }
+    words
 }
 
 #[test]
