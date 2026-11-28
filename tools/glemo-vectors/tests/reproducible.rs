@@ -6,7 +6,7 @@
     clippy::std_instead_of_core
 )]
 
-use glemo_vectors::{Corpus, OWNED, corpus, dir_tree_hash, read_owned};
+use glemo_vectors::{Corpus, OWNED, Phase, WriteOptions, corpus, dir_tree_hash, read_owned};
 use ml_dsa::{Keypair, MlDsa65, SigningKey as MlDsaSigningKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -490,5 +490,315 @@ mod symlinks {
             snapshot(&elsewhere),
             vec![("keep.txt".to_owned(), b"kept".to_vec())]
         );
+    }
+}
+
+#[cfg(unix)]
+mod staging {
+    use super::{
+        Corpus, OWNED, Phase, WriteOptions, dir_tree_hash, generated, run_binary, scratch,
+    };
+    use std::fs;
+    use std::io;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        fn visit(base: &Path, path: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            let metadata = fs::symlink_metadata(path).expect("an entry");
+            let relative = path
+                .strip_prefix(base)
+                .expect("under the base")
+                .display()
+                .to_string();
+            if metadata.file_type().is_symlink() {
+                out.push((format!("{relative} -> link"), Vec::new()));
+            } else if metadata.is_dir() {
+                out.push((format!("{relative}/"), Vec::new()));
+                let mut entries: Vec<PathBuf> = fs::read_dir(path)
+                    .expect("a directory")
+                    .map(|entry| entry.expect("an entry").path())
+                    .collect();
+                entries.sort();
+                for entry in entries {
+                    visit(base, &entry, out);
+                }
+            } else {
+                out.push((relative, fs::read(path).expect("a file")));
+            }
+        }
+        let mut out = Vec::new();
+        visit(dir, dir, &mut out);
+        out
+    }
+
+    fn leftovers(out: &Path) -> Vec<String> {
+        fs::read_dir(out)
+            .expect("the output directory")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.starts_with(".glemo-vectors"))
+            .collect()
+    }
+
+    fn write_hooked(
+        corpus: &Corpus,
+        out: &Path,
+        resolve_output_link: bool,
+        hook: &mut dyn FnMut(Phase<'_>, &Path),
+    ) -> io::Result<()> {
+        corpus.write_with(
+            out,
+            WriteOptions {
+                resolve_output_link,
+                hook: Some(hook),
+            },
+        )
+    }
+
+    #[test]
+    fn a_link_planted_while_an_owned_entry_is_out_of_the_way_is_never_written_through() {
+        for name in OWNED {
+            let base = scratch(&format!("race-{name}"));
+            let (out, elsewhere) = (base.join("out"), base.join("elsewhere"));
+            fs::create_dir_all(&out).expect("out");
+            fs::create_dir_all(elsewhere.join("inner")).expect("elsewhere");
+            fs::write(elsewhere.join("inner/keep.txt"), "kept").expect("a file");
+            fs::write(elsewhere.join("keep.txt"), "kept").expect("a file");
+            generated().write(&out).expect("a first tree");
+            fs::write(out.join("TV-R/old.txt"), "old").expect("a marker");
+            fs::write(out.join("keys/old.txt"), "old").expect("a marker");
+            let before = tree(&elsewhere);
+
+            let target = if name.contains('.') {
+                elsewhere.join("keep.txt")
+            } else {
+                elsewhere.clone()
+            };
+            let mut planted = false;
+            let result = write_hooked(generated(), &out, false, &mut |phase, out| {
+                if let Phase::OldMovedAside(moved) = phase {
+                    if moved == name {
+                        symlink(&target, out.join(name)).expect("the planter wins the race");
+                        planted = true;
+                    }
+                }
+            });
+            assert!(planted, "{name}: the hook ran");
+            assert_eq!(
+                before,
+                tree(&elsewhere),
+                "{name}: nothing was written outside"
+            );
+            assert!(
+                leftovers(&out).is_empty(),
+                "{name}: the staging directory is gone"
+            );
+            match result {
+                Ok(()) => {
+                    assert_eq!(
+                        dir_tree_hash(&out).expect("the tree"),
+                        generated().tree_hash(),
+                        "{name}: a write that succeeds is the whole corpus"
+                    );
+                    assert!(
+                        !fs::symlink_metadata(out.join(name))
+                            .expect("an entry")
+                            .file_type()
+                            .is_symlink(),
+                        "{name}: the planted link was replaced"
+                    );
+                }
+                Err(_) => {
+                    assert_eq!(
+                        fs::read(out.join("TV-R/old.txt")).expect("restored"),
+                        b"old",
+                        "{name}: a write that fails leaves the old tree"
+                    );
+                    assert_eq!(
+                        fs::read(out.join("keys/old.txt")).expect("restored"),
+                        b"old"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_planted_before_the_swap_is_replaced_not_followed() {
+        for name in OWNED {
+            let base = scratch(&format!("early-{name}"));
+            let (out, elsewhere) = (base.join("out"), base.join("elsewhere"));
+            fs::create_dir_all(&out).expect("out");
+            fs::create_dir_all(&elsewhere).expect("elsewhere");
+            fs::write(elsewhere.join("keep.txt"), "kept").expect("a file");
+            let before = tree(&elsewhere);
+            let mut planted = false;
+            write_hooked(generated(), &out, false, &mut |phase, out| {
+                if matches!(phase, Phase::Staged) {
+                    symlink(&elsewhere, out.join(name)).expect("a link");
+                    planted = true;
+                }
+            })
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(planted);
+            assert_eq!(before, tree(&elsewhere), "{name}");
+            assert_eq!(
+                dir_tree_hash(&out).expect("the tree"),
+                generated().tree_hash(),
+                "{name}"
+            );
+            assert!(leftovers(&out).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_staging_directory_is_private_complete_and_apart_from_the_output_until_the_swap() {
+        let base = scratch("staging-private");
+        let out = base.join("out");
+        fs::create_dir_all(&out).expect("out");
+        fs::write(out.join("README.md"), "old readme").expect("an old file");
+        let mut seen = false;
+        write_hooked(generated(), &out, false, &mut |phase, out| {
+            if matches!(phase, Phase::Staged) {
+                let staging = leftovers(out);
+                assert_eq!(staging.len(), 1, "{staging:?}");
+                let staging = out.join(&staging[0]);
+                let mode = fs::metadata(&staging)
+                    .expect("staging")
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o700, "owner only");
+                let staged = staging.join("new");
+                for (path, bytes) in generated().files() {
+                    assert_eq!(
+                        &fs::read(staged.join(path)).expect("a staged file"),
+                        bytes,
+                        "{path}"
+                    );
+                }
+                assert_eq!(
+                    fs::read(out.join("README.md")).expect("untouched"),
+                    b"old readme"
+                );
+                assert!(!out.join("MANIFEST.json").exists(), "nothing moved yet");
+                seen = true;
+            }
+        })
+        .expect("a write");
+        assert!(seen);
+        assert_eq!(
+            dir_tree_hash(&out).expect("the tree"),
+            generated().tree_hash()
+        );
+    }
+
+    #[test]
+    fn a_symlinked_output_directory_is_refused_unless_the_caller_resolves_it() {
+        let base = scratch("out-link");
+        let (real, link) = (base.join("real"), base.join("link"));
+        fs::create_dir_all(&real).expect("real");
+        fs::write(real.join("LICENSE"), "kept").expect("a file");
+        fs::create_dir_all(real.join("TV-R")).expect("an old entry");
+        fs::write(real.join("TV-R/old.txt"), "old").expect("a marker");
+        symlink(&real, &link).expect("a link");
+
+        let before = tree(&real);
+        assert!(generated().write(&link).is_err(), "refused");
+        assert_eq!(before, tree(&real), "nothing was removed or written");
+
+        let resolved = WriteOptions {
+            resolve_output_link: true,
+            ..WriteOptions::default()
+        };
+        generated().write_with(&link, resolved).expect("resolved");
+        assert_eq!(
+            dir_tree_hash(&real).expect("the tree"),
+            generated().tree_hash()
+        );
+        assert_eq!(fs::read(real.join("LICENSE")).expect("kept"), b"kept");
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("the link")
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn a_dangling_output_link_is_an_error_even_when_resolved_and_a_linked_ancestor_is_fine() {
+        let base = scratch("out-dangling");
+        let (gone, link) = (base.join("gone"), base.join("link"));
+        symlink(&gone, &link).expect("a dangling link");
+        let resolved = WriteOptions {
+            resolve_output_link: true,
+            ..WriteOptions::default()
+        };
+        assert!(generated().write_with(&link, resolved).is_err());
+        assert!(!gone.exists(), "nothing was created behind the link");
+
+        let (real, via) = (base.join("real"), base.join("via"));
+        fs::create_dir_all(&real).expect("real");
+        symlink(&real, &via).expect("a link");
+        generated()
+            .write(&via.join("vectors"))
+            .expect("an ancestor may be a link");
+        assert_eq!(
+            dir_tree_hash(&real.join("vectors")).expect("the tree"),
+            generated().tree_hash()
+        );
+    }
+
+    #[test]
+    fn the_command_refuses_a_linked_output_and_resolves_it_on_request() {
+        let base = scratch("cli-link");
+        let (real, link) = (base.join("real"), base.join("link"));
+        fs::create_dir_all(&real).expect("real");
+        symlink(&real, &link).expect("a link");
+        let refused = Command::new(env!("CARGO_BIN_EXE_glemo-vectors"))
+            .args(["generate", "--out"])
+            .arg(&link)
+            .output()
+            .expect("the emitter runs");
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("--resolve-out-link"));
+        assert!(tree(&real).len() == 1, "nothing was written");
+
+        let status = Command::new(env!("CARGO_BIN_EXE_glemo-vectors"))
+            .args(["generate", "--resolve-out-link", "--out"])
+            .arg(&link)
+            .status()
+            .expect("the emitter runs");
+        assert!(status.success());
+        assert_eq!(
+            dir_tree_hash(&real).expect("the tree"),
+            generated().tree_hash()
+        );
+
+        let direct = scratch("cli-direct");
+        run_binary(&direct);
+        assert_eq!(
+            dir_tree_hash(&direct).expect("the tree"),
+            generated().tree_hash()
+        );
+    }
+
+    #[test]
+    fn help_documents_the_flag_and_the_macos_case() {
+        let output = Command::new(env!("CARGO_BIN_EXE_glemo-vectors"))
+            .arg("--help")
+            .output()
+            .expect("the emitter runs");
+        assert!(output.status.success());
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("--resolve-out-link"), "{text}");
+        assert!(text.contains("/tmp"), "{text}");
+        assert!(text.contains("macOS"), "{text}");
     }
 }
