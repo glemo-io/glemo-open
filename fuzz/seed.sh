@@ -1,12 +1,37 @@
 #!/bin/sh
 # Writes the seed corpus of every fuzz target from the conformance vectors, so that the fuzzer starts from valid
 # receipts and trust bundles, and creates the working corpus fuzz/corpus/<target> that libFuzzer requires and adds
-# new inputs to, keeping what an earlier run left there. Usage: fuzz/seed.sh [seed directory, default fuzz/seeds]
+# new inputs to, keeping what an earlier run left there; a seed directory in fuzz/corpus is refused.
+# Usage: fuzz/seed.sh [seed directory, default fuzz/seeds]
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 corpus="${1:-$root/fuzz/seeds}"
 vectors="$root/vectors"
+
+# Prints the absolute physical path of $1, which need not exist yet.
+resolve() {
+  path="$1"
+  rest=""
+  case "$path" in
+    /*) ;;
+    *) path="$PWD/$path" ;;
+  esac
+  while [ ! -d "$path" ]; do
+    rest="/${path##*/}$rest"
+    path="${path%/*}"
+    [ -n "$path" ] || path=/
+  done
+  printf '%s%s\n' "$(CDPATH='' cd -P -- "$path" && pwd -P)" "$rest"
+}
+
+working="$(resolve "$root/fuzz/corpus")"
+case "$(resolve "$corpus")/" in
+  "$working"/*)
+    echo "fuzz/seed.sh: refusing to write seeds to $corpus, which is the working corpus fuzz/corpus or inside it" >&2
+    exit 64
+    ;;
+esac
 
 decode_payload() {
   text="$(jq -r '.payload' "$1")"
