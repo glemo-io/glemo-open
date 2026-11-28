@@ -1503,6 +1503,57 @@ fn vectors_run_fails_on_each_kind_of_difference() {
 }
 
 #[test]
+fn vectors_run_fails_a_vector_that_holds_anything_besides_input_and_expected() {
+    let corpus = corrupted("vector-strays");
+    fs::write(corpus.join("TV-R/R-001/stray.txt"), "x").expect("write");
+    fs::create_dir_all(corpus.join("TV-K/K-001/other")).expect("mkdir");
+    fs::write(corpus.join("TV-C/C-001/expected.json"), "{}").expect("write");
+    fs::write(corpus.join("fixtures/disclosure-repeated/notes.txt"), "x").expect("write");
+
+    let output = run_corpus(&corpus, "*");
+    assert_eq!(code(&output), 1, "{}{}", stdout(&output), stderr(&output));
+    let shown = stdout(&output);
+    for (name, entry) in [
+        ("TV-R-001", "stray.txt"),
+        ("TV-K-001", "other"),
+        ("TV-C-001", "expected.json"),
+        ("fixtures/disclosure-repeated", "notes.txt"),
+    ] {
+        assert!(
+            shown.contains(&format!("FAIL {name}: {entry} is not part of a vector")),
+            "{name}: {shown}"
+        );
+    }
+    assert!(shown.contains("ok TV-R-002"), "{shown}");
+    assert!(shown.ends_with("60 passed, 4 failed\n"), "{shown}");
+}
+
+#[test]
+fn vectors_run_rejects_a_suite_that_holds_a_file_that_is_not_a_vector() {
+    for suite in ["TV-R", "TV-K", "TV-C", "fixtures"] {
+        let corpus = corrupted(&format!("suite-stray-{suite}"));
+        fs::write(corpus.join(suite).join("stray.json"), "{}").expect("write");
+        let output = run_corpus(&corpus, "*");
+        assert_eq!(code(&output), 3, "{suite}: {}", stdout(&output));
+        assert!(stdout(&output).is_empty(), "{suite}: {}", stdout(&output));
+        assert!(
+            stderr(&output).contains(&format!("{suite}/stray.json is not a conformance vector")),
+            "{suite}: {}",
+            stderr(&output)
+        );
+    }
+    let corpus = corrupted("suite-stray-directory");
+    fs::create_dir_all(corpus.join("TV-R/other")).expect("mkdir");
+    let output = run_corpus(&corpus, "*");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("not listed in MANIFEST.json"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
 fn vectors_run_checks_the_corpus_against_the_manifest() {
     let corpus = corrupted("manifest");
     fs::remove_file(corpus.join("TV-R/R-005/expected/exit_code")).expect("remove");
