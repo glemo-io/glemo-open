@@ -39,7 +39,7 @@ const HALF_ORDER: Fe = [
 /// The eight points of order 1, 2, 4 and 8 decode but are refused: the identity makes every message verify under a
 /// verifier that does not check the order, and a strict verifier such as `verify_strict` of `ed25519-dalek` rejects such
 /// a key, so a bundle must not list one. They are the points with `y` equal to 1, `p - 1`, 0 and the two values of
-/// [`ORDER_8_Y`]. RFC 8037 section 2 requires the decoding for the `x` of an `OKP` key with `crv` `Ed25519`.
+/// the order-8 constant. RFC 8037 section 2 requires the decoding for the `x` of an `OKP` key with `crv` `Ed25519`.
 #[must_use]
 pub fn is_ed25519_point(encoding: &[u8; 32]) -> bool {
     let mut bytes = *encoding;
