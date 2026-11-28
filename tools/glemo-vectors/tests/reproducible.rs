@@ -209,7 +209,10 @@ fn generation_creates_the_output_directory_and_every_directory_inside_it_owner_o
         assert_eq!(mode & 0o777, 0o700, "{} is owner-only", dir.display());
         checked += 1;
     }
-    assert!(checked > 100, "the output and its subdirectories: {checked}");
+    assert!(
+        checked > 100,
+        "the output and its subdirectories: {checked}"
+    );
 }
 
 #[test]

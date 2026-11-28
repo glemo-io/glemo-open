@@ -73,7 +73,9 @@ impl Corpus {
     ///
     /// The missing parents of `out` are created first. Then `out` itself is created exclusively, so the call fails
     /// without writing anything if anything is at that path: a directory, a file or a symbolic link, live or dangling.
-    /// Every directory and file inside it is created new. Nothing is ever replaced in place.
+    /// Every directory and file inside it is created new. Nothing is ever replaced in place. On Unix `out` and every
+    /// directory inside it are created with mode `0o700`, so that no other user can swap a directory for a link
+    /// between two writes; the files keep the process umask.
     ///
     /// # Errors
     ///
@@ -85,7 +87,7 @@ impl Corpus {
                 with_context(&error, format!("cannot create {}", parent.display()))
             })?;
         }
-        fs::create_dir(out).map_err(|error| {
+        create_private_dir(out).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 with_context(
                     &error,
@@ -109,7 +111,7 @@ impl Corpus {
                     for component in parent.components() {
                         prefix.push(component);
                         if made.insert(prefix.clone()) {
-                            fs::create_dir(&prefix)?;
+                            create_private_dir(&prefix)?;
                         }
                     }
                 }
@@ -162,6 +164,13 @@ impl Corpus {
                 (None, _) => Some(Difference::Extra(path.clone())),
             }))
     }
+}
+
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
 }
 
 fn with_context(error: &io::Error, context: String) -> io::Error {
