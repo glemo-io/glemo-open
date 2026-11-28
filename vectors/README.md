@@ -10,4 +10,6 @@ Test vectors for the Glemo Receipt Profile and its verifier, in the layout of se
 
 Signatures are real: ES256 follows RFC 6979 with a low `s` and ML-DSA-65 is deterministic, so regenerating gives the same bytes. `cargo run -p glemo-vectors -- generate --out vectors` rewrites everything except this licence file, and a test fails if what is committed differs from what it writes.
 
+The emitter builds the corpus in a private staging directory inside the output directory and moves it into place by rename, so a link planted in the output directory is never written through, and it refuses an output directory that is itself a symbolic link unless `--resolve-out-link` is passed. Only the last component of the path is checked: on macOS `/tmp` is a link to `/private/tmp`, so `--out /tmp/vectors` works as it is and `--out /tmp` needs the flag. `glemo-vectors --help` says the same.
+
 Licence: CC0-1.0, see `LICENSE`.
