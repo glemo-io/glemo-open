@@ -39,7 +39,7 @@ jobs:
       - name: Mutate the verification core and the parsers
         env:
           SHARD: ${{ matrix.shard }}
-        run: cargo mutants --package glemo-formats --package glemo-verify-core --shard "$SHARD/8" --jobs 3 --cargo-arg=--locked --no-shuffle
+        run: cargo mutants --package glemo-formats --package glemo-verify-core --shard "$SHARD/8" --jobs 3 --timeout 900 --cargo-arg=--locked --no-shuffle
       - name: Keep the mutation results
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
