@@ -267,7 +267,16 @@ fn exit_4_bad_trust_bundle() {
     fs::write(&garbage, "this is not a trust bundle").expect("write");
     let mut args = case.args();
     args[3] = garbage.into();
-    assert_eq!(code(&run(&args)), 4, "a file that is not a bundle");
+    assert_eq!(code(&run(&args)), 3, "a file that is not JSON");
+    let output = run(&args);
+    assert!(output.stdout.is_empty());
+    assert!(stderr(&output).contains("JSON"), "{}", stderr(&output));
+
+    let not_a_bundle = dir.join("not-a-bundle.json");
+    fs::write(&not_a_bundle, "{\"payload\": 1}").expect("write");
+    let mut args = case.args();
+    args[3] = not_a_bundle.into();
+    assert_eq!(code(&run(&args)), 4, "JSON that is not a bundle");
 
     let mut args = case.args();
     args[7] = "1900000000".into();
@@ -814,10 +823,11 @@ fn files_that_cannot_be_read_are_input_errors() {
     assert_eq!(code(&output), 3, "an oversized file to canonicalize");
 
     let at_the_limit = dir.join("limit.json");
-    fs::File::create(&at_the_limit)
-        .expect("create")
-        .set_len(MAX_INPUT_BYTES)
-        .expect("a sparse file");
+    let mut contents = vec![b'a'; usize::try_from(MAX_INPUT_BYTES).expect("a size")];
+    contents[0] = b'"';
+    let last = contents.len() - 1;
+    contents[last] = b'"';
+    fs::write(&at_the_limit, contents).expect("write");
     let mut args = case.args();
     args[1] = at_the_limit.into();
     let output = run(&args);
@@ -832,18 +842,62 @@ fn files_that_cannot_be_read_are_input_errors() {
 }
 
 #[test]
-fn a_receipt_that_is_not_json_is_judged_by_the_core() {
+fn a_receipt_that_is_not_well_formed_json_is_an_input_error() {
     let case = Case::vector("R-001");
     let dir = scratch("not-json");
-    let file = dir.join("receipt.json");
-    fs::write(&file, b"\xff\xfe not a receipt").expect("write");
-    let mut args = case.args();
-    args[1] = file.into();
-    let output = run(&args);
-    assert_eq!(code(&output), 1, "{}", stderr(&output));
-    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
-    assert_eq!(report["result"], "invalid");
-    assert_eq!(report["checks"][0]["code"], "E_PARSE");
+    let whole = fs::read(case.input("receipt.json")).expect("receipt");
+    let mut trailing = whole.clone();
+    trailing.extend_from_slice(b" trailing");
+    let mut bom = b"\xef\xbb\xbf".to_vec();
+    bom.extend_from_slice(&whole);
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", Vec::new()),
+        ("binary", b"\xff\xfe not a receipt".to_vec()),
+        ("text", b"this is not JSON".to_vec()),
+        ("truncated", whole[..whole.len() / 2].to_vec()),
+        ("trailing garbage", trailing),
+        ("byte order mark", bom),
+        ("two values", b"{} {}".to_vec()),
+    ];
+    for (what, contents) in files {
+        let file = dir.join("receipt.json");
+        fs::write(&file, contents).expect("write");
+        let mut args = case.args();
+        args[1] = file.into();
+        let output = run(&args);
+        assert_eq!(code(&output), 3, "{what}: {}", stderr(&output));
+        assert!(output.stdout.is_empty(), "{what}: no report");
+        assert!(
+            stderr(&output).contains("JSON"),
+            "{what}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn a_receipt_that_is_json_but_not_a_receipt_is_judged_by_the_core() {
+    let case = Case::vector("R-001");
+    let dir = scratch("json-not-receipt");
+    let bundle = case.bundle();
+    for (what, contents) in [
+        ("an empty object", "{}"),
+        ("an array", "[]"),
+        ("a string", "\"receipt\""),
+        ("a float", "{\"signatures\": 1.5}"),
+        ("a repeated key", "{\"a\": 1, \"a\": 2}"),
+    ] {
+        let file = dir.join("receipt.json");
+        fs::write(&file, contents).expect("write");
+        let mut args = case.args();
+        args[1] = file.clone().into();
+        let output = run(&args);
+        assert_eq!(code(&output), 1, "{what}: {}", stderr(&output));
+        let expected = verify_receipt(contents.as_bytes(), &Inputs::new(&bundle), &case.options());
+        assert_eq!(stdout(&output), expected.to_json(), "{what}");
+        let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+        assert_eq!(report["result"], "invalid", "{what}");
+    }
 }
 
 #[cfg(unix)]
@@ -1016,6 +1070,18 @@ fn trust_show_exits_4_for_a_bundle_it_cannot_accept_and_3_for_a_file_it_cannot_r
     fs::write(&garbage, "{}").expect("write");
     let output = run([OsStr::new("trust"), OsStr::new("show"), garbage.as_os_str()]);
     assert_eq!(code(&output), 4, "{}", stderr(&output));
+
+    fs::write(&garbage, "not JSON").expect("write");
+    let output = run([OsStr::new("trust"), OsStr::new("show"), garbage.as_os_str()]);
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    let output = run([
+        OsStr::new("trust"),
+        OsStr::new("show"),
+        garbage.as_os_str(),
+        OsStr::new("--trust-pin"),
+        OsStr::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+    ]);
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
 
     let output = run([
         OsStr::new("trust"),
@@ -1279,6 +1345,222 @@ fn vectors_run_fails_on_each_kind_of_difference() {
 }
 
 #[test]
+fn vectors_run_checks_the_corpus_against_the_manifest() {
+    let corpus = corrupted("manifest");
+    fs::remove_file(corpus.join("TV-R/R-005/expected/exit_code")).expect("remove");
+    fs::remove_dir_all(corpus.join("TV-R/R-006")).expect("remove");
+    fs::remove_dir_all(corpus.join("TV-K/K-004")).expect("remove");
+    fs::remove_dir_all(corpus.join("TV-C/C-002")).expect("remove");
+    fs::remove_file(corpus.join("TV-R/R-007/input/pin")).expect("remove");
+    copy_tree(&corpus.join("TV-R/R-001"), &corpus.join("TV-R/R-099"));
+    fs::write(corpus.join("TV-R/R-008/expected/exit_code"), "2\n").expect("write");
+
+    let output = run_corpus(&corpus, "*");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    let shown = stdout(&output);
+    for name in [
+        "TV-R-005", "TV-R-006", "TV-K-004", "TV-C-002", "TV-R-007", "TV-R-099", "TV-R-008",
+    ] {
+        assert!(shown.contains(&format!("FAIL {name}: ")), "{name}: {shown}");
+    }
+    assert!(shown.contains("TV-R-006: not in the corpus"), "{shown}");
+    assert!(
+        shown.contains("TV-R-099: not listed in MANIFEST.json"),
+        "{shown}"
+    );
+    assert!(shown.ends_with("56 passed, 7 failed\n"), "{shown}");
+    let failed = shown
+        .lines()
+        .filter(|line| line.starts_with("FAIL "))
+        .count();
+    assert_eq!(failed, 7, "{shown}");
+
+    let output = run_corpus(&corpus, "TV-R-00[0-4]");
+    assert_eq!(code(&output), 64, "a filter has no classes");
+    let output = run_corpus(&corpus, "TV-R-001");
+    assert_eq!(
+        code(&output),
+        0,
+        "a vector outside the filter is not judged"
+    );
+}
+
+#[test]
+fn vectors_run_needs_the_manifest() {
+    let corpus = corrupted("no-manifest");
+    fs::remove_file(corpus.join("MANIFEST.json")).expect("remove");
+    let output = run_corpus(&corpus, "*");
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("MANIFEST.json"),
+        "{}",
+        stderr(&output)
+    );
+
+    fs::write(corpus.join("MANIFEST.json"), "not JSON").expect("write");
+    let output = run_corpus(&corpus, "*");
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+}
+
+#[test]
+fn vectors_run_fails_a_vector_with_options_or_inputs_it_does_not_know() {
+    let corpus = corrupted("unknown");
+    let options = corpus.join("TV-R/R-001/input/options.json");
+    fs::write(
+        &options,
+        "{\"historical\":false,\"max_skew\":300,\"now\":1793534520,\"strict_revocation\":false,\"teleport\":true}",
+    )
+    .expect("write");
+    fs::write(corpus.join("TV-R/R-002/input/status.bin"), "a status list").expect("write");
+    let options = corpus.join("TV-K/K-001/input/options.json");
+    fs::write(
+        &options,
+        "{\"historical\":false,\"now\":1795700000,\"extra\":1}",
+    )
+    .expect("write");
+
+    let output = run_corpus(&corpus, "*");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    let shown = stdout(&output);
+    assert!(
+        shown.contains("FAIL TV-R-001: unknown option teleport"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("FAIL TV-R-002: unknown input file status.bin"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("FAIL TV-K-001: unknown option extra"),
+        "{shown}"
+    );
+    assert!(shown.ends_with("59 passed, 3 failed\n"), "{shown}");
+}
+
+#[test]
+fn vectors_run_known_options_are_applied() {
+    let corpus = corrupted("options");
+    let options = corpus.join("TV-R/R-001/input/options.json");
+    fs::write(
+        &options,
+        "{\"historical\":false,\"max_skew\":300,\"now\":1793534520,\"require_status\":true,\"strict_revocation\":false}",
+    )
+    .expect("write");
+    let output = run_corpus(&corpus, "TV-R-001");
+    assert_eq!(
+        code(&output),
+        1,
+        "the report of a receipt that needs a status differs"
+    );
+    assert!(
+        stdout(&output).contains("FAIL TV-R-001: the report differs"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn a_warning_can_be_an_error_and_a_report_can_be_silent() {
+    let case = Case::vector("R-001");
+    let plain = run(case.args());
+    assert_eq!(code(&plain), 0);
+    let report = case.report();
+    assert!(
+        !report.warnings().is_empty(),
+        "R-001 carries W_STATUS_UNKNOWN"
+    );
+
+    let output = run(with(&case, &["--warnings-as-errors"]));
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(output.stdout, plain.stdout, "the report is the same");
+
+    let output = run(with(&case, &["--warnings-as-errors", "--format", "text"]));
+    assert_eq!(code(&output), 1);
+
+    let output = run(with(&case, &["--warnings-as-errors", "--require-status"]));
+    assert_eq!(code(&output), 2, "an indeterminate result keeps its code");
+
+    let invalid = Case::vector("R-004");
+    let output = run(with(&invalid, &["--warnings-as-errors"]));
+    assert_eq!(code(&output), 1);
+
+    let dir = scratch("warnings-trust");
+    let mut args = case.args();
+    args[3] = dir.join("missing.json").into();
+    args.push("--warnings-as-errors".into());
+    assert_eq!(code(&run(&args)), 3, "an input error keeps its code");
+
+    let historical = Case::vector("R-019");
+    assert!(historical.report().warnings().len() >= 2);
+    assert_eq!(code(&run(with(&historical, &[]))), 0);
+    assert_eq!(code(&run(with(&historical, &["--warnings-as-errors"]))), 1);
+}
+
+#[test]
+fn quiet_prints_no_report_and_keeps_the_exit_code() {
+    for (id, extra, expected) in [
+        ("R-001", vec![], 0),
+        ("R-004", vec![], 1),
+        ("R-001", vec!["--require-status"], 2),
+        ("R-001", vec!["--warnings-as-errors"], 1),
+    ] {
+        let case = Case::vector(id);
+        let mut args = extra.clone();
+        args.push("--quiet");
+        let output = run(with(&case, &args));
+        assert_eq!(
+            code(&output),
+            expected,
+            "{id} {extra:?}: {}",
+            stderr(&output)
+        );
+        assert!(output.stdout.is_empty(), "{id} {extra:?}");
+        assert!(
+            output.stderr.is_empty(),
+            "{id} {extra:?}: {}",
+            stderr(&output)
+        );
+    }
+    let case = Case::vector("R-001");
+    let output = run(with(&case, &["--quiet", "--format", "text"]));
+    assert_eq!(code(&output), 0);
+    assert!(output.stdout.is_empty());
+
+    let mut args = case.args();
+    args[3] = scratch("quiet").join("missing.json").into();
+    args.push("--quiet".into());
+    let output = run(&args);
+    assert_eq!(code(&output), 3, "a failure still says why on stderr");
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn the_verifier_can_say_that_it_is_the_audience() {
+    let case = Case::vector("R-001");
+    let bundle = case.bundle();
+    let expected = case.core(&bundle, None, |_, options| options.i_am_audience = true);
+    let output = run(with(&case, &["--i-am-audience"]));
+    assert_eq!(
+        code(&output),
+        i32::from(expected.exit_code()),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(stdout(&output), expected.to_json());
+}
+
+#[test]
+fn the_binary_is_not_published_until_the_corpus_is_part_of_the_package() {
+    let manifest = text(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
+    assert!(
+        manifest
+            .lines()
+            .any(|line| line.replace(' ', "") == "publish=false"),
+        "{manifest}"
+    );
+}
+
+#[test]
 fn vectors_run_over_a_directory_that_is_not_a_corpus_is_an_input_error() {
     let dir = scratch("empty-corpus");
     let output = run_corpus(&dir, "*");
@@ -1333,16 +1615,32 @@ fn help_lists_every_command_and_exits_zero() {
         "--require-inclusion",
         "--require-witnessed",
         "--require-status",
+        "--i-am-audience",
+        "--quiet",
+        "--warnings-as-errors",
     ] {
         assert!(help.contains(flag), "{flag}: {help}");
     }
+    assert!(help.contains("well-formed JSON"), "{help}");
+    assert!(help.contains("any warning"), "{help}");
+    for flag in ["--accept-suspended", "--status-max-age", "--min-pq-from"] {
+        assert!(!help.contains(flag), "{flag} is not a flag of the profile");
+    }
+    assert!(stdout(&run(["--help"])).contains("well-formed JSON"));
 }
 
-fn unshare_flags() -> Option<&'static [&'static str]> {
-    [&["-n"][..], &["-Urn"][..]].into_iter().find(|flags| {
-        Command::new("unshare")
-            .args(*flags)
+fn sandbox() -> Option<Vec<&'static str>> {
+    [
+        vec!["unshare", "-n"],
+        vec!["unshare", "-Urn"],
+        vec!["sudo", "-n", "unshare", "-n"],
+    ]
+    .into_iter()
+    .find(|prefix| {
+        Command::new(prefix[0])
+            .args(&prefix[1..])
             .arg("true")
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -1350,17 +1648,28 @@ fn unshare_flags() -> Option<&'static [&'static str]> {
     })
 }
 
+fn sandboxed(prefix: &[&str]) -> Command {
+    let mut command = Command::new(prefix[0]);
+    command.args(&prefix[1..]);
+    command
+}
+
 #[test]
 fn no_network_syscalls() {
-    let Some(flags) = unshare_flags() else {
-        eprintln!("skipped: no network namespace can be created here (unshare -n, unshare -Urn)");
+    let Some(prefix) = sandbox() else {
+        assert!(
+            std::env::var_os("GLEMO_ALLOW_MISSING_NETWORK_SANDBOX").is_some(),
+            "no network namespace can be created (unshare -n, unshare -Urn, sudo -n unshare -n): \
+             the proof that the binary needs no network cannot run. A developer who accepts that \
+             sets GLEMO_ALLOW_MISSING_NETWORK_SANDBOX; CI must not."
+        );
+        eprintln!("skipped on request: GLEMO_ALLOW_MISSING_NETWORK_SANDBOX is set");
         return;
     };
-    let interfaces = Command::new("unshare")
-        .args(flags)
+    let interfaces = sandboxed(&prefix)
         .args(["cat", "/proc/net/dev"])
         .output()
-        .expect("unshare starts");
+        .expect("the sandbox starts");
     let listing = String::from_utf8_lossy(&interfaces.stdout);
     let names: Vec<&str> = listing
         .lines()
@@ -1374,18 +1683,19 @@ fn no_network_syscalls() {
     );
 
     let case = Case::vector("R-001");
-    let mut command = Command::new("unshare");
-    command.args(flags).arg(env!("CARGO_BIN_EXE_glemo-verify"));
-    let output = command.args(case.args()).output().expect("unshare starts");
+    let output = sandboxed(&prefix)
+        .arg(env!("CARGO_BIN_EXE_glemo-verify"))
+        .args(case.args())
+        .output()
+        .expect("the sandbox starts");
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert_eq!(output.stdout, case.report().to_json().into_bytes());
 
-    let output = Command::new("unshare")
-        .args(flags)
+    let output = sandboxed(&prefix)
         .arg(env!("CARGO_BIN_EXE_glemo-verify"))
         .args(["vectors", "run"])
         .output()
-        .expect("unshare starts");
+        .expect("the sandbox starts");
     assert_eq!(code(&output), 0, "{}", stderr(&output));
 }
 
@@ -1422,8 +1732,16 @@ fn no_networking_crate_is_in_the_dependency_tree() {
     );
     assert!(names.contains(&"glemo-verify-core"), "{names:?}");
     for banned in [
+        "anstream",
+        "anstyle-parse",
+        "anstyle-query",
         "async-std",
         "attohttpc",
+        "colorchoice",
+        "is_terminal_polyfill",
+        "strsim",
+        "termcolor",
+        "utf8parse",
         "curl",
         "curl-sys",
         "h2",
