@@ -1,2 +1,3 @@
 exclude_globs = ["**/kani.rs"]
 exclude_re = ["apply_disclosures"]
+test_package = ["glemo-formats", "glemo-verify-core", "glemo-vectors"]
