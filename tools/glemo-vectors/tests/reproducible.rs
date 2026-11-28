@@ -764,3 +764,37 @@ fn the_holder_bound_fixtures_are_one_receipt_with_and_without_the_audience_flag(
         );
     }
 }
+
+#[test]
+fn a_fixture_readme_names_the_audience_option_only_when_its_options_file_holds_it() {
+    let files = generated().files();
+    let mut checked = 0_usize;
+    for (path, bytes) in files {
+        let Some(dir) = path
+            .strip_suffix("/input/options.json")
+            .filter(|dir| dir.starts_with("fixtures/"))
+        else {
+            continue;
+        };
+        let options: Value = serde_json::from_slice(bytes).expect("options");
+        let readme = String::from_utf8_lossy(
+            files
+                .get(&format!("{dir}/README.md"))
+                .unwrap_or_else(|| panic!("{dir} has a README")),
+        )
+        .into_owned();
+        let holds = options.get("i_am_audience").is_some();
+        let names_the_option = readme.contains("`i_am_audience`");
+        assert_eq!(
+            names_the_option, holds,
+            "{dir}: the README says the audience option is in options.json exactly when it is"
+        );
+        let holds_the_clock_and_the_audience = readme.contains("holds the clock and the audience");
+        assert!(
+            !holds_the_clock_and_the_audience || holds,
+            "{dir}: the README describes an audience option that options.json lacks"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 7, "every fixture was checked: {checked}");
+}

@@ -435,3 +435,120 @@ fn production_dependencies_do_not_include_a_json_library() {
     assert!(!section.contains("serde"), "{section}");
     assert!(section.contains("base64ct"), "{section}");
 }
+
+#[test]
+fn well_formedness_ignores_the_rules_of_the_profile() {
+    for text in [
+        "{}",
+        "[]",
+        "null",
+        r#"{"a":1,"a":2}"#,
+        r#"{"a":1,"\u0061":2}"#,
+        "1.5",
+        "-0",
+        "1e400",
+        "9007199254740992",
+        "99999999999999999999999999999999999999999",
+        r#"{"a":1.5,"a":9007199254740993}"#,
+        " \t\r\n[1.5, {\"a\": 1, \"a\": 2}]\n",
+    ] {
+        assert!(json::is_well_formed(text.as_bytes()), "{text}");
+    }
+    let nested = |depth: usize| "[".repeat(depth) + "1.5" + &"]".repeat(depth);
+    assert!(json::is_well_formed(nested(32).as_bytes()));
+    assert!(!json::is_well_formed(nested(33).as_bytes()));
+}
+
+#[test]
+fn well_formedness_sees_a_syntax_error_after_a_rule_violation() {
+    for text in [
+        r#"{"a":1,"a":2,"#,
+        r#"{"a":1.5,"b":"#,
+        r#"{"a":1,"a""#,
+        "[9007199254740993, }",
+        r#"{"a":1,"a":2} x"#,
+        r#"{"a":1.5} {}"#,
+        "[1.5,]",
+        "[01.5]",
+        "[1e]",
+        "[-]",
+        r#"{"a":-0,"a":"\ud800"}"#,
+    ] {
+        assert!(!json::is_well_formed(text.as_bytes()), "{text}");
+        assert!(
+            parse(text).is_err(),
+            "{text} is not accepted by the strict parser either"
+        );
+    }
+    assert!(!json::is_well_formed(b""));
+    assert!(!json::is_well_formed(b"\xff"));
+    assert!(!json::is_well_formed(b"\xef\xbb\xbf{}"));
+    assert!(!json::is_well_formed(b"\"\xc3\x28\""));
+}
+
+#[test]
+fn a_value_the_strict_parser_accepts_is_well_formed_and_a_syntax_error_is_not() {
+    for vector in ["C-001", "C-002", "C-005"] {
+        let payload = self::vector(&format!("{vector}/input/payload.json"));
+        assert!(json::parse(&payload).is_ok(), "{vector}");
+        assert!(json::is_well_formed(&payload), "{vector}");
+    }
+    for vector in ["C-003", "C-004"] {
+        let payload = self::vector(&format!("{vector}/input/payload.json"));
+        assert!(json::parse(&payload).is_err(), "{vector}");
+        assert!(
+            json::is_well_formed(&payload),
+            "{vector} breaks a rule of the profile, not the syntax"
+        );
+    }
+}
+
+const TOKENS: [&str; 30] = [
+    "{",
+    "}",
+    "[",
+    "]",
+    ",",
+    ":",
+    " ",
+    "\n",
+    "\"a\"",
+    "\"b\"",
+    "\"\\u0061\"",
+    "\"\\ud83d\\ude00\"",
+    "\"\\ud83d\"",
+    "\"\\x\"",
+    "\"",
+    "1",
+    "0",
+    "01",
+    "-",
+    "-0",
+    "1.5",
+    "1e5",
+    "1e",
+    "9007199254740993",
+    "null",
+    "true",
+    "fals",
+    "\u{e9}",
+    "\u{feff}",
+    "\t",
+];
+
+proptest! {
+    #[test]
+    fn well_formedness_agrees_with_an_independent_json_parser(
+        tokens in proptest::collection::vec(proptest::sample::select(TOKENS.to_vec()), 0..30),
+    ) {
+        let text: String = tokens.concat();
+        let independent = serde_json::from_slice::<serde_json::Value>(text.as_bytes()).is_ok();
+        prop_assert_eq!(json::is_well_formed(text.as_bytes()), independent, "{}", text);
+        if json::parse(text.as_bytes()).is_ok() {
+            prop_assert!(json::is_well_formed(text.as_bytes()));
+        }
+        if json::parse(text.as_bytes()) == Err(FormatError::Json) {
+            prop_assert!(!json::is_well_formed(text.as_bytes()));
+        }
+    }
+}

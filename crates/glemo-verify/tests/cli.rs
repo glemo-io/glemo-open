@@ -867,6 +867,19 @@ fn a_receipt_that_is_not_well_formed_json_is_an_input_error() {
         ("trailing garbage", trailing),
         ("byte order mark", bom),
         ("two values", b"{} {}".to_vec()),
+        (
+            "a repeated key, then truncated",
+            b"{\"a\":1,\"a\":2,".to_vec(),
+        ),
+        ("a float, then truncated", b"{\"a\":1.5,\"b\":".to_vec()),
+        (
+            "an integer beyond 2^53, then a stray byte",
+            b"[9007199254740993, }".to_vec(),
+        ),
+        (
+            "a repeated key, then trailing text",
+            b"{\"a\":1,\"a\":2} x".to_vec(),
+        ),
     ];
     for (what, contents) in files {
         let file = dir.join("receipt.json");
@@ -882,6 +895,124 @@ fn a_receipt_that_is_not_well_formed_json_is_an_input_error() {
             stderr(&output)
         );
     }
+}
+
+#[test]
+fn a_file_that_breaks_a_profile_rule_before_its_syntax_error_is_still_not_well_formed() {
+    let case = Case::vector("R-001");
+    let dir = scratch("rule-then-syntax");
+    let candidate = dir.join("candidate.json");
+    for (what, contents) in [
+        ("a repeated key", "{\"a\":1,\"a\":2,"),
+        ("a float", "{\"a\":1.5,\"b\":"),
+    ] {
+        fs::write(&candidate, contents).expect("write");
+
+        let mut args = case.args();
+        args[3] = candidate.clone().into();
+        let output = run(&args);
+        assert_eq!(
+            code(&output),
+            3,
+            "{what} as the bundle: {}",
+            stderr(&output)
+        );
+        assert!(output.stdout.is_empty(), "{what}: no report");
+
+        let output = run([
+            OsStr::new("trust"),
+            OsStr::new("show"),
+            candidate.as_os_str(),
+        ]);
+        assert_eq!(
+            code(&output),
+            3,
+            "{what} for trust show: {}",
+            stderr(&output)
+        );
+
+        let mut args = case.args();
+        args[1] = candidate.clone().into();
+        let output = run(&args);
+        assert_eq!(
+            code(&output),
+            3,
+            "{what} as the receipt: {}",
+            stderr(&output)
+        );
+        assert!(output.stdout.is_empty(), "{what}: no report");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_an_input_error_and_never_blocks() {
+    use std::process::Child;
+    use std::time::{Duration, Instant};
+
+    fn finish(mut child: Child, what: &str) -> Output {
+        let started = Instant::now();
+        loop {
+            if child.try_wait().expect("wait").is_some() {
+                return child.wait_with_output().expect("output");
+            }
+            if started.elapsed() > Duration::from_secs(20) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{what}: the program blocks on a named pipe");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    let case = Case::vector("R-001");
+    let dir = scratch("fifo");
+    let pipe = dir.join("pipe.json");
+    let made = Command::new("mkfifo").arg(&pipe).status().expect("mkfifo");
+    assert!(made.success(), "mkfifo works");
+    let link = dir.join("link-to-pipe.json");
+    std::os::unix::fs::symlink(&pipe, &link).expect("symlink");
+    let regular = dir.join("regular.json");
+    fs::copy(case.input("receipt.json"), &regular).expect("copy");
+    let regular_link = dir.join("link-to-regular.json");
+    std::os::unix::fs::symlink(&regular, &regular_link).expect("symlink");
+
+    for (what, path) in [("a named pipe", &pipe), ("a link to a named pipe", &link)] {
+        for position in [1_usize, 3] {
+            let mut args = case.args();
+            args[position] = path.clone().into();
+            let child = binary()
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("the binary starts");
+            let output = finish(child, what);
+            assert_eq!(
+                code(&output),
+                3,
+                "{what} at {position}: {}",
+                stderr(&output)
+            );
+            assert!(output.stdout.is_empty(), "{what}: no report");
+            assert!(
+                stderr(&output).contains("not a regular file"),
+                "{what}: {}",
+                stderr(&output)
+            );
+        }
+    }
+
+    let mut args = case.args();
+    args[1] = regular_link.into();
+    let output = run(&args);
+    assert_eq!(
+        code(&output),
+        0,
+        "a link to a regular file is read: {}",
+        stderr(&output)
+    );
 }
 
 #[test]
@@ -1332,6 +1463,15 @@ fn vectors_run_fails_on_each_kind_of_difference() {
         "{}",
     )
     .expect("write");
+    fs::create_dir_all(corpus.join("TV-R/R-004/input/attestations")).expect("mkdir");
+    fs::write(corpus.join("TV-R/R-004/input/attestations/a.cose"), "x").expect("write");
+    fs::write(corpus.join("TV-K/K-004/expected/extra.json"), "{}").expect("write");
+    fs::create_dir_all(corpus.join("TV-C/C-002/expected/nested")).expect("mkdir");
+    fs::write(
+        corpus.join("fixtures/disclosure-short-salt/expected/notes.txt"),
+        "x",
+    )
+    .expect("write");
 
     let output = run_corpus(&corpus, "*");
     assert_eq!(code(&output), 1, "{}", stdout(&output));
@@ -1347,10 +1487,18 @@ fn vectors_run_fails_on_each_kind_of_difference() {
         "TV-R-001",
         "TV-R-003",
         "fixtures/disclosure-repeated",
+        "TV-R-004",
+        "TV-K-004",
+        "TV-C-002",
+        "fixtures/disclosure-short-salt",
     ] {
         assert!(shown.contains(&format!("FAIL {name}: ")), "{name}: {shown}");
     }
-    assert!(shown.ends_with("54 passed, 10 failed\n"), "{shown}");
+    assert!(shown.contains("attestations"), "{shown}");
+    assert!(shown.contains("extra.json"), "{shown}");
+    assert!(shown.contains("nested"), "{shown}");
+    assert!(shown.contains("notes.txt"), "{shown}");
+    assert!(shown.ends_with("50 passed, 14 failed\n"), "{shown}");
 }
 
 #[test]
