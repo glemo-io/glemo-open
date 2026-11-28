@@ -1,3 +1,24 @@
 exclude_globs = ["**/kani.rs"]
-exclude_re = ["apply_disclosures"]
+# One pattern per mutant named in mutants-equivalent.md, which gives the reason it is left out.
+exclude_re = [
+    "^crates/glemo-formats/src/header\\.rs:175:36: replace match guard UNDERSTOOD_CRIT\\.contains\\(&name\\.as_str\\(\\)\\) with false in understood$",
+    "^crates/glemo-formats/src/json\\.rs:410:21: delete match arm 0xdc00\\.\\.= 0xdfff in Parser<'_>::escape$",
+    "^crates/glemo-formats/src/json\\.rs:427:32: replace \\| with \\^ in Parser<'_>::hex4$",
+    "^crates/glemo-formats/src/trust_bundle\\.rs:1002:54: replace == with != in root_keys$",
+    "^crates/glemo-formats/src/claims/ctx\\.rs:63:9: delete match arm Code::Parse \\| Code::Canon in rank$",
+    "^crates/glemo-formats/src/claims/ctx\\.rs:64:9: delete match arm Code::ProfileUnsupported in rank$",
+    "^crates/glemo-verify-core/src/sig/ed25519\\.rs:98:24: replace \\| with \\^ in sub_raw$",
+    "^crates/glemo-formats/src/json\\.rs:194:22: replace \\+= with \\*= in Parser<'_>::skip_whitespace$",
+    "^crates/glemo-formats/src/json\\.rs:303:22: replace \\+= with \\*= in Parser<'_>::digits$",
+    "^crates/glemo-formats/src/json\\.rs:366:26: replace \\+= with \\*= in Parser<'_>::string$",
+    "^crates/glemo-formats/src/json\\.rs:375:30: replace \\+= with -= in Parser<'_>::string$",
+    "^crates/glemo-formats/src/json\\.rs:385:18: replace \\+= with -= in Parser<'_>::escape$",
+    "^crates/glemo-formats/src/claims/scalar\\.rs:75:19: replace \\+= with \\*= in uri_characters$",
+    "^crates/glemo-formats/src/claims/scalar\\.rs:81:19: replace \\+= with \\*= in uri_characters$",
+    "^crates/glemo-verify-core/src/sig/ed25519\\.rs:76:5: replace split -> \\(u64, u64\\) with \\(0, 1\\)$",
+    "^crates/glemo-verify-core/src/sig/ed25519\\.rs:76:5: replace split -> \\(u64, u64\\) with \\(1, 1\\)$",
+    "^crates/glemo-verify-core/src/sig/ed25519\\.rs:105:17: replace != with == in fold$",
+    "^crates/glemo-verify-core/src/lib\\.rs:48:9: replace fuzzing::apply_disclosures -> Result<\\(Value, bool\\), Code> with Ok\\(\\(Default::default\\(\\), true\\)\\)$",
+    "^crates/glemo-verify-core/src/lib\\.rs:48:9: replace fuzzing::apply_disclosures -> Result<\\(Value, bool\\), Code> with Ok\\(\\(Default::default\\(\\), false\\)\\)$",
+]
 test_package = ["glemo-formats", "glemo-verify-core", "glemo-vectors"]
