@@ -4,7 +4,7 @@ A `kind: authorization` receipt of the shape of the profile example of section 9
 
 In an authorization receipt `decision` has no `mode`, no signer and no signature, because the authorization service decides and the issuer is its only signer. The mandate chain, the status evidence and the facts it names are not verified by the steps this slice covers.
 
-`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds the clock.
+`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds the clock and `expected/report.json` is the report of the verifier.
 
 The keys are derived from public seeds and are not production keys.
 

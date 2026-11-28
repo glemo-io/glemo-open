@@ -536,7 +536,10 @@ fn digests(value: &Value, out: &mut Vec<String>) {
 #[test]
 fn every_disclosure_of_every_receipt_hashes_to_one_digest_of_its_payload() {
     for (path, bytes) in generated().files() {
-        if !path.ends_with("/input/receipt.json") {
+        let defective = ["disclosure-digest-not-in-payload", "disclosure-repeated"]
+            .iter()
+            .any(|name| path.starts_with(&format!("fixtures/{name}/")));
+        if !path.ends_with("/input/receipt.json") || defective {
             continue;
         }
         let object: Value = serde_json::from_slice(bytes).expect("a receipt");

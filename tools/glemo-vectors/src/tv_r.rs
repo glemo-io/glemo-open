@@ -11,7 +11,7 @@ use crate::fixtures::{
 };
 use crate::keys::b64;
 use crate::manifest::{Deferred, Entry, Expectation};
-use crate::receipt::{Bytes, DecisionSignature, Receipt, SigPlan, opaque};
+use crate::receipt::{Bytes, DecisionSignature, Disclosure, Receipt, SigPlan, hash_b64, opaque};
 use base64ct::{Base64, Base64UrlUnpadded, Encoding};
 use glemo_verify_core::trust::TrustBundle;
 use glemo_verify_core::{Inputs, Report, VerifyOptions, verify_receipt};
@@ -81,11 +81,15 @@ fn bundle_with(keys: &Keys, iat: u64, edit: impl FnOnce(&mut Value)) -> Bundle {
         .as_array_mut()
         .expect("an array")
         .push(keys.issuer_es256_alt.entry(KEY_NBF, KEY_EXP));
-    let deciders = payload["deciders"][0]["keys"]
+    payload["deciders"][0]["keys"]
         .as_array_mut()
-        .expect("an array");
-    deciders.push(keys.decider_alt.entry(KEY_NBF, KEY_EXP));
-    deciders.push(keys.cosigner.entry(KEY_NBF, KEY_EXP));
+        .expect("an array")
+        .push(keys.decider_alt.entry(KEY_NBF, KEY_EXP));
+    payload["cosigners"] = json!([{
+        "id": "cosigner-bank-a",
+        "role": "bank",
+        "keys": [keys.cosigner.entry(KEY_NBF, KEY_EXP)]
+    }]);
     edit(&mut payload);
     Bundle {
         bytes: signed(&payload, &keys.roots),
@@ -574,7 +578,7 @@ fn all(keys: &Keys) -> Vec<Vector> {
         "R-033",
         "A required cosigner is missing",
         "2.5.8, 3.2 steps 4 and 6",
-        "`sig_policy.cosigners` lists the bank's key with `required: true`, and the receipt carries only the two issuer signatures. The key is one of those that the trust bundle lists under the bank's operator.",
+        "`sig_policy.cosigners` lists the bank's key with `required: true`, and the receipt carries only the two issuer signatures. The key is the one that the trust bundle lists in its `cosigners` registry with the role `bank`.",
         r.seal(),
         Expectation::invalid("E_SIG_POLICY_UNMET"),
     ));
@@ -895,6 +899,7 @@ pub(crate) fn add(corpus: &mut Corpus, entries: &mut Vec<Entry>) {
         });
     }
     add_authorization_fixture(corpus, &keys);
+    add_disclosure_fixtures(corpus, &keys);
     entries.push(Entry {
         id: "R-030".to_owned(),
         suite: "TV-R",
@@ -921,23 +926,141 @@ pub(crate) fn add(corpus: &mut Corpus, entries: &mut Vec<Entry>) {
     });
 }
 
-const FIXTURE_README: &str = "# Authorization receipt with its mandate\n\nA `kind: authorization` receipt of the shape of the profile example of section 9.7.4, with the `mandate` object that R-020 leaves out. It is not a vector of the profile's list: it is the positive control of R-020, and the tests of this repository check that R-020 is this receipt minus its mandate and that this receipt passes steps 1 to 7 and has no schema finding.\n\nIn an authorization receipt `decision` has no `mode`, no signer and no signature, because the authorization service decides and the issuer is its only signer. The mandate chain, the status evidence and the facts it names are not verified by the steps this slice covers.\n\n`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds the clock.\n\nThe keys are derived from public seeds and are not production keys.\n\nLicence: CC0-1.0.\n";
+/// A disclosure made from the JSON array `array`, with the salt and the name it says.
+fn custom_disclosure(array: &Value) -> Disclosure {
+    let encoded = b64(serde_json::to_string(array).expect("JSON").as_bytes());
+    Disclosure {
+        digest: hash_b64(encoded.as_bytes()),
+        encoded,
+    }
+}
+
+fn salt(bytes: usize) -> String {
+    b64(&vec![7_u8; bytes])
+}
+
+/// A decision receipt of `n` that carries the disclosures of `extra` besides its own.
+fn disclosed<'k>(keys: &'k Keys, n: u64, extra: &[&Disclosure]) -> Receipt<'k> {
+    let mut r = decision_receipt(keys, &Spec::new(n));
+    for disclosure in extra {
+        r.claims["_sd"]
+            .as_array_mut()
+            .expect("an array")
+            .push(disclosure.digest.clone().into());
+        r.disclosures.push(disclosure.encoded.clone());
+    }
+    r
+}
+
+const DISCLOSURE_FIXTURES: [(&str, &str); 4] = [
+    (
+        "disclosure-digest-not-in-payload",
+        "A disclosure that the receipt carries and that no digest of the payload matches. Step 8 of section 3.2 rejects it with `E_DISCLOSURE_DIGEST`.",
+    ),
+    (
+        "disclosure-repeated",
+        "A disclosure that the receipt carries twice. Each disclosure appears once, so step 8 rejects the receipt with `E_DISCLOSURE_DIGEST`.",
+    ),
+    (
+        "disclosure-name-collision",
+        "A disclosure that names `aud`, a claim that is in the clear in the payload. Step 8 rejects it with `E_DISCLOSURE_COLLISION`.",
+    ),
+    (
+        "disclosure-short-salt",
+        "A disclosure of `posture` with a salt of 64 bits. The receipt is valid and carries the warning `W_SALT_SHORT`.",
+    ),
+];
+
+/// The receipts of the fixtures that show the disclosure rules of step 8, which no vector of the profile's list covers.
+fn disclosure_fixture_receipts(keys: &Keys) -> Vec<Vec<u8>> {
+    let posture = |bytes: usize| {
+        custom_disclosure(&json!([
+            salt(bytes),
+            "posture",
+            {"risk_state": "normal", "signals_hash": opaque("signals")}
+        ]))
+    };
+    let stray = custom_disclosure(
+        &json!([salt(16), "posture", {"risk_state": "normal", "signals_hash": opaque("other")}]),
+    );
+    let mut repeated = decision_receipt(keys, &Spec::new(201));
+    let first = repeated.disclosures[0].clone();
+    repeated.disclosures.push(first);
+    let on_aud = custom_disclosure(&json!([salt(16), "aud", "urn:glemo:tenant:other"]));
+    vec![
+        {
+            let mut r = decision_receipt(keys, &Spec::new(200));
+            r.disclosures.push(stray.encoded);
+            r.seal()
+        },
+        repeated.seal(),
+        disclosed(keys, 202, &[&on_aud]).seal(),
+        disclosed(keys, 203, &[&posture(8)]).seal(),
+    ]
+}
+
+fn add_disclosure_fixtures(corpus: &mut Corpus, keys: &Keys) {
+    let bundle = bundle(keys);
+    for ((name, description), receipt) in DISCLOSURE_FIXTURES
+        .iter()
+        .zip(disclosure_fixture_receipts(keys))
+    {
+        let dir = format!("fixtures/{name}");
+        corpus.insert(
+            format!("{dir}/README.md"),
+            format!(
+                "# {name}\n\nA fixture of the disclosure rules of step 8 of the receipt verification, not a vector of the profile's list.\n\n{description}\n\n`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds the clock. `expected/report.json` is the report of the verifier.\n\nThe keys are derived from public seeds and are not production keys.\n\nLicence: CC0-1.0.\n"
+            ),
+        );
+        let vector = fixture_vector(&receipt, &bundle);
+        corpus.insert(format!("{dir}/input/receipt.json"), receipt);
+        corpus.insert(format!("{dir}/input/trust.json"), bundle.bytes.clone());
+        corpus.insert(format!("{dir}/input/pin"), bundle.pin.clone());
+        corpus.insert(
+            format!("{dir}/input/options.json"),
+            Options::at(NOW).render(),
+        );
+        corpus.insert(
+            format!("{dir}/expected/report.json"),
+            report(&vector).into_bytes(),
+        );
+    }
+}
+
+const FIXTURE_README: &str = "# Authorization receipt with its mandate\n\nA `kind: authorization` receipt of the shape of the profile example of section 9.7.4, with the `mandate` object that R-020 leaves out. It is not a vector of the profile's list: it is the positive control of R-020, and the tests of this repository check that R-020 is this receipt minus its mandate and that this receipt passes steps 1 to 7 and has no schema finding.\n\nIn an authorization receipt `decision` has no `mode`, no signer and no signature, because the authorization service decides and the issuer is its only signer. The mandate chain, the status evidence and the facts it names are not verified by the steps this slice covers.\n\n`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds the clock and `expected/report.json` is the report of the verifier.\n\nThe keys are derived from public seeds and are not production keys.\n\nLicence: CC0-1.0.\n";
 
 /// The authorization receipt with its mandate, which the tests use as the positive control of R-020.
 fn add_authorization_fixture(corpus: &mut Corpus, keys: &Keys) {
     let dir = "fixtures/authorization-receipt-with-mandate";
     let bundle = bundle(keys);
+    let receipt = authorization_receipt(keys, 20).seal();
     corpus.insert(format!("{dir}/README.md"), FIXTURE_README);
     corpus.insert(
-        format!("{dir}/input/receipt.json"),
-        authorization_receipt(keys, 20).seal(),
+        format!("{dir}/expected/report.json"),
+        report(&fixture_vector(&receipt, &bundle)).into_bytes(),
     );
+    corpus.insert(format!("{dir}/input/receipt.json"), receipt);
     corpus.insert(format!("{dir}/input/trust.json"), bundle.bytes);
     corpus.insert(format!("{dir}/input/pin"), bundle.pin);
     corpus.insert(
         format!("{dir}/input/options.json"),
         Options::at(NOW).render(),
     );
+}
+
+/// The inputs of a fixture, which is not a vector of the profile's list and has no expectation in the manifest.
+fn fixture_vector(receipt: &[u8], bundle: &Bundle) -> Vector {
+    Vector {
+        id: "fixture",
+        title: "fixture",
+        section: "3.2",
+        description: "",
+        receipt: receipt.to_vec(),
+        bundle: bundle.clone(),
+        options: Options::at(NOW),
+        extra: Vec::new(),
+        expectation: Expectation::valid(),
+    }
 }
 
 #[cfg(test)]
@@ -947,7 +1070,6 @@ mod variants {
 
     use super::*;
     use crate::keys::Signer;
-    use crate::receipt::{Disclosure, hash_b64};
     use glemo_formats::Code;
     use glemo_verify_core::{CheckStatus, Result3};
 
@@ -1093,10 +1215,7 @@ mod variants {
             base: bundle(&keys),
         };
         let without_cosigner = bundle_with(&keys, BUNDLE_IAT, |p| {
-            p["deciders"][0]["keys"]
-                .as_array_mut()
-                .expect("an array")
-                .retain(|entry| entry["kid"] != keys.cosigner.kid.as_str());
+            p.as_object_mut().expect("an object").remove("cosigners");
         });
         for (required, n) in [(false, 106), (true, 107)] {
             let mut r = cx.decision(n);
@@ -1649,30 +1768,6 @@ mod variants {
         );
     }
 
-    fn custom_disclosure(array: &Value) -> Disclosure {
-        let encoded = b64(serde_json::to_string(array).expect("JSON").as_bytes());
-        Disclosure {
-            digest: hash_b64(encoded.as_bytes()),
-            encoded,
-        }
-    }
-
-    fn salt(bytes: usize) -> String {
-        b64(&vec![7_u8; bytes])
-    }
-
-    fn disclosed<'k>(cx: &Ctx<'k>, n: u64, extra: &[&Disclosure]) -> Receipt<'k> {
-        let mut r = decision_receipt(cx.keys, &Spec::new(n));
-        for disclosure in extra {
-            r.claims["_sd"]
-                .as_array_mut()
-                .expect("an array")
-                .push(disclosure.digest.clone().into());
-            r.disclosures.push(disclosure.encoded.clone());
-        }
-        r
-    }
-
     #[test]
     fn a_disclosed_claim_that_collides_with_a_plain_claim_or_another_disclosure_is_rejected() {
         let keys = Keys::new();
@@ -1682,14 +1777,18 @@ mod variants {
         };
         let on_aud = custom_disclosure(&json!([salt(16), "aud", "urn:glemo:tenant:other"]));
         let on_sd = custom_disclosure(&json!([salt(16), "_sd", []]));
-        let first = custom_disclosure(&json!([salt(16), "posture", {"risk_state": "normal"}]));
-        let second = custom_disclosure(&json!([salt(17), "posture", {"risk_state": "normal"}]));
+        let first = custom_disclosure(
+            &json!([salt(16), "posture", {"risk_state": "normal", "signals_hash": opaque("signals")}]),
+        );
+        let second = custom_disclosure(
+            &json!([salt(17), "posture", {"risk_state": "normal", "signals_hash": opaque("signals")}]),
+        );
         for (n, extra) in [
             (160, vec![&on_aud]),
             (161, vec![&on_sd]),
             (162, vec![&first, &second]),
         ] {
-            let report = verify(&on(&cx, disclosed(&cx, n, &extra)), |_| {});
+            let report = verify(&on(&cx, disclosed(&keys, n, &extra)), |_| {});
             assert_eq!(report.result, Result3::Invalid, "{n}: {:?}", report.checks);
             assert_eq!(
                 failure(&report),
@@ -1706,8 +1805,10 @@ mod variants {
             keys: &keys,
             base: bundle(&keys),
         };
-        let short = custom_disclosure(&json!([salt(8), "posture", {"risk_state": "normal"}]));
-        let report = verify(&on(&cx, disclosed(&cx, 163, &[&short])), |_| {});
+        let short = custom_disclosure(
+            &json!([salt(8), "posture", {"risk_state": "normal", "signals_hash": opaque("signals")}]),
+        );
+        let report = verify(&on(&cx, disclosed(&keys, 163, &[&short])), |_| {});
         assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
         assert_eq!(warnings(&report), [("disclosures", Code::SaltShort)]);
     }
@@ -1720,13 +1821,13 @@ mod variants {
             base: bundle(&keys),
         };
         let element = custom_disclosure(&json!([salt(16), "posture"]));
-        let report = verify(&on(&cx, disclosed(&cx, 164, &[&element])), |_| {});
+        let report = verify(&on(&cx, disclosed(&keys, 164, &[&element])), |_| {});
         assert_eq!(
             failure(&report),
             Some(("disclosures", Code::DisclosureDigest))
         );
         let wrong = custom_disclosure(&json!([salt(16), "posture", 1, 2]));
-        let report = verify(&on(&cx, disclosed(&cx, 165, &[&wrong])), |_| {});
+        let report = verify(&on(&cx, disclosed(&keys, 165, &[&wrong])), |_| {});
         assert_eq!(
             failure(&report),
             Some(("disclosures", Code::DisclosureDigest))
@@ -1748,7 +1849,7 @@ mod variants {
         ];
         for (n, (name, value)) in (170..).zip(cases) {
             let bad = custom_disclosure(&json!([salt(16), name, value]));
-            let mut r = disclosed(&cx, n, &[]);
+            let mut r = disclosed(&keys, n, &[]);
             if name == "sub" {
                 let replaced = r.disclosures.pop().expect("the sub disclosure");
                 let replaced = Value::from(hash_b64(replaced.as_bytes()));
@@ -1775,7 +1876,7 @@ mod variants {
                 "{name}"
             );
         }
-        let mut r = disclosed(&cx, 180, &[]);
+        let mut r = disclosed(&keys, 180, &[]);
         let mismatched = custom_disclosure(&json!([salt(16), "value", "text"]));
         r.claims["evidence"][0]["selectors"][0]["_sd"] = json!([mismatched.digest]);
         r.disclosures[0] = mismatched.encoded;

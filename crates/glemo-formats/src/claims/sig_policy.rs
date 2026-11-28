@@ -82,7 +82,17 @@ impl Ctx {
         let signers = self.field(members, "signers", at, |ctx, value, at| {
             ctx.list(value, at, 1, Self::signer)
         });
-        let decision_signer = self.optional(members, "decision_signer", at, Self::decision_signer);
+        let decision_signer = if kind == Some(Kind::Authorization) {
+            if members.contains_key("decision_signer") {
+                self.schema(
+                    &at.key("decision_signer"),
+                    "belongs to decision receipts only",
+                );
+            }
+            Some(None)
+        } else {
+            self.optional(members, "decision_signer", at, Self::decision_signer)
+        };
         let scope_reader = |ctx: &mut Self, value: &Value, at: &At<'_>| {
             ctx.list(value, at, 0, |ctx, value, at| {
                 ctx.choice(value, at, ScopeClaim::from_text)

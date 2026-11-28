@@ -9,7 +9,9 @@
 //! Only the first violation in reading order is reported: a trust root is accepted whole or not at all.
 
 use crate::base64url;
-use crate::claims::{AttestorRole, Digest, Tee, is_https_issuer, is_https_uri, is_version_part};
+use crate::claims::{
+    AttestorRole, CosignerRole, Digest, Tee, is_https_issuer, is_https_uri, is_version_part,
+};
 use crate::header::Alg;
 use crate::json::{self, Value};
 use crate::{Code, FormatError, jcs};
@@ -34,7 +36,7 @@ pub const MAX_LIFETIME: u64 = 90 * 24 * 60 * 60;
 const PROFILE_PREFIX: &str = "glemo-trust-bundle/";
 const MAX_LABEL_BYTES: usize = 256;
 const FORBIDDEN: [&str; 3] = ["x5c", "jku", "jwk"];
-const UNDERSTOOD: [&str; 13] = [
+const UNDERSTOOD: [&str; 14] = [
     "profile",
     "version",
     "iat",
@@ -48,6 +50,7 @@ const UNDERSTOOD: [&str; 13] = [
     "status_list_issuers",
     "verifier_releases",
     "deciders",
+    "cosigners",
 ];
 
 type Members = BTreeMap<String, Value>;
@@ -476,6 +479,21 @@ pub struct Decider {
     pub keys: Vec<Key>,
 }
 
+/// An entry of `cosigners`: the keys of a party that co-signs a receipt in `signatures[]` in one role (profile section
+/// 2.5.8).
+///
+/// A cosigner key is listed here and nowhere else: the key of a decider or of an issuer never satisfies a cosigner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CosignerEntry {
+    /// The identifier of the cosigning party.
+    pub id: String,
+    /// The role its keys co-sign in, which `sig_policy.cosigners[].role` names.
+    pub role: CosignerRole,
+    /// The keys it co-signs with.
+    pub keys: Vec<Key>,
+}
+
 /// The payload of a trust bundle, every member of profile section 3.3.2.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -506,6 +524,8 @@ pub struct BundleClaims {
     pub verifier_releases: Vec<VerifierRelease>,
     /// The operators that sign decisions and their keys; empty if the bundle has no `deciders` member.
     pub deciders: Vec<Decider>,
+    /// The parties that co-sign receipts and their keys; empty if the bundle has no `cosigners` member.
+    pub cosigners: Vec<CosignerEntry>,
     /// The members of the payload that this crate does not know, kept as written.
     pub unknown: BTreeMap<String, Value>,
 }
@@ -520,6 +540,7 @@ enum Site {
     Status,
     Release,
     Decider,
+    Cosigner,
 }
 
 struct Seen {
@@ -582,7 +603,7 @@ impl BundleClaims {
     /// always ES256 or ML-DSA-65. Names are unique within their list, a `kid` appears once in the whole bundle (except that
     /// the entry of a log key may be repeated exactly, once, as a status list issuer key, which section 3.1.3 allows), and
     /// `exp` is after `iat` and at most [`MAX_LIFETIME`] after it. Every member of section 3.3.2 is required except
-    /// `deciders`; a list may be empty, except `root_keys`, which holds a key of each algorithm that signs a bundle.
+    /// `deciders` and `cosigners`; a list may be empty, except `root_keys`, which holds a key of each algorithm that signs a bundle.
     ///
     /// # Errors
     ///
@@ -759,6 +780,38 @@ impl BundleClaims {
                 Ok(Decider { operator_id, keys })
             },
         )?;
+        let cosigners = list(
+            members
+                .get("cosigners")
+                .unwrap_or(&Value::Array(Vec::new())),
+            "/cosigners",
+            |value, at, names| {
+                let members = object(value, at)?;
+                let id = label(required(members, "id", at)?, &format!("{at}/id"))?;
+                unique(names, &id, &format!("{at}/id"))?;
+                let role = match required(members, "role", at)? {
+                    Value::String(role) => match CosignerRole::from_text(role) {
+                        Some(role) => role,
+                        None => {
+                            return fail(
+                                Code::EnumUnknown,
+                                &format!("{at}/role"),
+                                "not a cosigner role of the profile",
+                            );
+                        }
+                    },
+                    _ => return schema(&format!("{at}/role"), "must be a string"),
+                };
+                let keys = key_list(
+                    required(members, "keys", at)?,
+                    &format!("{at}/keys"),
+                    Site::Cosigner,
+                    false,
+                    &mut state,
+                )?;
+                Ok(CosignerEntry { id, role, keys })
+            },
+        )?;
         Ok(Self {
             profile_minor,
             version,
@@ -773,6 +826,7 @@ impl BundleClaims {
             status_list_issuers,
             verifier_releases,
             deciders,
+            cosigners,
             unknown: members
                 .iter()
                 .filter(|(name, _)| !UNDERSTOOD.contains(&name.as_str()))

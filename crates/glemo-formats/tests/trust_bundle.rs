@@ -1177,10 +1177,14 @@ fn cosigner_entry() -> Value {
 
 #[test]
 fn cosigners_are_an_optional_registry_of_keys_by_role() {
-    let bundle = parse(&without(payload(), "/cosigners")).expect("a bundle without cosigners");
+    let bundle = parse(&payload()).expect("a bundle without cosigners");
+    assert!(bundle.cosigners.is_empty());
     assert!(!bundle.unknown.contains_key("cosigners"));
     let bundle = parse(&with(payload(), "/cosigners", json!([cosigner_entry()])))
         .expect("a bundle with a cosigner");
+    assert_eq!(bundle.cosigners.len(), 1);
+    assert_eq!(bundle.cosigners[0].id, "cosigner-bank-a");
+    assert_eq!(bundle.cosigners[0].keys.len(), 1);
     assert!(
         !bundle.unknown.contains_key("cosigners"),
         "cosigners is a member of the profile and not an unknown one"

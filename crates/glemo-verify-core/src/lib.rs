@@ -13,6 +13,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+mod disclosure;
 mod options;
 mod receipt;
 mod report;

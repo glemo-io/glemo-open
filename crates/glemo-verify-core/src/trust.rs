@@ -17,7 +17,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use glemo_formats::claims::DEFAULT_MAX_SKEW;
+use glemo_formats::claims::{CosignerRole, DEFAULT_MAX_SKEW};
 use glemo_formats::header::Alg;
 use glemo_formats::json::Value;
 use glemo_formats::trust_bundle::{
@@ -321,6 +321,19 @@ impl TrustBundle {
         self.timed(&decider.keys, kid)
     }
 
+    /// The key `kid` of a party that co-signs receipts in `role` (profile section 2.5.8).
+    ///
+    /// Only the `cosigners` of the bundle are searched: a key of an issuer, a decider or any other registry never
+    /// satisfies a cosigner, and a key listed under another role does not either.
+    #[must_use]
+    pub fn cosigner_key(&self, role: CosignerRole, kid: &str) -> Option<Trusted<'_, Key>> {
+        self.claims
+            .cosigners
+            .iter()
+            .filter(|cosigner| cosigner.role == role)
+            .find_map(|cosigner| self.timed(&cosigner.keys, kid))
+    }
+
     /// The attestor key `kid` with its role, operator and registered measurements (profile section 3.2 step 12).
     #[must_use]
     pub fn attestor_key(&self, kid: &str) -> Option<Trusted<'_, AttestorKey>> {
@@ -505,6 +518,9 @@ fn load_keys(claims: &BundleClaims) -> Result<BTreeMap<String, PublicKey>, Trust
     }
     for (index, decider) in claims.deciders.iter().enumerate() {
         timed("deciders", index, &decider.keys)?;
+    }
+    for (index, cosigner) in claims.cosigners.iter().enumerate() {
+        timed("cosigners", index, &cosigner.keys)?;
     }
     for (index, attestor) in claims.attestors.iter().enumerate() {
         load_entry(&format!("/attestors/{index}"), &attestor.key, &mut keys)?;

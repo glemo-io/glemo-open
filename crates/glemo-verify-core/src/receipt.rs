@@ -1,9 +1,13 @@
 //! Verification of a receipt, profile section 3.2: steps 1 to 7 in the order the profile fixes, the decision signer of
 //! step 4b, the chain of step 15 and the result of step 16.
 //!
-//! Steps 8 to 14 need inputs that this version does not verify. Without those inputs they report `skipped`, and a
-//! caller that supplies one gets a check with the status `unsupported` and a result that is never `valid`.
+//! Step 8 verifies the disclosures that the receipt carries and the ones the caller supplies, and applies them. Steps 9
+//! to 14 need inputs that this version does not verify (the key-binding JWT, the status list, the checkpoint and
+//! inclusion receipts, the attestations, the policy document and the nullifier proofs). Without those inputs they
+//! report `skipped`, and an input that is given, or an inclusion receipt attached to the receipt, gets a check with
+//! the status `unsupported` and a result that is never `valid`.
 
+use crate::disclosure;
 use crate::options::{Inputs, VerifyOptions};
 use crate::report::{
     AssertedBy, Check, CheckStatus, Report, Result3, StatusInfo, StatusState, TRUST_BUNDLE,
@@ -15,7 +19,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use glemo_formats::claims::{Claims, Cosigner, Date, DecisionMode, Kind, ScopeClaim};
+use glemo_formats::claims::{Claims, Cosigner, Date, DecisionMode, Kind, ScopeClaim, SigPolicy};
 use glemo_formats::envelope::Envelope;
 use glemo_formats::header::{Alg, ProtectedHeader};
 use glemo_formats::json::{self, Value};
@@ -40,9 +44,10 @@ const ISSUER_SCOPE: [ScopeClaim; 7] = [
 /// The function does no I/O, reads no clock and is deterministic in its arguments. Whatever `receipt` holds, it
 /// returns a [`Report`]: a malformed receipt is an `invalid` result, never a panic.
 ///
-/// Steps 1 to 7 and 15 are verified, with the decision signer of step 4b and the clock of the trust bundle. Steps 8 to
-/// 14 are not part of this version: without their inputs they are reported `skipped`, and an input for one of them
-/// makes the result `indeterminate` through a check with the status `unsupported`.
+/// Steps 1 to 8 and 15 are verified, with the decision signer of step 4b and the clock of the trust bundle. Steps 9 to
+/// 14 are not part of this version, except that a `cnf` without a key-binding JWT is `E_KB_REQUIRED`: without their
+/// inputs they are reported `skipped`, and an input for one of them makes the result `indeterminate` through a check
+/// with the status `unsupported`.
 #[must_use]
 pub fn verify_receipt(receipt: &[u8], inputs: &Inputs<'_>, opts: &VerifyOptions) -> Report {
     let mut run = Run::default();
@@ -245,16 +250,50 @@ impl Run {
                 "a post-quantum signature is required from min_pq_from and required_algs has none",
             ));
         }
-        let exact = matches!(
-            policy.required_algs.as_slice(),
-            [Alg::Es256 | Alg::EdDsa, Alg::MlDsa65] | [Alg::MlDsa65, Alg::Es256 | Alg::EdDsa]
-        );
+        let exact = match policy.signers.as_slice() {
+            [first, second, ..] => {
+                matches!(first.alg, Alg::Es256 | Alg::EdDsa)
+                    && second.alg == Alg::MlDsa65
+                    && policy.required_algs == [first.alg, Alg::MlDsa65]
+            }
+            _ => false,
+        };
         if !exact {
             return Err(self.fail(
                 ID,
                 Code::SigPolicyUnmet,
-                "required_algs is not ES256 and ML-DSA-65, or EdDSA and ML-DSA-65",
+                "signers and required_algs are not ES256 (or EdDSA) first and ML-DSA-65 second",
             ));
+        }
+        let decision_kids: Vec<&str> = policy
+            .decision_signer
+            .iter()
+            .map(|signer| signer.kid.as_str())
+            .chain(claims.decision.signature.iter().flat_map(|signature| {
+                [
+                    Some(signature.kid.as_str()),
+                    signature.pq_sig.as_ref().map(|pq| pq.kid.as_str()),
+                ]
+                .into_iter()
+                .flatten()
+            }))
+            .collect();
+        for (position, cosigner) in policy.cosigners.iter().enumerate() {
+            let kid = cosigner.kid.as_str();
+            let repeated = policy.cosigners[..position]
+                .iter()
+                .any(|earlier| earlier.kid == kid);
+            let signs_otherwise = policy.signers.iter().any(|signer| signer.kid == kid)
+                || decision_kids.contains(&kid);
+            if repeated || signs_otherwise {
+                return Err(self.fail(
+                    ID,
+                    Code::SigPolicyUnmet,
+                    format!(
+                        "the key of cosigner {position} is also another cosigner, a signer or the decision signer"
+                    ),
+                ));
+            }
         }
         let mut matched = BTreeSet::new();
         let mut cosigners = Vec::new();
@@ -337,6 +376,14 @@ impl Run {
         let decision = &claims.decision;
         let mode = match (claims.kind, decision.mode) {
             (Kind::Authorization, _) => {
+                let v1: BTreeSet<ScopeClaim> = ISSUER_SCOPE.iter().copied().collect();
+                if policy.issuer_scope.is_some() && !scope_is(policy, &v1) {
+                    return Err(self.fail(
+                        ID,
+                        Code::IssuerScope,
+                        "an authorization receipt asserts the v1 issuer_scope without decision",
+                    ));
+                }
                 self.skip(
                     ID,
                     None,
@@ -357,12 +404,7 @@ impl Run {
                 .chain(with_decision.then_some(ScopeClaim::Decision))
                 .collect()
         };
-        let scope_matches = |expected: &BTreeSet<ScopeClaim>| {
-            policy.issuer_scope.as_ref().is_some_and(|listed| {
-                listed.len() == expected.len()
-                    && listed.iter().all(|claim| expected.contains(claim))
-            })
-        };
+        let scope_matches = |expected: &BTreeSet<ScopeClaim>| scope_is(policy, expected);
         if mode == DecisionMode::IssuerVerdict {
             if !scope_matches(&scope(true)) {
                 return Err(self.fail(
@@ -517,7 +559,7 @@ impl Run {
             let cosigner = cosigner_at(claims, cosigners, index);
             let trusted = match cosigner {
                 None => bundle.issuer_key(&claims.iss, &header.kid),
-                Some(cosigner) => decider_key_of_any_operator(bundle, &cosigner.kid),
+                Some(cosigner) => bundle.cosigner_key(cosigner.role, &cosigner.kid),
             };
             let resolved = trusted
                 .ok_or(Code::KeyUnknown)
@@ -633,18 +675,7 @@ impl Run {
         opts: &VerifyOptions,
     ) -> Flow {
         let header = envelope.unprotected();
-
-        if inputs.disclosures.is_some_and(|given| !given.is_empty()) {
-            self.unsupported("disclosures", "the supplied disclosures");
-        } else {
-            let carried = header.disclosures().map_or(0, <[String]>::len);
-            let detail = if carried == 0 {
-                "no disclosures were given".to_string()
-            } else {
-                format!("{carried} disclosures in the receipt are not applied in this version")
-            };
-            self.skip("disclosures", None, &detail);
-        }
+        self.disclosures(envelope, inputs)?;
 
         if inputs.kb_jwt.is_some() || header.kb_jwt().is_some() {
             self.unsupported("key_binding", "the key-binding JWT");
@@ -691,20 +722,23 @@ impl Run {
             anchored: None,
             as_of: None,
         });
-        if inputs.checkpoint.is_some() || inputs.inclusion_receipt.is_some() {
-            self.unsupported("inclusion", "the checkpoint and inclusion receipt");
+        if inputs.checkpoint.is_some()
+            || inputs.inclusion_receipt.is_some()
+            || header
+                .receipts()
+                .is_some_and(|attached| !attached.is_empty())
+        {
+            self.unsupported(
+                "inclusion",
+                "the checkpoint and the inclusion receipts, given or attached to the receipt",
+            );
         } else {
             self.incomplete |= opts.require_inclusion || opts.require_witnessed;
-            let attached = header.receipts().map_or(0, <[String]>::len);
-            let detail = if attached == 0 {
-                "no checkpoint or inclusion receipt was given, so inclusion in the log is unknown"
-                    .to_string()
-            } else {
-                format!(
-                    "{attached} inclusion receipts attached to the receipt are not verified in this version, so inclusion in the log is unknown"
-                )
-            };
-            self.skip("inclusion", Some(Code::InclusionUnknown), &detail);
+            self.skip(
+                "inclusion",
+                Some(Code::InclusionUnknown),
+                "no checkpoint or inclusion receipt was given, so inclusion in the log is unknown",
+            );
         }
 
         for (id, what, supplied) in [
@@ -740,6 +774,49 @@ impl Run {
             self.unsupported("agent_identity", "the agent identity");
         }
         Ok(())
+    }
+
+    /// Step 8.
+    fn disclosures(&mut self, envelope: &Envelope, inputs: &Inputs<'_>) -> Flow {
+        const ID: &str = "disclosures";
+        let carried = envelope.unprotected().disclosures().unwrap_or(&[]);
+        let supplied: Vec<&str> = inputs
+            .disclosures
+            .unwrap_or(&[])
+            .iter()
+            .map(|disclosure| disclosure.encoded.as_str())
+            .collect();
+        let texts = match disclosure::merge(carried, &supplied) {
+            Ok(texts) => texts,
+            Err(rejection) => return Err(self.fail(ID, rejection.code, rejection.detail)),
+        };
+        if texts.is_empty() {
+            self.skip(ID, None, "no disclosures were given");
+            return Ok(());
+        }
+        let Some(root) = self.claims.take() else {
+            return Err(self.fail(ID, Code::Parse, "the payload is not available"));
+        };
+        match disclosure::apply(&root, &texts) {
+            Ok(applied) => {
+                self.claims = Some(applied.claims);
+                let count = texts.len();
+                if applied.short_salt {
+                    self.warn(
+                        ID,
+                        Code::SaltShort,
+                        &format!("{count} disclosures applied; a salt has fewer than 128 bits"),
+                    );
+                } else {
+                    self.pass(ID, &format!("{count} disclosures verified and applied"));
+                }
+                Ok(())
+            }
+            Err(rejection) => {
+                self.claims = Some(root);
+                Err(self.fail(ID, rejection.code, rejection.detail))
+            }
+        }
     }
 
     /// Step 15.
@@ -784,17 +861,17 @@ impl Run {
     }
 }
 
+/// Whether `issuer_scope` lists exactly the claims of `expected`, each once.
+fn scope_is(policy: &SigPolicy, expected: &BTreeSet<ScopeClaim>) -> bool {
+    policy.issuer_scope.as_ref().is_some_and(|listed| {
+        let distinct: BTreeSet<ScopeClaim> = listed.iter().copied().collect();
+        distinct.len() == listed.len() && distinct == *expected
+    })
+}
+
 fn cosigner_at<'c>(claims: &'c Claims, cosigners: &[usize], index: usize) -> Option<&'c Cosigner> {
     let position = index.checked_sub(claims.sig_policy.signers.len())?;
     claims.sig_policy.cosigners.get(*cosigners.get(position)?)
-}
-
-fn decider_key_of_any_operator<'b>(bundle: &'b TrustBundle, kid: &str) -> Option<Trusted<'b, Key>> {
-    bundle
-        .claims()
-        .deciders
-        .iter()
-        .find_map(|decider| bundle.decider_key(&decider.operator_id, kid))
 }
 
 /// The checks of step 5 on a key the trust bundle lists: its algorithm, its validity at `iat` and whether it loads.

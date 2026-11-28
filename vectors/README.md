@@ -6,7 +6,7 @@ Test vectors for the Glemo Receipt Profile and its verifier, in the layout of se
 - `TV-C` holds the canonicalization vectors C-001 to C-005, `TV-K` the trust bundle vectors K-001 to K-007 and `TV-R` the receipt vectors R-001 to R-047 except R-030 and R-035.
 - Each vector is a directory with `input/`, a `README.md` that says what is being tested and the expected outputs in `expected/`: the canonical bytes or the error of a TV-C vector, the exit code and the other expected files of a TV-K vector, and the exit code and the frozen report of a TV-R vector. `expected/report.json` of a TV-R vector is the report of the verifier over the inputs of the vector, frozen by the emitter, and a test checks every report against the manifest, which decides where they differ.
 - `keys` publishes every test key by label, seed and public JWK. The keys are public and never production keys.
-- `fixtures` holds receipts that are not vectors of the profile's list but that the tests use, such as the authorization receipt with its mandate that R-020 leaves out.
+- `fixtures` holds receipts that are not vectors of the profile's list but that the tests use, such as the authorization receipt with its mandate that R-020 leaves out and the receipts that show the disclosure rules of step 8, each with the frozen report of the verifier.
 
 Signatures are real: ES256 follows RFC 6979 with a low `s` and ML-DSA-65 is deterministic, so regenerating gives the same bytes.
 
