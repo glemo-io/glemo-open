@@ -82,10 +82,10 @@ cargo vet --locked
 Fuzzing, bounded proofs and mutation testing need tools in your home directory, never `sudo`:
 
 ```sh
-rustup toolchain install nightly-2026-11-27 --profile minimal --component rust-src llvm-tools
+rustup toolchain install nightly-2026-11-28 --profile minimal --component rust-src llvm-tools
 cargo install --locked --version 0.13.2 cargo-fuzz
 fuzz/seed.sh
-cargo +nightly-2026-11-27 fuzz run verify_receipt fuzz/corpus/verify_receipt fuzz/seeds/verify_receipt -- -max_total_time=60
+cargo +nightly-2026-11-28 fuzz run verify_receipt fuzz/corpus/verify_receipt fuzz/seeds/verify_receipt -- -max_total_time=60
 
 cargo install --locked --version 0.68.0 kani-verifier && cargo kani setup
 cargo kani -p glemo-formats -j 4 --output-format=terse

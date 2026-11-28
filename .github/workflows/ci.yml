@@ -135,7 +135,7 @@ jobs:
           - disclosures
           - verify_receipt
     env:
-      FUZZ_TOOLCHAIN: nightly-2026-11-27
+      FUZZ_TOOLCHAIN: nightly-2026-11-28
       CARGO_FUZZ_VERSION: 0.13.2
     steps:
       - name: Checkout repository

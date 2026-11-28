@@ -15,7 +15,7 @@ concurrency:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
-  FUZZ_TOOLCHAIN: nightly-2026-11-27
+  FUZZ_TOOLCHAIN: nightly-2026-11-28
   CARGO_FUZZ_VERSION: 0.13.2
 
 jobs:
