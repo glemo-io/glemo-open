@@ -4,7 +4,7 @@ Open-source verifier for Glemo decision receipts.
 
 A decision receipt is a signed record of a decision taken under a policy, from verified evidence. This repository holds the code that is meant to check one, offline and deterministically, so that a counterparty can verify a receipt without trusting Glemo's servers.
 
-> Status: under construction. The workspace, repository policies and CI are in place; the verification logic lands crate by crate. Nothing here is released yet.
+> **Status: unreleased work in progress.** The verifier implements verification steps 1 to 8, 15 and 16 of the receipt profile. Steps 9 to 14 (key binding, status lists, transparency log inclusion, session attestations, policy re-execution and nullifiers) and the mandate profile are not implemented yet: supplying their inputs gives an `indeterminate` result, never `valid`. The profile text, which the vectors cite by section number, is not yet published.
 
 ## Layout
 
