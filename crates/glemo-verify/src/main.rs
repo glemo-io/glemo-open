@@ -1,24 +1,30 @@
 //! Command line verifier for Glemo decision receipts.
+//!
+//! The program is offline: it opens no network connection and has no code that could. Its exit codes are those of
+//! profile section 6.4 and no others.
+
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+mod cli;
+mod corpus;
+mod input;
+mod output;
+mod receipt;
+mod trust;
+mod vectors;
 
 use std::env;
+use std::io::{self, Write};
 use std::process::ExitCode;
 
-const EX_USAGE: u8 = 64;
-
 fn main() -> ExitCode {
-    let mut args = env::args().skip(1);
-    match args.next().as_deref() {
-        Some("--version") => {
-            println!("glemo-verify {}", glemo_verify_core::VERSION);
-            ExitCode::SUCCESS
-        }
-        Some("--help") => {
-            println!("Usage: glemo-verify [--version | --help]");
-            ExitCode::SUCCESS
-        }
-        _ => {
-            eprintln!("glemo-verify: receipt verification is not implemented yet");
-            ExitCode::from(EX_USAGE)
+    match cli::run(env::args_os()) {
+        Ok(code) => ExitCode::from(code),
+        Err(failure) => {
+            let _ = writeln!(io::stderr(), "glemo-verify: {}", failure.message);
+            ExitCode::from(failure.code)
         }
     }
 }

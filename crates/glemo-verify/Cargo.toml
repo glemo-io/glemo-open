@@ -11,7 +11,10 @@ keywords = ["receipt", "verification", "cli"]
 categories = ["command-line-utilities", "cryptography"]
 
 [dependencies]
+clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
+glemo-formats = { workspace = true, features = ["std"] }
 glemo-verify-core = { workspace = true, features = ["std"] }
+sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 glemo-formats = { workspace = true, features = ["std"] }

@@ -26,6 +26,11 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 criteria = "safe-to-run"
 notes = "Reference vector generator: never published and never linked into the verifier, so its dependencies need safe-to-run only."
 
+[[exemptions.anstyle]]
+version = "1.0.14"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify, required by clap_builder. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
 [[exemptions.autocfg]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
@@ -55,6 +60,26 @@ notes = "Production dependency of glemo-verify-core, required by digest. On 2026
 version = "1.0.5"
 criteria = "safe-to-deploy"
 notes = "Production dependency of glemo-verify-core, required by keccak and sha2. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.clap]]
+version = "4.6.10"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify, the command line parser. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.clap_builder]]
+version = "4.6.10"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify, required by clap. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.clap_derive]]
+version = "4.6.9"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify, the procedural macro of clap, run at build time. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
+
+[[exemptions.clap_lex]]
+version = "1.1.2"
+criteria = "safe-to-deploy"
+notes = "Production dependency of glemo-verify, required by clap_builder. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
 
 [[exemptions.cmov]]
 version = "0.5.4"
@@ -120,11 +145,6 @@ notes = "Production dependency of glemo-verify-core, required by ecdsa, p256 and
 version = "0.14.0"
 criteria = "safe-to-deploy"
 notes = "Production dependency of glemo-verify-core, required by elliptic-curve, group, primefield and wnaf. On 2026-11-27 no imported audit set covers this version. Listed in SECURITY.md."
-
-[[exemptions.fiat-crypto]]
-version = "0.3.0"
-criteria = "safe-to-run"
-notes = "Dependency of p384 in glemo-vectors, which signs the ES384 vector R-008. Never linked into the verifier. On 2026-11-27 no imported audit set covers this version."
 
 [[exemptions.fips204]]
 version = "0.5.0"
@@ -313,8 +333,8 @@ notes = "Not compiled into the verifier: reached only through zeroize_derive, a 
 
 [[exemptions.syn]]
 version = "3.0.10"
-criteria = "safe-to-run"
-notes = "Test-time dependency of glemo-formats, not linked into the verifier. On 2026-11-27 no imported audit set covers this version."
+criteria = "safe-to-deploy"
+notes = "Procedural macro dependency of clap_derive in glemo-verify, run at build time and not linked into the binary; also a test-time dependency of glemo-formats. On 2026-11-28 no imported audit set covers this version. Listed in SECURITY.md."
 
 [[exemptions.typenum]]
 version = "1.20.1"

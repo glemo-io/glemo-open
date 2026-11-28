@@ -25,6 +25,9 @@ unused-allowed-license = "allow"
 multiple-versions = "deny"
 wildcards = "deny"
 highlight = "all"
+skip = [
+    { crate = "syn@2.0.119", reason = "Reached only by zeroize_derive, a feature of zeroize that no crate enables, and by the procedural macros of test-time dependencies. clap_derive requires syn 3, which serde_derive uses too." },
+]
 
 [sources]
 unknown-registry = "deny"

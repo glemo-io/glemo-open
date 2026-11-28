@@ -32,6 +32,20 @@ cargo build -p glemo-formats -p glemo-verify-core --no-default-features --target
 cargo build -p glemo-formats -p glemo-verify-core --no-default-features --target thumbv7em-none-eabi
 ```
 
+## Using the command line verifier
+
+`glemo-verify` is offline: it opens no network connection and has no code that could, and `--online` is rejected. A trust bundle is accepted only against a pin, the unpadded base64url SHA-256 of its payload, that comes from a source you already trust; a release will embed a pinned bundle once production keys exist.
+
+```sh
+glemo-verify receipt receipt.json --trust bundle.json --trust-pin <sha256> [--now <unix>] [--format json|text]
+glemo-verify jcs payload.json
+glemo-verify trust show bundle.json [--trust-pin <sha256>]
+glemo-verify trust update candidate.json --against current.json --trust-pin <sha256 of current>
+glemo-verify vectors run [--filter 'TV-R-*']
+```
+
+Exit codes: 0 valid, 1 invalid, 2 indeterminate, 3 input error (a file cannot be read, is larger than 16 MiB or is malformed), 4 trust error (the bundle is not pinned, not accepted or expired), 64 usage error. `--format json` prints the report of the verification core unchanged; `--format text` prints one line per check and the result. Inputs that a later version verifies (`--status-list`, `--checkpoint`, `--inclusion`, `--attestation`, `--policy`, `--nullifier-proof`, `--kb-jwt`) are passed to the core, which reports them as `unsupported` and the result as `indeterminate`. `vectors run` checks every conformance vector against its frozen output and exits 1 if any differs; `--corpus <dir>` runs the vectors of another directory with the same layout.
+
 ## Project policies
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute; every commit needs a DCO sign-off.
