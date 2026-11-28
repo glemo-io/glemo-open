@@ -8,13 +8,14 @@ pub enum SigError {
     /// The JWK is not a well-formed public key: a member is missing or has the wrong type or encoding, a length is
     /// wrong, or the point is not on the curve.
     KeyMalformed,
-    /// The JWK is well-formed but of a key type, curve or algorithm that this verifier does not implement.
+    /// The JWK is well-formed but of a key type or curve that this verifier does not implement.
     KeyUnsupported,
     /// The JWK carries private key material.
     KeyPrivate,
     /// The JWK declares a `use` or `key_ops` that excludes verification.
     KeyUse,
-    /// The algorithm of the key or of the backend differs from the algorithm of the signature header.
+    /// The `alg` differs from the one the key or the backend works with: a JWK `alg` that is not the algorithm of its
+    /// key type, or a signature header `alg` that is not the algorithm of the key or of the backend.
     AlgMismatch,
     /// The `kid` is not the RFC 7638 thumbprint of the key.
     KidMismatch,
@@ -45,7 +46,7 @@ impl SigError {
     const fn message(self) -> &'static str {
         match self {
             Self::KeyMalformed => "not a well-formed public key",
-            Self::KeyUnsupported => "key type, curve or algorithm not supported",
+            Self::KeyUnsupported => "key type or curve not supported",
             Self::KeyPrivate => "the key carries private key material",
             Self::KeyUse => "the key is not for signature verification",
             Self::AlgMismatch => {

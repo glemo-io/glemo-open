@@ -49,21 +49,22 @@ impl PublicKey {
     ///
     /// Two key types are accepted: `kty: "EC"` with `crv: "P-256"` and `alg: "ES256"` (RFC 7518 section 6.2), and
     /// `kty: "AKP"` with `alg: "ML-DSA-65"` (RFC 9964 section 3). The `alg` is required: the verifier never derives
-    /// the algorithm from the key. Coordinates and `pub` must be canonical unpadded base64url of the exact
-    /// length, and an EC point must be on the curve. Other members are ignored, except that `use` must be `sig`, and
-    /// `key_ops` must contain `verify` and no value twice, when present, and that a `kid` must be the thumbprint of the key.
+    /// the algorithm from the key. Coordinates and `pub` must be canonical unpadded base64url of the exact length,
+    /// and an EC point must be on the curve. Other members are ignored, except that `use` must be `sig`, `key_ops`
+    /// must contain `verify` and no value twice, when present, and a `kid` must be the thumbprint of the key.
     ///
     /// The key does not choose the algorithm of a signature: the caller binds it to the signature header with
     /// [`check_header`](Self::check_header).
     ///
     /// # Errors
     ///
-    /// - [`SigError::KeyMalformed`] for a missing (including `alg`), mistyped or badly encoded member, a repeated `key_ops` value, a wrong length or a point off the
-    ///   curve.
+    /// - [`SigError::KeyMalformed`] for a missing (including `alg`), mistyped or badly encoded member, a repeated
+    ///   `key_ops` value, a wrong length or a point off the curve.
     /// - [`SigError::KeyUnsupported`] for another `kty` or another curve.
     /// - [`SigError::KeyPrivate`] if `d` (EC) or `priv` (AKP) is present, whatever its value.
     /// - [`SigError::KeyUse`] if `use` or `key_ops` excludes verification.
-    /// - [`SigError::AlgMismatch`] if an EC key has an `alg` other than `ES256`, or an AKP key one other than `ML-DSA-65`.
+    /// - [`SigError::AlgMismatch`] if an EC key has an `alg` other than `ES256`, or an AKP key one other than
+    ///   `ML-DSA-65`.
     /// - [`SigError::KidMismatch`] if a `kid` member is not the thumbprint of the key.
     pub fn from_jwk(jwk: &Value) -> Result<Self, SigError> {
         let Value::Object(members) = jwk else {
