@@ -22,6 +22,10 @@ Out of scope: vulnerabilities in third-party dependencies that do not affect thi
 
 Only the latest released version receives security fixes. Until the first release, the `main` branch is the only supported version.
 
+## Assurance tooling
+
+`cargo-fuzz` 0.13.2, Kani 0.68.0 and `cargo-mutants` 27.1.0 are developer and CI tools, installed with `cargo install --locked` or from a pinned release, and are never part of a release. The fuzz targets in `fuzz/` are a separate workspace whose dependencies (`libfuzzer-sys`, `arbitrary` and the build-time crates `cc`, `jobserver`, `shlex` and `find-msvc-tools`) are checked by `cargo vet` against `fuzz/supply-chain` at `safe-to-run` and by `cargo deny` with `fuzz/deny.toml`, which also allows the NCSA licence of LLVM's libFuzzer. None of them is linked into the verifier. The README section "Assurance" says what the tools do and do not show.
+
 ## Dependency review
 
 Third-party crates are checked with `cargo vet --locked` against the audit sets imported in `supply-chain/config.toml` (mozilla, google, bytecode-alliance, zcash, isrg and embark-studios). There are no publisher trust entries. A crate passes because an imported set covers it, because a recorded audit covers it, or because of an exemption that carries a note saying why.

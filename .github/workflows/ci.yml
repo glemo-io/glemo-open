@@ -80,6 +80,92 @@ jobs:
       - name: Test with all features
         run: cargo test --locked --workspace --all-features
 
+  test-release:
+    name: Test (release)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Restore cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Allow unprivileged user namespaces for the network sandbox test
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Test in release mode, which also runs the stack tests that debug builds skip
+        run: cargo test --locked --release --workspace
+
+  kani:
+    name: Kani bounded proofs
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Restore cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Kani
+        run: |
+          cargo install --locked --version "$KANI_VERSION" kani-verifier
+          cargo kani setup
+        env:
+          KANI_VERSION: 0.68.0
+      - name: Prove the decoders of fixed-size values in glemo-formats
+        run: cargo kani --locked -p glemo-formats
+      - name: Prove the decoders of fixed-size values in glemo-verify-core
+        run: cargo kani --locked -p glemo-verify-core
+
+  fuzz-smoke:
+    name: Fuzz smoke (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - envelope
+          - json_jcs
+          - trust_bundle
+          - disclosures
+          - verify_receipt
+    env:
+      FUZZ_TOOLCHAIN: nightly-2026-11-27
+      CARGO_FUZZ_VERSION: 0.13.2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchains
+        run: |
+          rustup toolchain install
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --component rust-src
+      - name: Restore cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+      - name: Install cargo-fuzz
+        run: cargo install --locked --version "$CARGO_FUZZ_VERSION" cargo-fuzz
+      - name: Check that the lockfile of the fuzz targets is current
+        run: cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+      - name: Seed the corpus from the conformance vectors
+        run: fuzz/seed.sh
+      - name: Fuzz the target for one minute
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo "+$FUZZ_TOOLCHAIN" fuzz run "$TARGET" "fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET" -- -max_total_time=60 -rss_limit_mb=4096 -max_len=262144 -print_final_stats=1
+      - name: Keep the reproducer of a crash
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+
   no-std:
     name: core_is_no_std (${{ matrix.target }}, ${{ matrix.toolchain }})
     runs-on: ubuntu-24.04
@@ -173,6 +259,8 @@ jobs:
           tool: cargo-deny@0.22.2
       - name: Check advisories, bans, licenses and sources
         run: cargo deny --locked check
+      - name: Check advisories, bans, licenses and sources of the fuzz targets
+        run: cargo deny --locked --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml check
 
   vet:
     name: cargo-vet
@@ -188,6 +276,8 @@ jobs:
           tool: cargo-vet@0.10.3
       - name: Vet third-party dependencies
         run: cargo vet --locked
+      - name: Vet third-party dependencies of the fuzz targets
+        run: cargo vet --locked --manifest-path fuzz/Cargo.toml
       - name: Require every production exemption to be listed in SECURITY.md by name and version
         run: |
           status=0
@@ -224,6 +314,9 @@ jobs:
       - fmt
       - clippy
       - test
+      - test-release
+      - kani
+      - fuzz-smoke
       - no-std
       - doc
       - dco
