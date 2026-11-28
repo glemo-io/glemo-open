@@ -116,9 +116,9 @@ jobs:
         env:
           KANI_VERSION: 0.68.0
       - name: Prove the decoders of fixed-size values in glemo-formats
-        run: cargo kani --locked -p glemo-formats
+        run: cargo kani -p glemo-formats
       - name: Prove the decoders of fixed-size values in glemo-verify-core
-        run: cargo kani --locked -p glemo-verify-core
+        run: cargo kani -p glemo-verify-core
 
   fuzz-smoke:
     name: Fuzz smoke (${{ matrix.target }})

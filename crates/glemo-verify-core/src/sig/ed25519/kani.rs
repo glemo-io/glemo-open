@@ -1,12 +1,12 @@
 //! Bounded proofs for `cargo kani` of the Ed25519 point check on its 32-byte encoding.
 //!
 //! The field operations are proved panic free and exact in the part of their contract that the point check relies on,
-//! for all limbs. The whole check is proved for the encodings that it rejects before any field multiplication of
-//! symbolic values. The proofs hold within the unwind bound stated on each harness; they complement the fuzz targets
+//! for all limbs. The encodings that the check refuses before the square root, whose 256-step exponentiation is out of
+//! reach of a bounded proof, are proved to be refused by `large_order_candidate`. The proofs hold within the unwind bound stated on each harness; they complement the fuzz targets
 //! and the 1,232 classified strings of the tests, and do not replace them.
 
 use super::{
-    Fe, ONE, ORDER_8_Y, P, add, canonical, compare, fold, is_ed25519_point, mul, sub, sub_raw,
+    Fe, ONE, ORDER_8_Y, P, add, canonical, compare, fold, large_order_candidate, mul, sub, sub_raw,
 };
 use core::cmp::Ordering;
 
@@ -72,7 +72,7 @@ fn an_encoding_with_y_at_or_above_the_prime_is_rejected() {
     prime[0] = 0x7f;
     prime[31] = 0xed;
     kani::assume(big_endian >= prime);
-    assert!(!is_ed25519_point(&encoding));
+    assert!(large_order_candidate(&encoding).is_none());
 }
 
 /// The encodings of the points of order 1, 2, 4 and 8 are rejected, with either value of the sign bit.
@@ -97,5 +97,5 @@ fn the_points_of_small_order_are_rejected() {
     if sign {
         encoding[31] |= 0x80;
     }
-    assert!(!is_ed25519_point(&encoding));
+    assert!(large_order_candidate(&encoding).is_none());
 }

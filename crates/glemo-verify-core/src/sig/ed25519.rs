@@ -42,6 +42,17 @@ const HALF_ORDER: Fe = [
 /// the order-8 constant. RFC 8037 section 2 requires the decoding for the `x` of an `OKP` key with `crv` `Ed25519`.
 #[must_use]
 pub fn is_ed25519_point(encoding: &[u8; 32]) -> bool {
+    let Some((y_squared, numerator)) = large_order_candidate(encoding) else {
+        return false;
+    };
+    let denominator = add(&mul(&D, &y_squared), &ONE);
+    let ratio = mul(&numerator, &denominator);
+    canonical(pow(&ratio, &HALF_ORDER)) == ONE
+}
+
+/// `y^2` and `y^2 - 1` for the `y` of `encoding`, unless `y` is not below the prime or is that of a point of order 1,
+/// 2, 4 or 8, which are the encodings that need no square root to be refused.
+fn large_order_candidate(encoding: &[u8; 32]) -> Option<(Fe, Fe)> {
     let mut bytes = *encoding;
     bytes[31] &= 0x7f;
     let mut y = ZERO;
@@ -51,16 +62,14 @@ pub fn is_ed25519_point(encoding: &[u8; 32]) -> bool {
         *limb = u64::from_le_bytes(word);
     }
     if compare(&y, &P) != Ordering::Less {
-        return false;
+        return None;
     }
     let y_squared = mul(&y, &y);
     let numerator = canonical(sub(&y_squared, &ONE));
     if numerator == ZERO || y == ZERO || y == ORDER_8_Y || y == sub_raw(&P, &ORDER_8_Y) {
-        return false;
+        return None;
     }
-    let denominator = add(&mul(&D, &y_squared), &ONE);
-    let ratio = mul(&numerator, &denominator);
-    canonical(pow(&ratio, &HALF_ORDER)) == ONE
+    Some((y_squared, numerator))
 }
 
 fn split(value: u128) -> (u64, u64) {
