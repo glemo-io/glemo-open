@@ -6,6 +6,25 @@ A decision receipt is a signed record of a decision taken under a policy, from v
 
 > **Status: unreleased work in progress.** The verifier implements verification steps 1 to 8, 15 and 16 of the receipt profile. Steps 9 to 14 (key binding, status lists, transparency log inclusion, session attestations, policy re-execution and nullifiers) and the mandate profile are not implemented yet: supplying their inputs gives an `indeterminate` result, never `valid`. The profile text, which the vectors cite by section number, is not yet published.
 
+## Quick start
+
+From the root of a fresh clone, with `rustup` installed. The first command runs every conformance vector against its frozen output. The second verifies the valid receipt R-001 with the trust bundle of the vector, anchored by the pin in the vector's `input/pin`, at the fixed time of its `input/options.json`. The third verifies R-005, whose ES256 signature does not verify.
+
+```sh
+cargo run -p glemo-verify -- vectors run
+echo $?  # 0
+cargo run -p glemo-verify -- receipt vectors/TV-R/R-001/input/receipt.json \
+  --trust vectors/TV-R/R-001/input/trust.json \
+  --trust-pin "$(cat vectors/TV-R/R-001/input/pin)" --now 1793534520 --format text
+echo $?  # 0
+cargo run -p glemo-verify -- receipt vectors/TV-R/R-005/input/receipt.json \
+  --trust vectors/TV-R/R-005/input/trust.json \
+  --trust-pin "$(cat vectors/TV-R/R-005/input/pin)" --now 1793534520 --format text
+echo $?  # 1
+```
+
+The second prints `result: valid`, the third `fail signature.0 E_SIG_INVALID` and `result: invalid`. Keep `--now`: without it the verifier reads the system clock, and the vector receipts expire on 2026-12-01 at 12:00 UTC. A test runs these commands as written, so they stay current.
+
 ## Layout
 
 | Path | Purpose |
@@ -34,7 +53,7 @@ cargo build -p glemo-formats -p glemo-verify-core --no-default-features --target
 
 ## Using the command line verifier
 
-`glemo-verify` is offline: it opens no network connection and has no code that could, and `--online` is rejected. A trust bundle is accepted only against a pin, the unpadded base64url SHA-256 of its payload, that comes from a source you already trust; a release will embed a pinned bundle once production keys exist.
+`glemo-verify` is offline: it opens no network connection and has no code that could, and `--online` is rejected. A trust bundle is accepted only against a pin, the unpadded base64url SHA-256 of its payload, that comes from a source you already trust; a release will embed a pinned bundle once production keys exist. Install it with `cargo install --locked --path crates/glemo-verify`, or write `cargo run -p glemo-verify --` in place of `glemo-verify`; the placeholders are your own files.
 
 ```sh
 glemo-verify receipt receipt.json --trust bundle.json --trust-pin <sha256> [--now <unix>] [--format json|text]
