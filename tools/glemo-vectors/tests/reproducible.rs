@@ -707,3 +707,60 @@ fn the_authorization_receipt_fixture_is_emitted_outside_the_vector_ids() {
         "a fixture is not a vector"
     );
 }
+
+#[test]
+fn the_holder_bound_fixtures_are_one_receipt_with_and_without_the_audience_flag() {
+    let files = generated().files();
+    let file = |name: &str| -> &Vec<u8> {
+        files
+            .get(name)
+            .unwrap_or_else(|| panic!("{name} is generated"))
+    };
+    let (bound, audience) = (
+        "fixtures/holder-bound-receipt",
+        "fixtures/holder-bound-receipt-as-audience",
+    );
+    for name in [
+        "README.md",
+        "input/receipt.json",
+        "input/trust.json",
+        "input/pin",
+        "input/options.json",
+        "expected/report.json",
+        "expected/exit_code",
+    ] {
+        file(&format!("{bound}/{name}"));
+        file(&format!("{audience}/{name}"));
+    }
+    for name in ["input/receipt.json", "input/trust.json", "input/pin"] {
+        assert_eq!(
+            file(&format!("{bound}/{name}")),
+            file(&format!("{audience}/{name}")),
+            "{name}"
+        );
+    }
+    assert_eq!(file(&format!("{bound}/expected/exit_code")), b"1\n");
+    assert_eq!(file(&format!("{audience}/expected/exit_code")), b"0\n");
+    let options = |dir: &str| -> Value {
+        serde_json::from_slice(file(&format!("{dir}/input/options.json"))).expect("options")
+    };
+    assert!(options(bound).get("i_am_audience").is_none());
+    assert_eq!(options(audience)["i_am_audience"], true);
+    let result = |dir: &str| -> Value {
+        serde_json::from_slice::<Value>(file(&format!("{dir}/expected/report.json")))
+            .expect("report")["result"]
+            .clone()
+    };
+    assert_eq!(result(bound), "invalid");
+    assert_eq!(result(audience), "valid");
+    for name in [
+        "TV-R/R-001/input/options.json",
+        "TV-R/R-004/input/options.json",
+    ] {
+        let options: Value = serde_json::from_slice(file(name)).expect("options");
+        assert!(
+            options.get("i_am_audience").is_none(),
+            "{name} keeps its bytes"
+        );
+    }
+}

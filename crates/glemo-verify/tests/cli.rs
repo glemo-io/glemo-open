@@ -78,6 +78,7 @@ struct Case {
     skew: u32,
     historical: bool,
     strict_revocation: bool,
+    i_am_audience: bool,
 }
 
 impl Case {
@@ -90,6 +91,7 @@ impl Case {
             skew: u32::try_from(options["max_skew"].as_u64().unwrap_or(300)).expect("a skew"),
             historical: options["historical"].as_bool().expect("historical"),
             strict_revocation: options["strict_revocation"].as_bool().unwrap_or(false),
+            i_am_audience: options["i_am_audience"].as_bool().unwrap_or(false),
             dir,
         }
     }
@@ -125,6 +127,9 @@ impl Case {
         if self.strict_revocation {
             args.push("--strict-revocation".into());
         }
+        if self.i_am_audience {
+            args.push("--i-am-audience".into());
+        }
         if self.input("prev.json").exists() {
             args.push("--prev".into());
             args.push(self.input("prev.json").into());
@@ -146,6 +151,7 @@ impl Case {
         options.max_skew = self.skew;
         options.historical = self.historical;
         options.strict_revocation = self.strict_revocation;
+        options.i_am_audience = self.i_am_audience;
         options
     }
 
@@ -443,11 +449,14 @@ fn every_receipt_vector_has_the_exit_code_it_expects_and_the_frozen_report() {
 }
 
 #[test]
-fn the_authorization_fixture_and_the_disclosure_fixtures_have_their_frozen_reports() {
+fn the_fixtures_have_their_frozen_reports_and_exit_codes() {
     let dirs = vector_dirs("fixtures");
-    assert_eq!(dirs.len(), 5);
+    assert_eq!(dirs.len(), 7);
     for dir in dirs {
         let output = run(Case::new(dir.clone()).args());
+        if dir.join("expected/exit_code").exists() {
+            assert_eq!(code(&output), expected_exit(&dir), "{}", dir.display());
+        }
         assert_eq!(
             output.stdout,
             fs::read(dir.join("expected/report.json")).expect("a frozen report"),
@@ -1191,7 +1200,7 @@ fn vectors_run_passes_embedded_corpus() {
     assert!(output.stderr.is_empty(), "{}", stderr(&output));
     let shown = stdout(&output);
     let lines: Vec<&str> = shown.lines().collect();
-    let total = 45 + 7 + 5 + 5;
+    let total = 45 + 7 + 5 + 7;
     assert_eq!(lines.len(), total + 1, "{shown}");
     assert_eq!(
         lines.last().copied(),
@@ -1232,7 +1241,7 @@ fn vectors_run_filters_by_name_with_a_glob() {
 
     let output = run(["vectors", "run", "--filter", "fixtures/*"]);
     assert_eq!(code(&output), 0);
-    assert!(stdout(&output).ends_with("5 passed, 0 failed\n"));
+    assert!(stdout(&output).ends_with("7 passed, 0 failed\n"));
 
     let output = run(["vectors", "run", "--filter", "TV-X-*"]);
     assert_eq!(
@@ -1280,7 +1289,7 @@ fn vectors_run_over_a_directory_passes_the_committed_corpus() {
     let output = run_corpus(&corpus, "*");
     assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
     assert!(
-        stdout(&output).ends_with("62 passed, 0 failed\n"),
+        stdout(&output).ends_with("64 passed, 0 failed\n"),
         "{}",
         stdout(&output)
     );
@@ -1299,7 +1308,7 @@ fn vectors_run_fails_when_a_vector_differs() {
     let shown = stdout(&output);
     assert!(shown.contains("FAIL TV-R-001: "), "{shown}");
     assert!(shown.contains("ok TV-R-002"), "{shown}");
-    assert!(shown.ends_with("61 passed, 1 failed\n"), "{shown}");
+    assert!(shown.ends_with("63 passed, 1 failed\n"), "{shown}");
 }
 
 #[test]
@@ -1341,7 +1350,7 @@ fn vectors_run_fails_on_each_kind_of_difference() {
     ] {
         assert!(shown.contains(&format!("FAIL {name}: ")), "{name}: {shown}");
     }
-    assert!(shown.ends_with("52 passed, 10 failed\n"), "{shown}");
+    assert!(shown.ends_with("54 passed, 10 failed\n"), "{shown}");
 }
 
 #[test]
@@ -1368,7 +1377,7 @@ fn vectors_run_checks_the_corpus_against_the_manifest() {
         shown.contains("TV-R-099: not listed in MANIFEST.json"),
         "{shown}"
     );
-    assert!(shown.ends_with("56 passed, 7 failed\n"), "{shown}");
+    assert!(shown.ends_with("58 passed, 7 failed\n"), "{shown}");
     let failed = shown
         .lines()
         .filter(|line| line.starts_with("FAIL "))
@@ -1434,7 +1443,7 @@ fn vectors_run_fails_a_vector_with_options_or_inputs_it_does_not_know() {
         shown.contains("FAIL TV-K-001: unknown option extra"),
         "{shown}"
     );
-    assert!(shown.ends_with("59 passed, 3 failed\n"), "{shown}");
+    assert!(shown.ends_with("61 passed, 3 failed\n"), "{shown}");
 }
 
 #[test]
@@ -1535,18 +1544,68 @@ fn quiet_prints_no_report_and_keeps_the_exit_code() {
 }
 
 #[test]
-fn the_verifier_can_say_that_it_is_the_audience() {
-    let case = Case::vector("R-001");
-    let bundle = case.bundle();
-    let expected = case.core(&bundle, None, |_, options| options.i_am_audience = true);
-    let output = run(with(&case, &["--i-am-audience"]));
+fn the_audience_flag_changes_the_verdict_of_a_receipt_bound_to_a_holder_key() {
+    let bound = vectors().join("fixtures/holder-bound-receipt");
+    let audience = vectors().join("fixtures/holder-bound-receipt-as-audience");
+    for dir in [&bound, &audience] {
+        assert!(dir.is_dir(), "{} is a fixture", dir.display());
+    }
     assert_eq!(
-        code(&output),
-        i32::from(expected.exit_code()),
-        "{}",
-        stderr(&output)
+        fs::read(bound.join("input/receipt.json")).expect("receipt"),
+        fs::read(audience.join("input/receipt.json")).expect("receipt"),
+        "the two fixtures are one receipt"
     );
-    assert_eq!(stdout(&output), expected.to_json());
+    let claims: Value = {
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(bound.join("input/receipt.json")).expect("receipt"))
+                .expect("JSON");
+        let payload =
+            base64url::decode(receipt["payload"].as_str().expect("payload")).expect("b64");
+        serde_json::from_slice(&payload).expect("claims")
+    };
+    assert!(
+        claims["cnf"].is_object(),
+        "the receipt is bound to a holder key"
+    );
+
+    let case = Case::new(bound.clone());
+    assert!(!case.i_am_audience);
+    let without = run(case.args());
+    assert_eq!(code(&without), 1, "{}", stderr(&without));
+    assert_eq!(code(&without), expected_exit(&bound));
+    let report: Value = serde_json::from_str(&stdout(&without)).expect("a JSON report");
+    assert_eq!(report["result"], "invalid");
+    let key_binding = report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|check| check["id"] == "key_binding")
+        .expect("the key binding check");
+    assert_eq!(key_binding["code"], "E_KB_REQUIRED");
+    assert_eq!(
+        without.stdout,
+        fs::read(bound.join("expected/report.json")).expect("a frozen report")
+    );
+
+    let with_flag = run(with(&case, &["--i-am-audience"]));
+    assert_eq!(code(&with_flag), 0, "{}", stderr(&with_flag));
+    let report: Value = serde_json::from_str(&stdout(&with_flag)).expect("a JSON report");
+    assert_eq!(report["result"], "valid");
+    assert_eq!(
+        with_flag.stdout,
+        fs::read(audience.join("expected/report.json")).expect("a frozen report")
+    );
+    assert_eq!(code(&with_flag), expected_exit(&audience));
+
+    let case = Case::new(audience);
+    assert!(
+        case.i_am_audience,
+        "the fixture says that the verifier is the audience"
+    );
+    let output = run(case.args());
+    assert_eq!(output.stdout, with_flag.stdout);
+    let core = case.core(&case.bundle(), None, |_, _| {});
+    assert_eq!(stdout(&output), core.to_json());
 }
 
 #[test]
@@ -1630,22 +1689,18 @@ fn help_lists_every_command_and_exits_zero() {
 }
 
 fn sandbox() -> Option<Vec<&'static str>> {
-    [
-        vec!["unshare", "-n"],
-        vec!["unshare", "-Urn"],
-        vec!["sudo", "-n", "unshare", "-n"],
-    ]
-    .into_iter()
-    .find(|prefix| {
-        Command::new(prefix[0])
-            .args(&prefix[1..])
-            .arg("true")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    })
+    [vec!["unshare", "-n"], vec!["unshare", "-Urn"]]
+        .into_iter()
+        .find(|prefix| {
+            Command::new(prefix[0])
+                .args(&prefix[1..])
+                .arg("true")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
 }
 
 fn sandboxed(prefix: &[&str]) -> Command {
@@ -1659,7 +1714,7 @@ fn no_network_syscalls() {
     let Some(prefix) = sandbox() else {
         assert!(
             std::env::var_os("GLEMO_ALLOW_MISSING_NETWORK_SANDBOX").is_some(),
-            "no network namespace can be created (unshare -n, unshare -Urn, sudo -n unshare -n): \
+            "no network namespace can be created (unshare -n, unshare -Urn): \
              the proof that the binary needs no network cannot run. A developer who accepts that \
              sets GLEMO_ALLOW_MISSING_NETWORK_SANDBOX; CI must not."
         );
@@ -1805,4 +1860,33 @@ fn no_networking_api_is_used_by_the_sources() {
             assert!(!contents.contains(api), "{} uses {api}", source.display());
         }
     }
+}
+
+#[test]
+fn ci_provides_the_network_sandbox_and_never_skips_the_test() {
+    let workflow =
+        text(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml"));
+    assert!(
+        workflow.contains("kernel.apparmor_restrict_unprivileged_userns=0"),
+        "the test job allows unprivileged user namespaces on ubuntu-24.04"
+    );
+    assert!(
+        !workflow.contains("GLEMO_ALLOW_MISSING_NETWORK_SANDBOX"),
+        "CI must not skip the no-network test"
+    );
+    let contributing =
+        text(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../CONTRIBUTING.md"));
+    assert!(contributing.contains("GLEMO_ALLOW_MISSING_NETWORK_SANDBOX"));
+    assert!(contributing.contains("unshare -Urn"));
+}
+
+#[test]
+fn the_network_test_never_calls_sudo() {
+    let source = text(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/cli.rs"));
+    let command = ["\"su", "do\""].concat();
+    assert_eq!(
+        source.matches(&command).count(),
+        0,
+        "tests never invoke sudo"
+    );
 }

@@ -23,7 +23,8 @@ fn run(name: &str) -> (Report, Vec<u8>) {
         .expect("a pin");
     let bundle = TrustBundle::from_anchor(&read("input/trust.json"), &pin).expect("the bundle");
     let options: Value = serde_json::from_slice(&read("input/options.json")).expect("options");
-    let opts = VerifyOptions::new(options["now"].as_u64().expect("now"));
+    let mut opts = VerifyOptions::new(options["now"].as_u64().expect("now"));
+    opts.i_am_audience = options["i_am_audience"].as_bool().unwrap_or(false);
     let report = verify_receipt(&read("input/receipt.json"), &Inputs::new(&bundle), &opts);
     (report, read("expected/report.json"))
 }
@@ -42,7 +43,7 @@ fn every_fixture_reports_what_is_frozen() {
         })
         .collect();
     names.sort();
-    assert_eq!(names.len(), 5);
+    assert_eq!(names.len(), 7);
     for name in names {
         let (report, frozen) = run(&name);
         assert_eq!(report.to_json().as_bytes(), frozen.as_slice(), "{name}");
@@ -85,6 +86,52 @@ fn the_disclosure_fixtures_show_their_rules() {
                 CheckStatus::Fail
             },
             "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_receipt_bound_to_a_holder_key_needs_a_key_binding_unless_the_verifier_is_the_audience() {
+    for (name, result, exit, kb_status) in [
+        (
+            "holder-bound-receipt",
+            Result3::Invalid,
+            1,
+            CheckStatus::Fail,
+        ),
+        (
+            "holder-bound-receipt-as-audience",
+            Result3::Valid,
+            0,
+            CheckStatus::Skipped,
+        ),
+    ] {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vectors/fixtures")
+            .join(name);
+        assert!(dir.is_dir(), "{name} is a fixture");
+        let (report, frozen) = run(name);
+        assert_eq!(report.to_json().as_bytes(), frozen.as_slice(), "{name}");
+        assert_eq!(report.result, result, "{name}");
+        assert_eq!(report.exit_code(), exit, "{name}");
+        let expected = fs::read_to_string(dir.join("expected/exit_code")).expect("an exit code");
+        assert_eq!(expected.trim(), exit.to_string(), "{name}");
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "key_binding")
+            .expect("a key binding check");
+        assert_eq!(check.status, kb_status, "{name}");
+        assert_eq!(
+            check.code,
+            (kb_status == CheckStatus::Fail).then_some(Code::KbRequired),
+            "{name}"
+        );
+        assert!(
+            report
+                .warnings()
+                .iter()
+                .all(|code| *code != Code::KbRequired)
         );
     }
 }
