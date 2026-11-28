@@ -302,6 +302,20 @@ fn decodes_string_escapes() {
 }
 
 #[test]
+fn a_lone_low_surrogate_escape_is_malformed_wherever_it_appears() {
+    for text in [
+        r#""a\udc00""#,
+        r#""\udfffz""#,
+        r#""\udc00\udbff""#,
+        r#"["x","\udc00"]"#,
+        r#"{"k\udfff":1}"#,
+    ] {
+        assert_eq!(parse(text), Err(FormatError::Json), "{text}");
+        assert!(!json::is_well_formed(text.as_bytes()), "{text}");
+    }
+}
+
+#[test]
 fn rejects_malformed_escapes_and_surrogates() {
     for text in [
         r#""\ud800""#,

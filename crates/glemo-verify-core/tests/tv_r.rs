@@ -10,7 +10,8 @@ extern crate alloc;
 mod common;
 
 use alloc::collections::BTreeSet;
-use common::b64_decode;
+use common::bundle::{Signer, canonical};
+use common::{b64, b64_decode};
 use glemo_formats::Code;
 use glemo_formats::claims::Date;
 use glemo_verify_core::trust::TrustBundle;
@@ -298,7 +299,7 @@ fn flip_signature(receipt: &[u8], index: usize) -> Vec<u8> {
         .to_owned();
     let mut bytes = b64_decode(&signature);
     bytes[0] ^= 0x01;
-    object["signatures"][index]["signature"] = common::b64(&bytes).into();
+    object["signatures"][index]["signature"] = b64(&bytes).into();
     serde_json::to_vec(&object).expect("JSON")
 }
 
@@ -378,6 +379,68 @@ fn the_skew_decides_the_edges_of_the_clock() {
     vector.options.historical = true;
     let report = run(&vector);
     assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+}
+
+/// `receipt` with `nbf` added to its claims and every signature made again with its test key from `vectors/keys`.
+fn with_nbf(receipt: &[u8], nbf: u64) -> Vec<u8> {
+    let seeds: Value =
+        serde_json::from_slice(&fs::read(vectors().join("keys/seeds.json")).expect("seeds.json"))
+            .expect("seeds.json");
+    let mut receipt: Value = serde_json::from_slice(receipt).expect("a receipt");
+    let mut claims: Value =
+        serde_json::from_slice(&b64_decode(receipt["payload"].as_str().expect("payload")))
+            .expect("the claims");
+    claims["nbf"] = Value::from(nbf);
+    let payload = b64(&canonical(&claims));
+    for signature in receipt["signatures"].as_array_mut().expect("signatures") {
+        let protected = signature["protected"]
+            .as_str()
+            .expect("protected")
+            .to_owned();
+        let header: Value =
+            serde_json::from_slice(&b64_decode(&protected)).expect("a protected header");
+        let key = seeds["keys"]
+            .as_array()
+            .expect("keys")
+            .iter()
+            .find(|key| key["kid"] == header["kid"])
+            .expect("a test key");
+        let label = key["label"].as_str().expect("label");
+        let signer = match key["alg"].as_str() {
+            Some("ES256") => Signer::es256(label),
+            Some("ML-DSA-65") => Signer::ml_dsa(label),
+            other => panic!("no test signer for {other:?}"),
+        };
+        let input = format!("{protected}.{payload}");
+        signature["signature"] = Value::from(b64(&signer.sign(input.as_bytes())));
+    }
+    receipt["payload"] = Value::from(payload);
+    serde_json::to_vec(&receipt).expect("serializable")
+}
+
+#[test]
+fn an_nbf_exactly_the_skew_ahead_of_the_clock_is_not_in_the_future() {
+    for historical in [false, true] {
+        let mut vector = case("R-001");
+        vector.options.historical = historical;
+        let skew = u64::from(vector.options.max_skew);
+        vector.receipt = with_nbf(&vector.receipt, IAT + skew);
+        vector.options.now = IAT;
+        let report = run(&vector);
+        assert_eq!(
+            report.result,
+            Result3::Valid,
+            "historical {historical}: {:?}",
+            report.checks
+        );
+        assert_eq!(step(&report, "time").status, CheckStatus::Pass);
+        vector.options.now = IAT - 1;
+        assert_eq!(
+            failing(&run(&vector)),
+            [("time", Code::TimeNbf)],
+            "historical {historical}"
+        );
+    }
 }
 
 #[test]
@@ -547,7 +610,7 @@ fn with_header_disclosures(receipt: &[u8], disclosures: &[String]) -> Vec<u8> {
 }
 
 fn disclosure_text(array: &Value) -> String {
-    common::b64(serde_json::to_string(array).expect("JSON").as_bytes())
+    b64(serde_json::to_string(array).expect("JSON").as_bytes())
 }
 
 #[test]

@@ -208,6 +208,24 @@ fn discards_a_deep_parsed_child_on_error_within_a_small_stack() {
 }
 
 #[test]
+fn discards_a_deepest_value_with_trailing_data_within_the_smallest_thread_stack() {
+    let inputs = [
+        arrays(MAX_NESTING, "1") + " x",
+        objects(MAX_NESTING, "1") + "{}",
+        mixed(MIXED_PAIRS, "1") + "]",
+    ];
+    let results = thread::Builder::new()
+        .stack_size(16 * 1024)
+        .spawn(move || inputs.map(|text| json::parse(text.as_bytes())))
+        .expect("the thread starts")
+        .join()
+        .expect("parsing fits in the smallest thread stack, even when it drops the value it read");
+    for result in results {
+        assert_eq!(result, Err(FormatError::Json));
+    }
+}
+
+#[test]
 fn rejects_a_non_canonical_deepest_input_within_a_small_stack() {
     let results = in_small_stack(|| {
         [
