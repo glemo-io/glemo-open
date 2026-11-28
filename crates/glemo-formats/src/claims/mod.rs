@@ -235,7 +235,7 @@ impl Claims {
     ///
     /// # Errors
     ///
-    /// A single finding for the whole payload, `E_PARSE` or `E_CANON` as [`FormatError::code`] maps the parser error,
+    /// A single finding for the whole payload, `E_PARSE` or `E_CANON` as [`crate::FormatError::code`] maps the parser error,
     /// or the findings of [`Claims::from_value_with_skew`].
     pub fn from_payload_with_skew(payload: &[u8], max_skew: u64) -> Result<Self, Vec<Finding>> {
         match jcs::parse_canonical(payload) {

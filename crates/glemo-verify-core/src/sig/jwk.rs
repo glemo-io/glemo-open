@@ -1,6 +1,6 @@
 use super::SigError;
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use core::fmt;
@@ -47,22 +47,23 @@ impl fmt::Debug for PublicKey {
 impl PublicKey {
     /// Reads a public key from a JWK object.
     ///
-    /// Two key types are accepted: `kty: "EC"` with `crv: "P-256"` (RFC 7518 section 6.2), and `kty: "AKP"` with
-    /// `alg: "ML-DSA-65"` (RFC 9964 section 3). Coordinates and `pub` must be canonical unpadded base64url of the exact
+    /// Two key types are accepted: `kty: "EC"` with `crv: "P-256"` and `alg: "ES256"` (RFC 7518 section 6.2), and
+    /// `kty: "AKP"` with `alg: "ML-DSA-65"` (RFC 9964 section 3). The `alg` is required: the verifier never derives
+    /// the algorithm from the key. Coordinates and `pub` must be canonical unpadded base64url of the exact
     /// length, and an EC point must be on the curve. Other members are ignored, except that `use` must be `sig`, and
-    /// `key_ops` must contain `verify`, when present, and that a `kid` must be the thumbprint of the key.
+    /// `key_ops` must contain `verify` and no value twice, when present, and that a `kid` must be the thumbprint of the key.
     ///
     /// The key does not choose the algorithm of a signature: the caller binds it to the signature header with
     /// [`check_header`](Self::check_header).
     ///
     /// # Errors
     ///
-    /// - [`SigError::KeyMalformed`] for a missing, mistyped or badly encoded member, a wrong length or a point off the
+    /// - [`SigError::KeyMalformed`] for a missing (including `alg`), mistyped or badly encoded member, a repeated `key_ops` value, a wrong length or a point off the
     ///   curve.
-    /// - [`SigError::KeyUnsupported`] for another `kty`, another curve, or an AKP key of another algorithm.
+    /// - [`SigError::KeyUnsupported`] for another `kty` or another curve.
     /// - [`SigError::KeyPrivate`] if `d` (EC) or `priv` (AKP) is present, whatever its value.
     /// - [`SigError::KeyUse`] if `use` or `key_ops` excludes verification.
-    /// - [`SigError::AlgMismatch`] if an EC key has an `alg` other than `ES256`.
+    /// - [`SigError::AlgMismatch`] if an EC key has an `alg` other than `ES256`, or an AKP key one other than `ML-DSA-65`.
     /// - [`SigError::KidMismatch`] if a `kid` member is not the thumbprint of the key.
     pub fn from_jwk(jwk: &Value) -> Result<Self, SigError> {
         let Value::Object(members) = jwk else {
@@ -126,10 +127,9 @@ fn ec(members: &BTreeMap<String, Value>) -> Result<PublicKey, SigError> {
         return Err(SigError::KeyUnsupported);
     }
     match members.get("alg") {
-        None => {}
         Some(Value::String(alg)) if alg == "ES256" => {}
         Some(Value::String(_)) => return Err(SigError::AlgMismatch),
-        Some(_) => return Err(SigError::KeyMalformed),
+        _ => return Err(SigError::KeyMalformed),
     }
     let (x_text, x) = coordinate(members, "x")?;
     let (y_text, y) = coordinate(members, "y")?;
@@ -151,7 +151,7 @@ fn akp(members: &BTreeMap<String, Value>) -> Result<PublicKey, SigError> {
     reject_private(members, "priv")?;
     match members.get("alg") {
         Some(Value::String(alg)) if alg == "ML-DSA-65" => {}
-        Some(Value::String(_)) => return Err(SigError::KeyUnsupported),
+        Some(Value::String(_)) => return Err(SigError::AlgMismatch),
         _ => return Err(SigError::KeyMalformed),
     }
     let text = string(members, "pub")?;
@@ -205,10 +205,14 @@ fn check_use(members: &BTreeMap<String, Value>) -> Result<(), SigError> {
         None => Ok(()),
         Some(Value::Array(operations)) => {
             let mut verify = false;
+            let mut seen = BTreeSet::new();
             for operation in operations {
                 let Value::String(operation) = operation else {
                     return Err(SigError::KeyMalformed);
                 };
+                if !seen.insert(operation) {
+                    return Err(SigError::KeyMalformed);
+                }
                 verify |= operation == "verify";
             }
             if verify {
