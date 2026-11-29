@@ -4,11 +4,13 @@
 //! The accepted examples are the Key Binding JWTs printed in sections 5.2 and A of RFC 9901. Every rejected input is
 //! built here from fixed, public strings and differs from an accepted one in a single respect.
 
+extern crate alloc;
+
+use alloc::collections::{BTreeMap, BTreeSet};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use glemo_formats::json::Value;
 use glemo_formats::kb_jwt::{KbJwt, KbJwtReason, MAX_KB_JWT_BYTES};
 use glemo_formats::{Code, FormatError};
-use std::collections::BTreeMap;
 
 const RFC_9901_SECTION_5_2: &str = "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK2p3dCJ9.eyJub25jZSI6ICIxMjM0NTY3ODkwIiwgImF1ZCI6ICJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUub3JnIiwgImlhdCI6IDE3NDg1MzcyNDQsICJzZF9oYXNoIjogIjBfQWYtMkItRWhMV1g1eWRoX3cyeHp3bU82aU02NkJfMlFDRWFuSTRmVVkifQ.T3SIus2OidNl41nmVkTZVCKKhOAX97aOldMyHFiYjHm261eLiJ1YiuONFiMN8QlCmYzDlBLAdPvrXh52KaLgUQ";
 const RFC_9901_APPENDIX_A: &str = "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK2p3dCJ9.eyJub25jZSI6ICIxMjM0NTY3ODkwIiwgImF1ZCI6ICJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUub3JnIiwgImlhdCI6IDE3NDg1MzcyNDQsICJzZF9oYXNoIjogIlBqTVlmTTA3VmJKZE14TElsdXZSTmI4OEpGbGpTWDRuLUc0M1VjX0JTUk0ifQ.f3TeS_1BWEG78EbIJRh5wgv8nYumk7euzu6xgbgpNB4pbQQqgRPWK-vQjlhhgU1EFGZ9LFakFX_0mgul1G_3mw";
@@ -204,22 +206,20 @@ fn rejects_base64url_that_is_not_canonical_and_unpadded() {
     let header = b64(HEADER.as_bytes());
     let payload = b64(PAYLOAD.as_bytes());
     let signature = signature();
-    let padded = |text: &str| {
-        let missing = (4 - text.len() % 4) % 4;
-        format!("{text}{}", "=".repeat(missing.max(1)))
-    };
-    rejects(
-        &format!("{}.{payload}.{signature}", padded(&header)),
-        KbJwtReason::Encoding,
-    );
-    rejects(
-        &format!("{header}.{}.{signature}", padded(&payload)),
-        KbJwtReason::Encoding,
-    );
-    rejects(
-        &format!("{header}.{payload}.{}", padded(&signature)),
-        KbJwtReason::Encoding,
-    );
+    for padding in ["=", "==", "==="] {
+        rejects(
+            &format!("{header}{padding}.{payload}.{signature}"),
+            KbJwtReason::Encoding,
+        );
+        rejects(
+            &format!("{header}.{payload}{padding}.{signature}"),
+            KbJwtReason::Encoding,
+        );
+        rejects(
+            &format!("{header}.{payload}.{signature}{padding}"),
+            KbJwtReason::Encoding,
+        );
+    }
     rejects(
         &format!("{header}.{payload}.{}+", &signature[..signature.len() - 1]),
         KbJwtReason::Encoding,
@@ -621,7 +621,7 @@ fn describes_each_reason_and_maps_it_to_the_registry_code() {
         KbJwtReason::Exp,
         KbJwtReason::Nbf,
     ];
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for reason in reasons {
         let error = FormatError::KbJwt(reason);
         assert_eq!(error.code(), Code::KbJwt);
@@ -635,7 +635,7 @@ fn describes_each_reason_and_maps_it_to_the_registry_code() {
 fn never_panics_on_truncations_and_single_byte_changes_of_a_valid_text() {
     let text = RFC_9901_SECTION_5_2.as_bytes();
     for end in 0..=text.len() {
-        let Ok(prefix) = std::str::from_utf8(&text[..end]) else {
+        let Ok(prefix) = core::str::from_utf8(&text[..end]) else {
             continue;
         };
         let _ = KbJwt::parse(prefix);
@@ -644,7 +644,7 @@ fn never_panics_on_truncations_and_single_byte_changes_of_a_valid_text() {
         for byte in [b'.', b'=', b'A', b'-', b'_', b' ', 0, 0x7f] {
             let mut changed = text.to_vec();
             changed[index] = byte;
-            if let Ok(changed) = std::str::from_utf8(&changed) {
+            if let Ok(changed) = core::str::from_utf8(&changed) {
                 let _ = KbJwt::parse(changed);
             }
         }
