@@ -519,10 +519,11 @@ fn contributing_lists_the_commands_of_every_ci_job_in_order() {
     }
 }
 
-const FUZZ_TARGETS: [&str; 5] = [
+const FUZZ_TARGETS: [&str; 6] = [
     "disclosures",
     "envelope",
     "json_jcs",
+    "kb_jwt",
     "trust_bundle",
     "verify_receipt",
 ];

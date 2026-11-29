@@ -133,6 +133,7 @@ jobs:
           - json_jcs
           - trust_bundle
           - disclosures
+          - kb_jwt
           - verify_receipt
     env:
       FUZZ_TOOLCHAIN: nightly-2026-11-28
