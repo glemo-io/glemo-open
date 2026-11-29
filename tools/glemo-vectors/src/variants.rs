@@ -63,15 +63,8 @@ fn a_receipt_bound_to_a_holder_key_needs_a_key_binding_unless_the_verifier_is_th
     assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
 
     let report = verify(&vector, |inputs| inputs.kb_jwt = Some("a.b.c"));
-    assert_eq!(report.result, Result3::Indeterminate);
-    assert_eq!(
-        report
-            .checks
-            .iter()
-            .find(|c| c.id == "key_binding")
-            .map(|c| c.status),
-        Some(CheckStatus::Unsupported)
-    );
+    assert_eq!(report.result, Result3::Invalid);
+    assert_eq!(failure(&report), Some(("key_binding", Code::KbJwt)));
 }
 
 fn verify_with(vector: &Vector, edit: impl FnOnce(&mut VerifyOptions)) -> Report {

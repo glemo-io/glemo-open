@@ -6,10 +6,10 @@
 
 #![allow(clippy::integer_division_remainder_used)]
 
-use glemo_formats::base64url;
+use glemo_formats::{Code, base64url};
 use glemo_verify_core::trust::TrustBundle;
 use glemo_verify_core::{
-    CheckStatus, Disclosure, Inputs, Report, SmtProof, VerifyOptions, verify_receipt,
+    CheckStatus, Disclosure, Inputs, Report, Result3, SmtProof, VerifyOptions, verify_receipt,
 };
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
@@ -587,7 +587,6 @@ fn inputs_of_later_slices_are_passed_to_the_core_and_never_ignored() {
     let engine = file("engine.wasm", b"\0asm");
     let proof_a = file("p1.cbor", b"first proof");
     let proof_b = file("p2.cbor", b"second proof");
-    let kb = file("kb.txt", b"a.key.binding\n");
     let bundle = case.bundle();
     let attestations: [&[u8]; 2] = [b"first attestation", b"second attestation"];
     let proofs = [
@@ -662,22 +661,6 @@ fn inputs_of_later_slices_are_passed_to_the_core_and_never_ignored() {
                 inputs.nullifier_proofs = &proofs;
             }),
         ),
-        (
-            "--kb-jwt --aud --nonce",
-            vec![
-                "--kb-jwt".into(),
-                argument(&kb),
-                "--aud".into(),
-                "https://bank.example".into(),
-                "--nonce".into(),
-                "n-0S6".into(),
-            ],
-            case.core(&bundle, None, |inputs, options| {
-                inputs.kb_jwt = Some("a.key.binding");
-                options.expected_aud = Some("https://bank.example".into());
-                options.expected_nonce = Some("n-0S6".into());
-            }),
-        ),
     ];
     for (flag, extra, expected) in attempts {
         let mut args = case.args();
@@ -693,6 +676,37 @@ fn inputs_of_later_slices_are_passed_to_the_core_and_never_ignored() {
             "{flag}: the core says that the input is not verified"
         );
     }
+}
+
+#[test]
+fn a_key_binding_jwt_that_is_given_is_verified_and_a_wrong_one_is_invalid() {
+    let case = Case::vector("R-001");
+    let dir = scratch("kb-jwt-flags");
+    let kb = dir.join("kb.txt");
+    fs::write(&kb, b"a.key.binding\n").expect("write");
+    let bundle = case.bundle();
+    let expected = case.core(&bundle, None, |inputs, options| {
+        inputs.kb_jwt = Some("a.key.binding");
+        options.expected_aud = Some("https://bank.example".into());
+        options.expected_nonce = Some("n-0S6".into());
+    });
+    assert_eq!(expected.result, Result3::Invalid);
+    assert_eq!(expected.code(), Some(Code::KbJwt));
+    let mut args = case.args();
+    args.extend(
+        [
+            "--kb-jwt",
+            kb.to_str().expect("a path"),
+            "--aud",
+            "https://bank.example",
+            "--nonce",
+            "n-0S6",
+        ]
+        .map(OsString::from),
+    );
+    let output = run(&args);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(stdout(&output), expected.to_json());
 }
 
 #[test]
