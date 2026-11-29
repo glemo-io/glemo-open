@@ -825,3 +825,99 @@ fn seed_stops_at_a_symbolic_link_that_loops() {
     assert_eq!(output.status.code(), Some(64));
     assert_eq!(corpus_entries(&tree), expected);
 }
+
+fn working_corpus_in_store(name: &str) -> PathBuf {
+    let tree = seed_tree(name);
+    let kept = tree.join("store/envelope");
+    fs::create_dir_all(&kept).expect("a directory");
+    fs::write(kept.join("found-earlier"), "envelope").expect("a corpus entry");
+    link(Path::new("../store/envelope"), &tree.join("fuzz/corpus"));
+    tree
+}
+
+#[test]
+fn seed_refuses_a_directory_whose_target_is_the_working_corpus() {
+    let tree = working_corpus_in_store("seed-store");
+    let output = run_seed(&tree, &[Path::new("store")]);
+    assert_eq!(
+        output.status.code(),
+        Some(64),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("fuzz/corpus"));
+    assert_eq!(
+        fs::read_to_string(tree.join("store/envelope/found-earlier")).ok(),
+        Some("envelope".to_owned())
+    );
+}
+
+#[test]
+fn seed_refuses_a_directory_that_holds_the_working_corpus() {
+    let tree = seed_tree("seed-holds");
+    let held = tree.join("fuzz/seeds/envelope/inner");
+    fs::create_dir_all(&held).expect("a directory");
+    fs::write(held.join("found-earlier"), "inner").expect("a corpus entry");
+    link(Path::new("seeds/envelope/inner"), &tree.join("fuzz/corpus"));
+    for argument in ["fuzz/seeds", "fuzz/seeds/", "fuzz/seeds/envelope/.."] {
+        let output = run_seed(&tree, &[Path::new(argument)]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "fuzz/seed.sh {argument}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(held.join("found-earlier")).ok(),
+            Some("inner".to_owned()),
+            "{argument}"
+        );
+    }
+}
+
+#[test]
+fn seed_refuses_a_directory_that_a_corpus_target_links_to() {
+    let tree = seed_tree("seed-target-link");
+    let kept = tree.join("elsewhere/envelope");
+    fs::create_dir_all(&kept).expect("a directory");
+    fs::write(kept.join("found-earlier"), "envelope").expect("a corpus entry");
+    fs::create_dir_all(tree.join("fuzz/corpus")).expect("a directory");
+    link(
+        Path::new("../../elsewhere/envelope"),
+        &tree.join("fuzz/corpus/envelope"),
+    );
+    let output = run_seed(&tree, &[Path::new("elsewhere")]);
+    assert_eq!(
+        output.status.code(),
+        Some(64),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(kept.join("found-earlier")).ok(),
+        Some("envelope".to_owned())
+    );
+}
+
+/// The identity comparison cannot be made to differ from the string comparison on a case-sensitive filesystem, where
+/// every symbolic link is already followed by the path resolution. On a case-insensitive one `fuzz/Corpus` is the
+/// working corpus and must be refused; on a case-sensitive one it is another directory and must be accepted.
+#[test]
+fn seed_compares_the_working_corpus_by_identity_and_not_by_spelling() {
+    let tree = seed_tree("seed-case");
+    seed(&tree);
+    let expected = corpus_entries(&tree);
+    let same_directory = tree.join("fuzz/Corpus").exists();
+    let output = run_seed(&tree, &[Path::new("fuzz/Corpus")]);
+    if same_directory {
+        assert_eq!(output.status.code(), Some(64));
+        assert_eq!(corpus_entries(&tree), expected);
+    } else {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(tree.join("fuzz/corpus").is_dir());
+    }
+}
