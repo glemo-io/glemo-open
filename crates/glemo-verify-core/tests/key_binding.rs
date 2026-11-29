@@ -10,7 +10,7 @@ mod common;
 use common::bundle::{Signer, canonical};
 use common::{b64, join, order_minus, rs};
 use glemo_formats::Code;
-use glemo_verify_core::key_binding::{TimeFault, check_time, sd_hash};
+use glemo_verify_core::key_binding::sd_hash;
 use glemo_verify_core::sig::{Es256, PublicKey, SigError, SignatureBackend, thumbprint};
 use glemo_verify_core::trust::TrustBundle;
 use glemo_verify_core::{
@@ -711,11 +711,16 @@ fn a_key_binding_jwt_without_an_expected_audience_or_nonce_gives_e_kb_jwt() {
     let compact = bed.token(&presentation, &bed.holder, None).compact();
     let receipt = presentation.presented(&compact);
     for (name, aud, nonce, needle) in [
-        ("no audience", None, Some(NONCE), "audience"),
-        ("an empty audience", Some(""), Some(NONCE), "audience"),
-        ("no nonce", Some(AUD), None, "nonce"),
-        ("an empty nonce", Some(AUD), Some(""), "nonce"),
-        ("neither", None, None, "audience"),
+        ("no audience", None, Some(NONCE), "no expected audience"),
+        (
+            "an empty audience",
+            Some(""),
+            Some(NONCE),
+            "no expected audience",
+        ),
+        ("no nonce", Some(AUD), None, "no expected nonce"),
+        ("an empty nonce", Some(AUD), Some(""), "no expected nonce"),
+        ("neither", None, None, "no expected audience"),
     ] {
         let mut options = bed.options();
         options.expected_aud = aud.map(str::to_owned);
@@ -728,6 +733,44 @@ fn a_key_binding_jwt_without_an_expected_audience_or_nonce_gives_e_kb_jwt() {
     options.expected_aud = Some(AUD.to_owned());
     options.expected_nonce = Some(NONCE.to_owned());
     accepted(&bed.run(&receipt, None, &[], &options));
+}
+
+#[test]
+fn an_empty_aud_or_nonce_in_the_token_does_not_match_an_empty_expected_value() {
+    let bed = Bed::new();
+    let presentation = bed.bound(Binding::Key);
+    let empty_aud = bed
+        .token(&presentation, &bed.holder, None)
+        .claim("aud", "")
+        .compact();
+    let mut options = bed.options();
+    options.expected_aud = Some(String::new());
+    let report = bed.run(&presentation.presented(&empty_aud), None, &[], &options);
+    rejected(&report, "no expected audience");
+    assert!(!check(&report, KEY).detail.contains("is not the expected"));
+
+    let empty_nonce = bed
+        .token(&presentation, &bed.holder, None)
+        .claim("nonce", "")
+        .compact();
+    let mut options = bed.options();
+    options.expected_nonce = Some(String::new());
+    let report = bed.run(&presentation.presented(&empty_nonce), None, &[], &options);
+    rejected(&report, "no expected nonce");
+    assert!(!check(&report, KEY).detail.contains("is not the expected"));
+
+    let mut options = bed.options();
+    options.expected_aud = Some(String::new());
+    options.expected_nonce = Some(String::new());
+    let both = bed
+        .token(&presentation, &bed.holder, None)
+        .claim("aud", "")
+        .claim("nonce", "")
+        .compact();
+    rejected(
+        &bed.run(&presentation.presented(&both), None, &[], &options),
+        "no expected audience",
+    );
 }
 
 #[test]
@@ -823,84 +866,6 @@ fn extreme_times_never_panic_and_never_pass() {
     assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
     assert_eq!(failing(&report), [(KEY, Code::KbJwt)]);
     assert!(check(&report, KEY).detail.contains("iat"));
-}
-
-#[test]
-fn the_time_check_has_no_overflow_at_the_ends_of_the_range() {
-    let skew = u32::MAX;
-    assert_eq!(
-        check_time(0, 300, MAX_INT, Some(MAX_INT), None),
-        Err(TimeFault::Iat)
-    );
-    assert_eq!(
-        check_time(u64::MAX, 300, MAX_INT, Some(MAX_INT), None),
-        Err(TimeFault::Iat)
-    );
-    assert_eq!(check_time(0, 300, 0, Some(0), Some(0)), Ok(()));
-    assert_eq!(check_time(0, 300, 300, None, None), Ok(()));
-    assert_eq!(check_time(0, 300, 301, None, None), Err(TimeFault::Iat));
-    assert_eq!(
-        check_time(u64::MAX, 300, u64::MAX, Some(u64::MAX), Some(u64::MAX)),
-        Ok(())
-    );
-    assert_eq!(
-        check_time(u64::MAX, 300, u64::MAX - 300, None, None),
-        Ok(())
-    );
-    assert_eq!(
-        check_time(u64::MAX, 300, u64::MAX - 301, None, None),
-        Err(TimeFault::Iat)
-    );
-    assert_eq!(check_time(0, skew, u64::from(skew), None, None), Ok(()));
-    assert_eq!(
-        check_time(0, skew, u64::from(skew) + 1, None, None),
-        Err(TimeFault::Iat)
-    );
-    assert_eq!(
-        check_time(u64::MAX, skew, MAX_INT, Some(MAX_INT), Some(MAX_INT)),
-        Err(TimeFault::Iat)
-    );
-    assert_eq!(
-        check_time(MAX_INT, skew, MAX_INT, Some(0), None),
-        Err(TimeFault::Expired)
-    );
-    assert_eq!(
-        check_time(u64::MAX - 10, 300, u64::MAX - 10, None, Some(u64::MAX)),
-        Ok(()),
-        "a sum that saturates is not in the future"
-    );
-    assert_eq!(
-        check_time(1_000, 300, 0, Some(0), None),
-        Err(TimeFault::Iat),
-        "iat is checked first"
-    );
-    assert_eq!(check_time(1_000, 300, 1_000, Some(700), None), Ok(()));
-    assert_eq!(
-        check_time(1_000, 300, 1_000, Some(699), None),
-        Err(TimeFault::Expired)
-    );
-    assert_eq!(check_time(1_000, 300, 1_000, None, Some(1_300)), Ok(()));
-    assert_eq!(
-        check_time(1_000, 300, 1_000, None, Some(1_301)),
-        Err(TimeFault::NotYetValid)
-    );
-    assert_eq!(
-        check_time(1_000, 0, 1_000, Some(1_000), Some(1_000)),
-        Ok(())
-    );
-    assert_eq!(
-        check_time(1_000, 0, 1_000, Some(999), None),
-        Err(TimeFault::Expired)
-    );
-    assert_eq!(
-        check_time(1_000, 0, 1_000, None, Some(1_001)),
-        Err(TimeFault::NotYetValid)
-    );
-    assert_eq!(
-        check_time(1_000, 300, 700, Some(0), Some(u64::MAX)),
-        Err(TimeFault::Expired),
-        "exp is checked before nbf"
-    );
 }
 
 #[test]
@@ -1244,18 +1209,114 @@ fn without_a_key_binding_jwt_the_three_earlier_outcomes_are_kept() {
     assert_eq!(check(&report, KEY).code, None);
 }
 
+/// The receipt of `presentation` with `later` as the unprotected header of its second signature.
+fn with_header_of_the_second_signature(
+    presentation: &Presentation,
+    first: Option<&str>,
+    later: Value,
+) -> Vec<u8> {
+    let mut receipt: Value =
+        serde_json::from_slice(&presentation.receipt(&presentation.disclosures, first))
+            .expect("JSON");
+    receipt["signatures"][1]["header"] = later;
+    serde_json::to_vec(&receipt).expect("JSON")
+}
+
+const LATER: &str = "other than the first";
+
 #[test]
-fn a_key_binding_jwt_in_the_second_signature_header_is_not_a_key_binding_jwt() {
+fn a_key_binding_jwt_in_the_header_of_a_later_signature_is_e_kb_jwt_without_cnf() {
+    let bed = Bed::new();
+    let presentation = bed.unbound();
+    let stranger = bed
+        .token(&presentation, &bed.stranger, Some(bed.stranger.jwk.clone()))
+        .claim("nonce", "n-other")
+        .compact();
+    let bytes =
+        with_header_of_the_second_signature(&presentation, None, json!({"kb_jwt": stranger}));
+    rejected(&bed.run(&bytes, None, &[], &bed.options()), LATER);
+    let plain = presentation.receipt(&presentation.disclosures, None);
+    assert_eq!(
+        bed.run(&plain, None, &[], &bed.options()).result,
+        Result3::Valid
+    );
+}
+
+#[test]
+fn a_key_binding_jwt_in_the_header_of_a_later_signature_is_e_kb_jwt_with_i_am_audience() {
     let bed = Bed::new();
     let presentation = bed.bound(Binding::Key);
-    let compact = bed.token(&presentation, &bed.holder, None).compact();
-    let mut receipt: Value =
-        serde_json::from_slice(&presentation.receipt(&presentation.disclosures, None))
-            .expect("JSON");
-    receipt["signatures"][1]["header"] = json!({"kb_jwt": compact});
-    let bytes = serde_json::to_vec(&receipt).expect("JSON");
-    let report = bed.run(&bytes, None, &[], &bed.options());
-    assert_eq!(failing(&report), [(KEY, Code::KbRequired)]);
+    let stranger = bed
+        .token(&presentation, &bed.stranger, None)
+        .claim("nonce", "n-other")
+        .signed_by(&bed.stranger)
+        .compact();
+    let bytes =
+        with_header_of_the_second_signature(&presentation, None, json!({"kb_jwt": stranger}));
+    let mut audience = bed.options();
+    audience.i_am_audience = true;
+    rejected(&bed.run(&bytes, None, &[], &audience), LATER);
+    rejected(&bed.run(&bytes, None, &[], &bed.options()), LATER);
+}
+
+#[test]
+fn a_correct_key_binding_jwt_in_the_first_header_does_not_excuse_a_copy_in_a_later_one() {
+    let bed = Bed::new();
+    let presentation = bed.bound(Binding::Key);
+    let good = bed.token(&presentation, &bed.holder, None).compact();
+    let bytes =
+        with_header_of_the_second_signature(&presentation, Some(&good), json!({"kb_jwt": good}));
+    rejected(&bed.run(&bytes, None, &[], &bed.options()), LATER);
+    let plain = with_header_of_the_second_signature(&presentation, None, json!({"kb_jwt": good}));
+    rejected(&bed.run(&plain, Some(&good), &[], &bed.options()), LATER);
+    let first_only = presentation.receipt(&presentation.disclosures, Some(&good));
+    accepted(&bed.run(&first_only, None, &[], &bed.options()));
+}
+
+#[test]
+fn a_kb_jwt_member_of_a_later_header_is_e_kb_jwt_whatever_its_type() {
+    let bed = Bed::new();
+    for (name, value) in [
+        ("a number", json!(7)),
+        ("null", Value::Null),
+        ("an array", json!([])),
+        ("an object", json!({})),
+        ("a boolean", json!(false)),
+        ("an empty string", json!("")),
+    ] {
+        for presentation in [bed.unbound(), bed.bound(Binding::Key)] {
+            let bytes =
+                with_header_of_the_second_signature(&presentation, None, json!({"kb_jwt": value}));
+            let mut audience = bed.options();
+            audience.i_am_audience = true;
+            let report = bed.run(&bytes, None, &[], &audience);
+            assert_eq!(failing(&report), [(KEY, Code::KbJwt)], "{name}");
+            assert!(check(&report, KEY).detail.contains(LATER), "{name}");
+        }
+    }
+}
+
+#[test]
+fn disclosures_in_the_header_of_a_later_signature_are_e_parse_at_step_1() {
+    let bed = Bed::new();
+    for presentation in [bed.unbound(), bed.bound(Binding::Key)] {
+        for value in [
+            json!(presentation.disclosures),
+            json!([]),
+            json!(7),
+            Value::Null,
+        ] {
+            let bytes = with_header_of_the_second_signature(
+                &presentation,
+                None,
+                json!({"disclosures": value}),
+            );
+            let report = bed.run(&bytes, None, &[], &bed.options());
+            assert_eq!(report.result, Result3::Invalid);
+            assert_eq!(failing(&report), [("envelope", Code::Parse)]);
+            assert!(!report.checks.iter().any(|check| check.id == KEY));
+        }
+    }
 }
 
 #[test]

@@ -210,3 +210,6 @@ fn holder_key(
         _ => Err("cnf names a key in a form this verifier does not read".into()),
     }
 }
+
+#[cfg(test)]
+mod tests;
