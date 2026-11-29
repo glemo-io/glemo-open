@@ -1,3 +1,4 @@
+use crate::kb_jwt::KbJwtReason;
 use core::fmt;
 
 /// Why a byte string or text was rejected.
@@ -30,6 +31,9 @@ pub enum FormatError {
     HeaderForbidden,
     /// A protected header lists a critical parameter this implementation does not understand.
     CritUnsupported,
+    /// A Key Binding JWT is malformed or does not meet RFC 9901 section 4.3 as the profile reads it; the reason says
+    /// which rule it breaks.
+    KbJwt(KbJwtReason),
 }
 
 impl FormatError {
@@ -37,7 +41,7 @@ impl FormatError {
     ///
     /// Errors that a strict parser raises while reading the envelope or the payload text are reported as
     /// [`Code::Parse`], except that a number outside the integer range of section 1.6 is [`Code::Canon`], as
-    /// vectors C-003 and C-004 require.
+    /// vectors C-003 and C-004 require. Every rejection of a Key Binding JWT is [`Code::KbJwt`], profile section 3.4.
     #[must_use]
     pub const fn code(self) -> Code {
         match self {
@@ -48,6 +52,7 @@ impl FormatError {
             Self::AlgNotAllowed => Code::AlgNotAllowed,
             Self::HeaderForbidden => Code::HeaderForbidden,
             Self::CritUnsupported => Code::CritUnsupported,
+            Self::KbJwt(_) => Code::KbJwt,
         }
     }
 }
@@ -67,6 +72,7 @@ impl FormatError {
             Self::AlgNotAllowed => "protected header alg is not in the closed list",
             Self::HeaderForbidden => "protected header carries x5c, jku or jwk",
             Self::CritUnsupported => "protected header lists an unsupported critical parameter",
+            Self::KbJwt(reason) => reason.message(),
         }
     }
 }

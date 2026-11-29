@@ -47,6 +47,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "kb_jwt"
+path = "fuzz_targets/kb_jwt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "verify_receipt"
 path = "fuzz_targets/verify_receipt.rs"
 test = false

@@ -1,8 +1,9 @@
 #!/bin/sh
-# Writes the seed corpus of every fuzz target from the conformance vectors into a seed directory, so that the fuzzer
-# starts from valid receipts and trust bundles, and creates the working corpus fuzz/corpus/<target> that libFuzzer
-# requires and adds new inputs to, keeping what an earlier run left there. It deletes only in a seed directory it
-# created: one that did not exist or was empty, where it leaves the marker file .fuzz-seed. It refuses, with exit 64,
+# Writes the seed corpus of every fuzz target into a seed directory, from the conformance vectors and the Key Binding
+# JWTs of RFC 9901, so that the fuzzer starts from valid receipts, trust bundles and presentations, and creates the
+# working corpus fuzz/corpus/<target> that libFuzzer requires and adds new inputs to, keeping what an earlier run left
+# there. It deletes only in a seed directory it created: one that did not exist or was empty, where it leaves the marker
+# file .fuzz-seed. It refuses, with exit 64,
 # any other non-empty directory, a seed directory that is, holds or is inside the working corpus or one of its target
 # directories, whichever links lead there, and a target directory of the seed directory that is a symbolic link.
 # Usage: fuzz/seed.sh [seed directory, default fuzz/seeds]
@@ -12,7 +13,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 seeds="${1:-$root/fuzz/seeds}"
 vectors="$root/vectors"
 marker=.fuzz-seed
-targets="envelope json_jcs trust_bundle disclosures verify_receipt"
+targets="envelope json_jcs trust_bundle disclosures kb_jwt verify_receipt"
 
 # Prints the absolute physical path of $1, which need not exist yet: it walks the path one component at a time and
 # follows every symbolic link it meets, so a ".." steps back from the directory that was really reached. A link that
@@ -154,3 +155,9 @@ for bundle in "$vectors"/TV-K/*/input/current.json "$vectors"/TV-K/*/input/candi
   cp "$bundle" "$seeds/trust_bundle/bundle-$n.json"
   decode_payload "$bundle" > "$seeds/trust_bundle/claims-$n.json"
 done
+
+printf '%s' 'eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK2p3dCJ9.eyJub25jZSI6ICIxMjM0NTY3ODkwIiwgImF1ZCI6ICJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUub3JnIiwgImlhdCI6IDE3NDg1MzcyNDQsICJzZF9oYXNoIjogIjBfQWYtMkItRWhMV1g1eWRoX3cyeHp3bU82aU02NkJfMlFDRWFuSTRmVVkifQ.T3SIus2OidNl41nmVkTZVCKKhOAX97aOldMyHFiYjHm261eLiJ1YiuONFiMN8QlCmYzDlBLAdPvrXh52KaLgUQ' > "$seeds/kb_jwt/rfc-9901-section-5-2.txt"
+printf '%s' 'eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK2p3dCJ9.eyJub25jZSI6ICIxMjM0NTY3ODkwIiwgImF1ZCI6ICJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUub3JnIiwgImlhdCI6IDE3NDg1MzcyNDQsICJzZF9oYXNoIjogIlBqTVlmTTA3VmJKZE14TElsdXZSTmI4OEpGbGpTWDRuLUc0M1VjX0JTUk0ifQ.f3TeS_1BWEG78EbIJRh5wgv8nYumk7euzu6xgbgpNB4pbQQqgRPWK-vQjlhhgU1EFGZ9LFakFX_0mgul1G_3mw' > "$seeds/kb_jwt/rfc-9901-appendix-a.txt"
+signature="$(head -c 64 /dev/zero | tr '\0' 'A')"
+printf '%s\0%s\0%s' '{"alg":"ES256","typ":"kb+jwt"}' '{"iat":1748537244,"aud":"https://verifier.example.org","nonce":"1234567890","sd_hash":"0_Af-2B-EhLWX5ydh_w2xzwmO6iM66B_2QCEanI4fUY"}' "$signature" > "$seeds/kb_jwt/structured-1.bin"
+printf '%s\0%s\0%s' '{"alg":"ES256","typ":"kb+jwt","jwk":{"kty":"EC","crv":"P-256","x":"TCAER19Zvu3OHF4j4W4vfSVoHIP1ILilDls7vCeGemc","y":"ZxjiWWbZMQGHVWKVQ4hbSIirsVfuecCE6t4jT9F2HZQ"}}' '{"iat":1748537244,"exp":1748537544,"nbf":1748537244,"aud":"https://verifier.example.org","nonce":"1234567890","sd_hash":"PjMYfM07VbJdMxLIluvRNb88JFljSX4n-G43Uc_BSRM"}' "$signature" > "$seeds/kb_jwt/structured-2.bin"
