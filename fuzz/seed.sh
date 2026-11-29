@@ -1,14 +1,18 @@
 #!/bin/sh
-# Writes the seed corpus of every fuzz target from the conformance vectors, so that the fuzzer starts from valid
-# receipts and trust bundles, and creates the working corpus fuzz/corpus/<target> that libFuzzer requires and adds
-# new inputs to, keeping what an earlier run left there; a seed directory whose target directories are, hold or are inside the
-# working corpus is refused.
+# Writes the seed corpus of every fuzz target from the conformance vectors into a seed directory, so that the fuzzer
+# starts from valid receipts and trust bundles, and creates the working corpus fuzz/corpus/<target> that libFuzzer
+# requires and adds new inputs to, keeping what an earlier run left there. It deletes only in a seed directory it
+# created: one that did not exist or was empty, where it leaves the marker file .fuzz-seed. It refuses, with exit 64,
+# any other non-empty directory, a seed directory that is, holds or is inside the working corpus or one of its target
+# directories, whichever links lead there, and a target directory of the seed directory that is a symbolic link.
 # Usage: fuzz/seed.sh [seed directory, default fuzz/seeds]
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-corpus="${1:-$root/fuzz/seeds}"
+seeds="${1:-$root/fuzz/seeds}"
 vectors="$root/vectors"
+marker=.fuzz-seed
+targets="envelope json_jcs trust_bundle disclosures verify_receipt"
 
 # Prints the absolute physical path of $1, which need not exist yet: it walks the path one component at a time and
 # follows every symbolic link it meets, so a ".." steps back from the directory that was really reached. A link that
@@ -66,19 +70,51 @@ is_or_inside() {
   return 1
 }
 
-working="$(resolve "$root/fuzz/corpus")"
-corpus="$(resolve "$corpus")"
-targets="envelope json_jcs trust_bundle disclosures verify_receipt"
+refuse() {
+  printf 'fuzz/seed.sh: %s\n' "$1" >&2
+  exit 64
+}
 
-# The script deletes and writes $corpus/<target>, and the working corpus must be neither that directory, nor inside
-# it, nor hold it, whichever links lead there; the same holds for the directory the working corpus keeps per target.
+working="$(resolve "$root/fuzz/corpus")"
 for target in $targets; do
-  for kept in "$working" "$working/$target"; do
-    if is_or_inside "$corpus/$target" "$kept" || is_or_inside "$kept" "$corpus/$target"; then
-      echo "fuzz/seed.sh: refusing to write seeds to $corpus/$target, which is the working corpus fuzz/corpus, holds it or is inside it" >&2
-      exit 64
+  mkdir -p "$working/$target" || refuse "cannot create the working corpus $working/$target"
+done
+seeds="$(resolve "$seeds")"
+
+apart_from_seeds() {
+  if is_or_inside "$seeds" "$1" || is_or_inside "$1" "$seeds"; then
+    refuse "refusing to write seeds to $seeds, which is, holds or is inside the working corpus fuzz/corpus"
+  fi
+}
+apart_from_seeds "$working"
+for target in $targets; do
+  kept="$(cd -P "$working/$target" && pwd -P)" || refuse "cannot resolve the working corpus $working/$target"
+  apart_from_seeds "$kept"
+done
+
+if [ -e "$seeds" ]; then
+  [ -d "$seeds" ] || refuse "refusing to write seeds to $seeds, which is not a directory"
+  if [ ! -f "$seeds/$marker" ] || [ -L "$seeds/$marker" ]; then
+    entries="$(ls -A "$seeds")" || refuse "refusing to write seeds to $seeds, which cannot be listed"
+    [ -z "$entries" ] || refuse "refusing to delete in $seeds, which fuzz/seed.sh did not create (no $marker file): delete it yourself or name a new or empty seed directory"
+  fi
+  for target in $targets; do
+    if [ -L "$seeds/$target" ]; then
+      refuse "refusing to delete $seeds/$target, which is a symbolic link"
+    fi
+    if [ -e "$seeds/$target" ] && { [ ! -d "$seeds/$target" ] || ! [ "$seeds/$target/.." -ef "$seeds" ]; }; then
+      refuse "refusing to delete $seeds/$target, which is not a directory directly inside $seeds"
     fi
   done
+fi
+
+mkdir -p "$seeds"
+if [ ! -f "$seeds/$marker" ]; then
+  printf '%s\n' "Written by fuzz/seed.sh, which deletes and rewrites the target directories here." > "$seeds/$marker"
+fi
+for target in $targets; do
+  rm -rf "${seeds:?}/$target"
+  mkdir "$seeds/$target"
 done
 
 decode_payload() {
@@ -91,35 +127,30 @@ decode_payload() {
   printf '%s' "$text" | basenc --base64url -d
 }
 
-for target in $targets; do
-  rm -rf "${corpus:?}/$target"
-  mkdir -p "$corpus/$target" "$working/$target"
-done
-
 n=0
 for receipt in "$vectors"/TV-R/*/input/receipt.json "$vectors"/fixtures/*/input/receipt.json; do
   n=$((n + 1))
-  cp "$receipt" "$corpus/envelope/receipt-$n.json"
-  cp "$receipt" "$corpus/verify_receipt/receipt-$n.json"
-  cp "$receipt" "$corpus/json_jcs/receipt-$n.json"
-  decode_payload "$receipt" > "$corpus/json_jcs/payload-$n.json"
+  cp "$receipt" "$seeds/envelope/receipt-$n.json"
+  cp "$receipt" "$seeds/verify_receipt/receipt-$n.json"
+  cp "$receipt" "$seeds/json_jcs/receipt-$n.json"
+  decode_payload "$receipt" > "$seeds/json_jcs/payload-$n.json"
   {
     decode_payload "$receipt"
     jq -r '(.signatures[0].header.disclosures // [])[]' "$receipt" | while IFS= read -r text; do
       printf '\0%s' "$text"
     done
-  } > "$corpus/disclosures/receipt-$n.bin"
+  } > "$seeds/disclosures/receipt-$n.bin"
 done
 
 n=0
 for payload in "$vectors"/TV-C/*/input/payload.json; do
   n=$((n + 1))
-  cp "$payload" "$corpus/json_jcs/canonical-$n.json"
+  cp "$payload" "$seeds/json_jcs/canonical-$n.json"
 done
 
 n=0
 for bundle in "$vectors"/TV-K/*/input/current.json "$vectors"/TV-K/*/input/candidate.json "$vectors"/TV-R/*/input/trust.json; do
   n=$((n + 1))
-  cp "$bundle" "$corpus/trust_bundle/bundle-$n.json"
-  decode_payload "$bundle" > "$corpus/trust_bundle/claims-$n.json"
+  cp "$bundle" "$seeds/trust_bundle/bundle-$n.json"
+  decode_payload "$bundle" > "$seeds/trust_bundle/claims-$n.json"
 done
