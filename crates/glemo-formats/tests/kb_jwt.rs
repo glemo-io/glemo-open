@@ -1,7 +1,8 @@
 //! The Key Binding JWT of RFC 9901 section 4.3 as the receipt profile reads it: a strict compact JWS whose every
 //! rejection is `E_KB_JWT`.
 //!
-//! The accepted examples are the Key Binding JWTs printed in sections 5.2 and A of RFC 9901. Every rejected input is
+//! The accepted examples are the Key Binding JWTs printed in sections 5.2, 8.2 and 8.3 and in Appendices A.3 and A.4 of
+//! RFC 9901. Every rejected input is
 //! built here from fixed, public strings and differs from an accepted one in a single respect.
 
 extern crate alloc;
@@ -14,6 +15,10 @@ use glemo_formats::{Code, FormatError};
 
 const RFC_9901_SECTION_5_2: &str = "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK2p3dCJ9.eyJub25jZSI6ICIxMjM0NTY3ODkwIiwgImF1ZCI6ICJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUub3JnIiwgImlhdCI6IDE3NDg1MzcyNDQsICJzZF9oYXNoIjogIjBfQWYtMkItRWhMV1g1eWRoX3cyeHp3bU82aU02NkJfMlFDRWFuSTRmVVkifQ.T3SIus2OidNl41nmVkTZVCKKhOAX97aOldMyHFiYjHm261eLiJ1YiuONFiMN8QlCmYzDlBLAdPvrXh52KaLgUQ";
 const RFC_9901_APPENDIX_A: &str = "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK2p3dCJ9.eyJub25jZSI6ICIxMjM0NTY3ODkwIiwgImF1ZCI6ICJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUub3JnIiwgImlhdCI6IDE3NDg1MzcyNDQsICJzZF9oYXNoIjogIlBqTVlmTTA3VmJKZE14TElsdXZSTmI4OEpGbGpTWDRuLUc0M1VjX0JTUk0ifQ.f3TeS_1BWEG78EbIJRh5wgv8nYumk7euzu6xgbgpNB4pbQQqgRPWK-vQjlhhgU1EFGZ9LFakFX_0mgul1G_3mw";
+
+const RFC_9901_SECTION_8_2: &str = "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK2p3dCJ9.eyJub25jZSI6ICIxMjM0NTY3ODkwIiwgImF1ZCI6ICJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUub3JnIiwgImlhdCI6IDE3NDg1MzcyNDQsICJzZF9oYXNoIjogIlZqdFBzZ1pwUVRSeEtKdkRwU0otblhsWktFOVo5TGdENEZ5Q3d3b05NUncifQ.GrDvJ2jhYNmUvqdwVEIrxeTFEuI5qKSM7I6P95JmA6Wko-FBB5vPGQn0wvmdgjLCE2iDRh1r82zchjmABQ3V8w";
+const RFC_9901_SECTION_8_3: &str = "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK2p3dCJ9.eyJub25jZSI6ICIxMjM0NTY3ODkwIiwgImF1ZCI6ICJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUub3JnIiwgImlhdCI6IDE3NDg1MzcyNDQsICJzZF9oYXNoIjogInFieUlXUDNwaFZneEVzRFJpd2R3OVc2QkozZHhpUEx1bWNZcFBidTRFYjgifQ.VyZqxaVHh1XE6M-kuax_7Laq42uFDrx17lLG2jluyKgy_PqC85z4DVpISdMZDdSANGs-0zN2N7xnM-E1Pg0sOw";
+const RFC_9901_APPENDIX_A_4: &str = "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK2p3dCJ9.eyJub25jZSI6ICIxMjM0NTY3ODkwIiwgImF1ZCI6ICJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUub3JnIiwgImlhdCI6IDE3NDg1MzcyNDQsICJzZF9oYXNoIjogIklvV1VIOTFsbGYzWEVybDQyYlEzc3hfNTNWMW8xdWpDejA4aERxSEs3RGsifQ.n0vzyIwCFMDVauEaeJIWEKZZchxXMpXTQewHgAkARbOSZxB09IbXXtHfpoGqO_BtNFN2lShJEIQBGyc-XpHigA";
 
 const SD_HASH: &str = "0_Af-2B-EhLWX5ydh_w2xzwmO6iM66B_2QCEanI4fUY";
 const HEADER: &str = r#"{"alg":"ES256","typ":"kb+jwt"}"#;
@@ -113,7 +118,7 @@ fn parses_the_key_binding_jwt_of_rfc_9901_section_5_2() {
 }
 
 #[test]
-fn parses_the_key_binding_jwt_of_rfc_9901_appendix_a() {
+fn parses_the_key_binding_jwt_of_rfc_9901_appendix_a_3() {
     let token = accepts(RFC_9901_APPENDIX_A);
     assert_eq!(token.iat, 1_748_537_244);
     assert_eq!(token.aud, "https://verifier.example.org");
@@ -123,6 +128,71 @@ fn parses_the_key_binding_jwt_of_rfc_9901_appendix_a() {
         Base64UrlUnpadded::decode_vec("PjMYfM07VbJdMxLIluvRNb88JFljSX4n-G43Uc_BSRM")
             .expect("a hash")
     );
+}
+
+#[test]
+fn parses_the_key_binding_jwts_of_rfc_9901_sections_8_2_and_8_3_and_appendix_a_4() {
+    for (text, sd_hash) in [
+        (
+            RFC_9901_SECTION_8_2,
+            "VjtPsgZpQTRxKJvDpSJ-nXlZKE9Z9LgD4FyCwwoNMRw",
+        ),
+        (
+            RFC_9901_SECTION_8_3,
+            "qbyIWP3phVgxEsDRiwdw9W6BJ3dxiPLumcYpPbu4Eb8",
+        ),
+        (
+            RFC_9901_APPENDIX_A_4,
+            "IoWUH91llf3XErl42bQ3sx_53V1o1ujCz08hDqHK7Dk",
+        ),
+    ] {
+        let token = accepts(text);
+        assert_eq!(token.iat, 1_748_537_244);
+        assert_eq!(token.aud, "https://verifier.example.org");
+        assert_eq!(token.nonce, "1234567890");
+        assert_eq!(
+            token.sd_hash.as_slice(),
+            Base64UrlUnpadded::decode_vec(sd_hash).expect("a hash")
+        );
+        assert_eq!(
+            (token.exp, token.nbf, token.header_jwk()),
+            (None, None, None)
+        );
+        assert_eq!(token.signature().len(), 64);
+        let (signing_input, _) = text.rsplit_once('.').expect("three parts");
+        assert_eq!(token.signing_input(), signing_input.as_bytes());
+    }
+}
+
+#[test]
+fn rejects_a_fractional_iat_because_the_payload_follows_the_profile_json() {
+    for iat in ["1748537244.5", "1748537244.0", "1.7485372445e9"] {
+        let payload = format!(
+            r#"{{"iat":{iat},"aud":"https://verifier.example.org","nonce":"1234567890","sd_hash":"{SD_HASH}"}}"#
+        );
+        rejects(&with_payload(&payload), KbJwtReason::Number);
+    }
+}
+
+#[test]
+fn rejects_a_non_integer_in_a_claim_the_parser_does_not_read() {
+    for value in [
+        "1.5",
+        "0.0",
+        "1e2",
+        "[0.5]",
+        r#"{"a":[1,2.5]}"#,
+        "9007199254740992",
+    ] {
+        rejects(
+            &with_payload(&payload_with(&format!(r#""x":{value}"#))),
+            KbJwtReason::Number,
+        );
+        rejects(
+            &with_header(&header_with(&format!(r#""x":{value}"#))),
+            KbJwtReason::Number,
+        );
+    }
 }
 
 #[test]
