@@ -192,7 +192,28 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
     assert_eq!(targets, 6);
     assert!(readme.contains("six `cargo-fuzz` targets"), "README.md");
     assert!(
-        readme.contains("All six targets ran for 60 seconds each on the code of this version"),
+        readme.contains(
+            "All six targets ran for 10 minutes each on the code of this version, from those seeds, without a crash: 13,868,758 executions in all"
+        ),
         "README.md says what ran on this code"
     );
+    for stale in ["for 60 seconds each", "kb_jwt` ran for one minute"] {
+        assert!(!readme.contains(stale), "README.md still says `{stale}`");
+    }
+}
+
+#[test]
+fn the_readme_and_the_changelog_say_which_mutation_run_predates_step_9_and_give_the_run_over_step_9()
+ {
+    for file in ["README.md", "CHANGELOG.md"] {
+        let text = fs::read_to_string(root().join(file)).expect("a text file");
+        for needle in [
+            "1374 mutants",
+            "before step 9",
+            "390 mutants",
+            "298 caught, 0 missed, 0 timeouts, 92 unviable",
+        ] {
+            assert!(text.contains(needle), "{file} does not say `{needle}`");
+        }
+    }
 }

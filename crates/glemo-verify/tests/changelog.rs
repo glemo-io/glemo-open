@@ -91,11 +91,36 @@ fn the_changelog_names_what_is_not_built_only_inside_its_not_built_sentence() {
     for feature in [
         "E_DISCLOSURE_EXCESS",
         "options.presentation",
+        "named presentations",
+        "mandates",
+        "status lists",
+        "transparency log",
+        "attestations",
         "EdDSA holders",
     ] {
         assert!(
             !claims.contains(feature) && changelog.matches(feature).count() == 1,
             "{feature} appears outside the not-built sentence"
+        );
+    }
+}
+
+#[test]
+fn the_changelog_says_what_the_fuzz_run_of_this_code_did() {
+    let changelog = unreleased();
+    assert!(
+        changelog.contains(
+            "all six ran for 10 minutes each on the code of this version, from those seeds, without a crash: 13,868,758 executions in all"
+        ),
+        "the CHANGELOG does not give the fuzz run of this version"
+    );
+    for stale in [
+        "Each target but `kb_jwt` ran for 10 minutes without a crash, on the code before step 9",
+        "for 60 seconds",
+    ] {
+        assert!(
+            !changelog.contains(stale),
+            "the CHANGELOG still says `{stale}`"
         );
     }
 }

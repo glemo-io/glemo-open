@@ -345,6 +345,22 @@ fn the_weekly_mutation_run_allows_each_mutant_the_timeout_of_the_last_full_run()
 }
 
 #[test]
+fn the_changelog_names_every_entry_that_check_reads() {
+    let changelog = read("CHANGELOG.md");
+    let line = changelog
+        .lines()
+        .find(|line| line.contains("`check` reads the owned entries"))
+        .expect("a line that says what check reads");
+    for owned in glemo_vectors::OWNED {
+        assert!(
+            line.contains(&format!("`{owned}`")),
+            "the CHANGELOG does not name `{owned}` among the entries that check reads"
+        );
+    }
+    assert!(line.contains("not `LICENSE`"), "{line}");
+}
+
+#[test]
 fn every_excluded_glob_is_named_in_mutants_equivalent() {
     let config = read(".cargo/mutants.toml");
     let line = config
