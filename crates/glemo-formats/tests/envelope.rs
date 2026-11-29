@@ -986,6 +986,61 @@ fn step_1_reports_disclosures_in_a_later_header_before_any_header_error() {
     assert_eq!(rejection(&text), Code::Parse);
 }
 
+fn with_top_level(member: &str) -> String {
+    let text = valid_text();
+    let body = text.strip_suffix('}').expect("an object");
+    format!("{body},{member}}}")
+}
+
+#[test]
+fn a_flattened_member_beside_signatures_is_e_parse_whatever_it_holds_and_wherever_it_is() {
+    let protected = b64(es256().json().as_bytes());
+    for member in [
+        format!("\"protected\":\"{protected}\""),
+        "\"protected\":1".to_owned(),
+        "\"protected\":null".to_owned(),
+        "\"header\":{}".to_owned(),
+        "\"header\":{\"kb_jwt\":\"k\",\"disclosures\":[\"d\"]}".to_owned(),
+        "\"header\":[]".to_owned(),
+        "\"header\":null".to_owned(),
+        "\"signature\":\"AA\"".to_owned(),
+        "\"signature\":7".to_owned(),
+    ] {
+        assert_eq!(rejection(&with_top_level(&member)), Code::Parse, "{member}");
+        let first = valid_text().replacen('{', &format!("{{{member},"), 1);
+        assert_eq!(rejection(&first), Code::Parse, "{member} first");
+    }
+    let all = with_top_level(&format!(
+        "\"protected\":\"{protected}\",\"header\":{{}},\"signature\":\"AA\""
+    ));
+    assert_eq!(rejection(&all), Code::Parse);
+}
+
+#[test]
+fn a_flattened_member_is_reported_at_step_1_before_any_header_error() {
+    let text = envelope_text(CLAIMS, &[sig(&es256().set("alg", "\"ES384\""))]);
+    assert_eq!(
+        rejection_of_header(&es256().set("alg", "\"ES384\"")),
+        Code::AlgNotAllowed
+    );
+    let body = text.strip_suffix('}').expect("an object");
+    assert_eq!(rejection(&format!("{body},\"header\":{{}}}}")), Code::Parse);
+}
+
+#[test]
+fn other_top_level_members_are_still_ignored_and_never_read_as_unprotected_members() {
+    let text = with_top_level(
+        "\"unprotected\":{\"kb_jwt\":\"u\"},\"kb_jwt\":\"t\",\"disclosures\":[\"t\"],\
+         \"receipts\":[\"t\"],\"x-extra\":[1,2]",
+    );
+    let envelope = parse(&text).expect("members the profile does not define are ignored");
+    let unprotected = envelope.unprotected();
+    assert_eq!(unprotected.kb_jwt(), None);
+    assert_eq!(unprotected.disclosures(), None);
+    assert_eq!(unprotected.receipts(), None);
+    assert_eq!(envelope.signatures().len(), 2);
+}
+
 proptest! {
     #[test]
     fn parsing_arbitrary_bytes_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {

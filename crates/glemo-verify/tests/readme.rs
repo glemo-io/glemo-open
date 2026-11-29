@@ -35,11 +35,11 @@ struct Run {
     stdout: String,
 }
 
-fn quick_start() -> Vec<Run> {
+fn runs_of(heading: &str) -> Vec<Run> {
     let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
     let section = &readme[readme
-        .find("\n## Quick start\n")
-        .expect("a quick start section")..];
+        .find(&format!("\n## {heading}\n"))
+        .unwrap_or_else(|| panic!("a section {heading}"))..];
     let block = &section[section.find("```sh\n").expect("a shell block") + "```sh\n".len()..];
     let block = block[..block.find("```").expect("the end of the block")].replace(" \\\n", " ");
     let mut lines = block.lines().filter(|line| !line.trim().is_empty());
@@ -74,6 +74,14 @@ fn quick_start() -> Vec<Run> {
     runs
 }
 
+fn quick_start() -> Vec<Run> {
+    runs_of("Quick start")
+}
+
+fn presentation() -> Vec<Run> {
+    runs_of("Verifying a presentation")
+}
+
 #[test]
 fn the_quick_start_runs_as_written() {
     let codes: Vec<i32> = quick_start().iter().map(|run| run.code).collect();
@@ -102,4 +110,68 @@ fn quick_start_prints_what_the_readme_says() {
             runs[index].stdout
         );
     }
+}
+
+#[test]
+fn the_presentation_example_runs_as_written_and_prints_what_the_readme_says() {
+    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let runs = presentation();
+    assert_eq!(runs.iter().map(|run| run.code).collect::<Vec<_>>(), [0, 1]);
+    let claims = [
+        (0, "pass key_binding"),
+        (0, "result: valid"),
+        (1, "fail key_binding E_KB_JWT"),
+        (1, "result: invalid"),
+    ];
+    for (index, claim) in claims {
+        assert!(
+            readme.contains(&format!("`{claim}`")),
+            "README.md does not say that the command prints `{claim}`"
+        );
+        assert!(
+            runs[index]
+                .stdout
+                .lines()
+                .any(|line| line.starts_with(claim)),
+            "the command {} of the presentation example does not print `{claim}`:\n{}",
+            index + 1,
+            runs[index].stdout
+        );
+    }
+}
+
+#[test]
+fn the_readme_and_the_changelog_say_that_the_verifier_runs_steps_1_to_9() {
+    for file in ["README.md", "CHANGELOG.md"] {
+        let text = fs::read_to_string(root().join(file)).expect("a text file");
+        assert!(text.contains("steps 1 to 9"), "{file}");
+        for stale in ["steps 1 to 8", "steps 1–8", "step 8, 15"] {
+            assert!(!text.contains(stale), "{file} still says `{stale}`");
+        }
+    }
+}
+
+#[test]
+fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentation_vectors() {
+    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let vectors = ["TV-C", "TV-K", "TV-R", "TV-P", "fixtures"]
+        .iter()
+        .map(|suite| {
+            fs::read_dir(root().join("vectors").join(suite))
+                .expect("a suite")
+                .filter(|entry| entry.as_ref().expect("an entry").path().is_dir())
+                .count()
+        })
+        .sum::<usize>();
+    assert_eq!(vectors, 71);
+    assert!(readme.contains("71 conformance vectors"), "README.md");
+    assert!(
+        readme.contains("TV-P"),
+        "README.md names the presentation vectors"
+    );
+    let targets = fs::read_dir(root().join("fuzz/fuzz_targets"))
+        .expect("the fuzz targets")
+        .count();
+    assert_eq!(targets, 6);
+    assert!(readme.contains("six `cargo-fuzz` targets"), "README.md");
 }

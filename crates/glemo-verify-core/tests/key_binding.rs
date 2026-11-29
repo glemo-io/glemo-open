@@ -1320,6 +1320,42 @@ fn disclosures_in_the_header_of_a_later_signature_are_e_parse_at_step_1() {
 }
 
 #[test]
+fn a_flattened_member_beside_signatures_is_e_parse_at_step_1_and_other_members_are_ignored() {
+    let bed = Bed::new();
+    let presentation = bed.bound(Binding::Key);
+    let token = bed.token(&presentation, &bed.holder, None).compact();
+    let bytes = presentation.presented(&token);
+    accepted(&bed.run(&bytes, None, &[], &bed.options()));
+    let decoy = bed
+        .token(&presentation, &bed.stranger, Some(bed.stranger.jwk.clone()))
+        .claim("nonce", "n-other")
+        .compact();
+    for (name, value) in [
+        (
+            "header",
+            json!({"kb_jwt": decoy, "disclosures": presentation.disclosures[..1]}),
+        ),
+        ("header", json!({})),
+        ("protected", json!(presentation.protected[0])),
+        ("signature", json!(presentation.signature[0])),
+    ] {
+        let mut mixed: Value = serde_json::from_slice(&bytes).expect("JSON");
+        mixed[name] = value;
+        let mixed = serde_json::to_vec(&mixed).expect("JSON");
+        let report = bed.run(&mixed, None, &[], &bed.options());
+        assert_eq!(report.result, Result3::Invalid, "{name}");
+        assert_eq!(failing(&report), [("envelope", Code::Parse)], "{name}");
+        assert!(!report.checks.iter().any(|check| check.id == KEY), "{name}");
+    }
+    let mut extra: Value = serde_json::from_slice(&bytes).expect("JSON");
+    extra["unprotected"] = json!({"kb_jwt": decoy});
+    extra["kb_jwt"] = json!(decoy);
+    extra["x-extra"] = json!(1);
+    let extra = serde_json::to_vec(&extra).expect("JSON");
+    accepted(&bed.run(&extra, None, &[], &bed.options()));
+}
+
+#[test]
 fn a_failure_of_step_9_runs_no_later_step_and_keeps_the_checks_of_steps_1_to_8() {
     let bed = Bed::new();
     let good = with_key(&bed, |token| token);

@@ -802,10 +802,7 @@ fn nothing_points_at_a_fixture_that_became_a_vector() {
     let mut offenders = Vec::new();
     for entry in fs::read_dir(&root).expect("the root of the repository") {
         let path = entry.expect("an entry").path();
-        let history = path.file_name().is_some_and(|name| name == "CHANGELOG.md");
-        if !history {
-            names_a_moved_fixture(&path, &names, &mut offenders);
-        }
+        names_a_moved_fixture(&path, &names, &mut offenders);
     }
     assert!(offenders.is_empty(), "{offenders:#?}");
 }

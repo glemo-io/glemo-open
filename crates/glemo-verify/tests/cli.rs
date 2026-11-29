@@ -370,8 +370,12 @@ fn exit_64_usage() {
             with(&case, &["--kb-jwt", missing]),
         ),
         (
-            "--aud without a key-binding JWT",
-            with(&case, &["--aud", "x", "--nonce", "y"]),
+            "a key-binding JWT without --nonce",
+            with(&case, &["--kb-jwt", missing, "--aud", "x"]),
+        ),
+        (
+            "a key-binding JWT without --aud",
+            with(&case, &["--kb-jwt", missing, "--nonce", "y"]),
         ),
         (
             "--reexecute without an engine and a policy",
@@ -717,6 +721,295 @@ fn a_key_binding_jwt_that_is_given_is_verified_and_a_wrong_one_is_invalid() {
     let output = run(&args);
     assert_eq!(code(&output), 1, "{}", stderr(&output));
     assert_eq!(stdout(&output), expected.to_json());
+}
+
+/// The receipt of `case` with its key binding JWT moved out of the header into a file, as `(receipt, file)`.
+fn with_the_key_binding_jwt_apart(case: &Case, name: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch(name);
+    let mut receipt: Value =
+        serde_json::from_slice(&fs::read(case.input("receipt.json")).expect("receipt"))
+            .expect("JSON");
+    let token = receipt["signatures"][0]["header"]
+        .as_object_mut()
+        .expect("a header")
+        .remove("kb_jwt")
+        .expect("a kb_jwt");
+    let receipt_path = dir.join("receipt.json");
+    fs::write(&receipt_path, receipt.to_string()).expect("write");
+    let token_path = dir.join("kb.jwt");
+    fs::write(
+        &token_path,
+        format!("{}\n", token.as_str().expect("a string")),
+    )
+    .expect("write");
+    (receipt_path, token_path)
+}
+
+fn key_binding_check(report: &Value) -> &Value {
+    report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|check| check["id"] == "key_binding")
+        .expect("the key binding check")
+}
+
+fn key_binding_flags(case: &Case, file: Option<&Path>) -> Vec<OsString> {
+    let mut flags: Vec<OsString> = Vec::new();
+    if let Some(file) = file {
+        flags.extend(["--kb-jwt".into(), file.into()]);
+    }
+    flags.extend([
+        "--aud".into(),
+        case.expected_aud.clone().expect("expected_aud").into(),
+        "--nonce".into(),
+        case.expected_nonce.clone().expect("expected_nonce").into(),
+    ]);
+    flags
+}
+
+#[test]
+fn a_key_binding_jwt_in_a_file_is_verified_with_the_audience_and_the_nonce() {
+    let case = Case::presentation("P-007");
+    let (receipt, token) = with_the_key_binding_jwt_apart(&case, "kb-apart-valid");
+    let mut args = case.args();
+    args[1] = receipt.into();
+    args.extend(key_binding_flags(&case, Some(&token)));
+    let output = run(&args);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(report["result"], "valid");
+    assert_eq!(key_binding_check(&report)["status"], "pass");
+    assert_eq!(
+        output.stdout,
+        fs::read(case.dir.join("expected/report.json")).expect("a frozen report"),
+        "the place of the token does not change the report"
+    );
+}
+
+#[test]
+fn a_key_binding_jwt_in_a_file_for_another_nonce_or_audience_is_e_kb_jwt() {
+    let case = Case::presentation("P-007");
+    let (receipt, token) = with_the_key_binding_jwt_apart(&case, "kb-apart-wrong");
+    for (what, aud, nonce, detail) in [
+        (
+            "nonce",
+            case.expected_aud.clone().expect("aud"),
+            "n-another".to_owned(),
+            "nonce",
+        ),
+        (
+            "audience",
+            "https://another.example".to_owned(),
+            case.expected_nonce.clone().expect("nonce"),
+            "aud",
+        ),
+    ] {
+        let mut args = case.args();
+        args[1] = receipt.clone().into();
+        args.extend([
+            "--kb-jwt".into(),
+            token.clone().into(),
+            "--aud".into(),
+            aud.into(),
+            "--nonce".into(),
+            nonce.into(),
+        ]);
+        let output = run(&args);
+        assert_eq!(code(&output), 1, "{what}: {}", stderr(&output));
+        let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+        assert_eq!(report["result"], "invalid", "{what}");
+        let check = key_binding_check(&report);
+        assert_eq!(check["status"], "fail", "{what}");
+        assert_eq!(check["code"], "E_KB_JWT", "{what}");
+        assert!(
+            check["detail"].as_str().expect("a detail").contains(detail),
+            "{what}: {check}"
+        );
+    }
+}
+
+#[test]
+fn the_same_key_binding_jwt_in_the_header_and_in_a_file_is_valid_and_another_one_is_not() {
+    let case = Case::presentation("P-007");
+    let dir = scratch("kb-both");
+    let token = kb_jwt_of(&case).expect("a kb_jwt");
+    let identical = dir.join("identical.jwt");
+    fs::write(&identical, format!("{token}\n")).expect("write");
+    let mut args = case.args();
+    args.extend(key_binding_flags(&case, Some(&identical)));
+    let output = run(&args);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        output.stdout,
+        fs::read(case.dir.join("expected/report.json")).expect("a frozen report")
+    );
+
+    let other = kb_jwt_of(&Case::presentation("P-010")).expect("a kb_jwt");
+    assert_ne!(other, token);
+    let different = dir.join("different.jwt");
+    fs::write(&different, other).expect("write");
+    let mut args = case.args();
+    args.extend(key_binding_flags(&case, Some(&different)));
+    let output = run(&args);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    let check = key_binding_check(&report);
+    assert_eq!(check["code"], "E_KB_JWT");
+    assert!(
+        check["detail"]
+            .as_str()
+            .expect("a detail")
+            .contains("not the same"),
+        "{check}"
+    );
+}
+
+#[test]
+fn the_audience_and_the_nonce_are_asked_of_a_key_binding_jwt_in_the_header_without_a_file() {
+    let case = Case::presentation("P-007");
+    let mut args = case.args();
+    args.extend(key_binding_flags(&case, None));
+    let output = run(&args);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        output.stdout,
+        fs::read(case.dir.join("expected/report.json")).expect("a frozen report")
+    );
+
+    let mut args = case.args();
+    args.extend(["--aud".into(), "https://another.example".into()]);
+    args.extend(["--nonce".into(), "n-another".into()]);
+    let output = run(&args);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(key_binding_check(&report)["code"], "E_KB_JWT");
+
+    let mut args = case.args();
+    args.extend([
+        "--nonce".into(),
+        case.expected_nonce.clone().expect("nonce").into(),
+    ]);
+    let output = run(&args);
+    assert_eq!(
+        code(&output),
+        1,
+        "no audience was asked for: {}",
+        stderr(&output)
+    );
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(key_binding_check(&report)["code"], "E_KB_JWT");
+
+    let plain = Case::vector("R-001");
+    let output = run(with(
+        &plain,
+        &["--aud", "https://bank.example", "--nonce", "n-1"],
+    ));
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(key_binding_check(&report)["status"], "skipped");
+}
+
+#[test]
+fn a_key_binding_jwt_that_is_given_is_verified_also_when_the_verifier_is_the_audience() {
+    let case = Case::presentation("P-007");
+    let mut args = case.args();
+    args.push("--i-am-audience".into());
+    args.extend([
+        "--aud".into(),
+        case.expected_aud.clone().expect("aud").into(),
+    ]);
+    args.extend(["--nonce".into(), "n-another".into()]);
+    let output = run(&args);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+    assert_eq!(key_binding_check(&report)["code"], "E_KB_JWT");
+}
+
+#[test]
+fn the_text_output_shows_the_key_binding_check_as_the_core_reports_it() {
+    for (id, exit) in [("P-007", 0), ("P-008", 1), ("P-011", 1), ("P-012", 0)] {
+        let case = Case::presentation(id);
+        let mut args = case.args();
+        if kb_jwt_of(&case).is_some() {
+            args.extend(key_binding_flags(&case, None));
+        }
+        args.extend(["--format".into(), "text".into()]);
+        let output = run(&args);
+        assert_eq!(code(&output), exit, "{id}: {}", stderr(&output));
+        let report = case.report();
+        let text = stdout(&output);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), report.checks.len() + 1, "{id}: {text}");
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "key_binding")
+            .expect("the key binding check");
+        let mut expected = format!("{} key_binding", check.status.as_str());
+        if let Some(code) = check.code {
+            expected.push_str(&format!(" {code}"));
+        }
+        expected.push_str(&format!(": {}", check.detail));
+        assert!(
+            lines.contains(&expected.as_str()),
+            "{id}: {expected}\n{text}"
+        );
+        assert_eq!(
+            lines.last().copied(),
+            Some(format!("result: {}", report.result.as_str()).as_str()),
+            "{id}"
+        );
+        let json = run({
+            let mut json_args = args.clone();
+            json_args.truncate(json_args.len() - 2);
+            json_args
+        });
+        assert_eq!(json.stdout, report.to_json().into_bytes(), "{id}");
+    }
+}
+
+#[test]
+fn the_help_of_the_key_binding_flags_says_what_they_do_now() {
+    let output = run(["receipt", "--help"]);
+    assert_eq!(code(&output), 0);
+    let help = stdout(&output);
+    let line = |flag: &str| -> String {
+        help.lines()
+            .find(|line| line.trim_start().starts_with(flag))
+            .unwrap_or_else(|| panic!("{flag}: {help}"))
+            .to_owned()
+    };
+    for flag in ["--kb-jwt", "--aud", "--nonce", "--i-am-audience"] {
+        let text = line(flag);
+        assert!(!text.contains("not verified"), "{flag}: {text}");
+        assert!(!text.contains("this version"), "{flag}: {text}");
+    }
+    let kb_jwt = line("--kb-jwt");
+    assert!(kb_jwt.contains("step 9"), "{kb_jwt}");
+    assert!(kb_jwt.contains("holder key"), "{kb_jwt}");
+    assert!(kb_jwt.contains("--aud"), "{kb_jwt}");
+    assert!(kb_jwt.contains("--nonce"), "{kb_jwt}");
+    assert!(kb_jwt.contains("signatures[0].header.kb_jwt"), "{kb_jwt}");
+    assert!(line("--aud").contains("header"), "{}", line("--aud"));
+    assert!(line("--nonce").contains("header"), "{}", line("--nonce"));
+    assert!(
+        line("--i-am-audience").contains("verified"),
+        "{}",
+        line("--i-am-audience")
+    );
+    for flag in [
+        "--status-list",
+        "--checkpoint",
+        "--inclusion",
+        "--attestation",
+    ] {
+        assert!(
+            line(flag).contains("not verified in this version"),
+            "{flag}"
+        );
+    }
 }
 
 #[test]
