@@ -135,6 +135,8 @@ fn every_fuzz_command_names_the_same_dated_nightly() {
     assert_eq!(shape, "dddd-dd-dd", "{toolchain}");
 }
 
+const DEPENDABOT: &str = "dependabot[bot]";
+
 fn dco_script() -> String {
     let ci = read(".github/workflows/ci.yml");
     let job = &ci[ci.find("\n  dco:\n").expect("the dco job")..];
@@ -183,7 +185,7 @@ fn commit(dir: &Path, author: (&str, &str), message: &str) -> String {
     git(dir, &["rev-parse", "HEAD"], None)
 }
 
-fn dco(dir: &Path, base: &str, head: &str) -> (i32, String) {
+fn dco(dir: &Path, base: &str, head: &str, pull_request_author: &str) -> (i32, String) {
     let output = Command::new("bash")
         .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
         .arg(dco_script())
@@ -191,6 +193,7 @@ fn dco(dir: &Path, base: &str, head: &str) -> (i32, String) {
         .env("EVENT", "pull_request")
         .env("BASE", base)
         .env("HEAD", head)
+        .env("PR_AUTHOR", pull_request_author)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
@@ -220,15 +223,18 @@ fn the_dco_check_exempts_the_dependabot_identity_and_no_other_bot_name() {
         ),
         "chore(deps): bump a crate",
     );
-    assert_eq!(dco(&dir, &base, &dependabot), (0, String::new()));
+    assert_eq!(
+        dco(&dir, &base, &dependabot, DEPENDABOT),
+        (0, String::new())
+    );
     let signed = commit(&dir, human, &format!("fix: a change\n\n{sign_off}"));
-    assert_eq!(dco(&dir, &dependabot, &signed), (0, String::new()));
+    assert_eq!(dco(&dir, &dependabot, &signed, "ada"), (0, String::new()));
     let impostor = commit(
         &dir,
         ("Mallory [bot]", "mallory@example.test"),
         "feat: no sign-off",
     );
-    let (status, out) = dco(&dir, &signed, &impostor);
+    let (status, out) = dco(&dir, &signed, &impostor, DEPENDABOT);
     assert_eq!(status, 1, "{out}");
     assert!(out.contains(&impostor), "{out}");
     let renamed = commit(
@@ -236,8 +242,48 @@ fn the_dco_check_exempts_the_dependabot_identity_and_no_other_bot_name() {
         ("dependabot[bot]", "mallory@example.test"),
         "feat: no sign-off",
     );
-    let (status, out) = dco(&dir, &impostor, &renamed);
+    let (status, out) = dco(&dir, &impostor, &renamed, DEPENDABOT);
     assert_eq!(status, 1, "{out}");
+}
+
+#[test]
+fn dco_exempts_dependabot_only_when_it_opened_the_pull_request() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dco-pull-request-author");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("the old scratch directory is removed");
+    }
+    fs::create_dir_all(&dir).expect("a scratch directory");
+    git(&dir, &["init", "--quiet"], None);
+    let human = ("Ada Lovelace", "ada@example.test");
+    let sign_off = "Signed-off-by: Ada Lovelace <ada@example.test>";
+    let base = commit(&dir, human, &format!("chore: base\n\n{sign_off}"));
+    let bot = (
+        DEPENDABOT,
+        "49699333+dependabot[bot]@users.noreply.github.com",
+    );
+    let dependabot = commit(&dir, bot, "chore(deps): bump a crate");
+
+    assert_eq!(
+        dco(&dir, &base, &dependabot, DEPENDABOT),
+        (0, String::new())
+    );
+    for opener in ["ada", "mallory", "dependabot", "dependabot[bot]-2", ""] {
+        let (status, out) = dco(&dir, &base, &dependabot, opener);
+        assert_eq!(status, 1, "opened by {opener:?}: {out}");
+        assert!(out.contains(&dependabot), "opened by {opener:?}: {out}");
+    }
+
+    let unsigned = commit(&dir, human, "feat: no sign-off");
+    let (status, out) = dco(&dir, &dependabot, &unsigned, DEPENDABOT);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.contains(&unsigned), "{out}");
+
+    let signed = commit(&dir, human, &format!("fix: a change\n\n{sign_off}"));
+    assert_eq!(
+        dco(&dir, &unsigned, &signed, DEPENDABOT),
+        (0, String::new())
+    );
+    assert_eq!(dco(&dir, &unsigned, &signed, "ada"), (0, String::new()));
 }
 
 #[test]
@@ -579,4 +625,61 @@ fn the_seed_script_refuses_to_write_seeds_into_the_working_corpus() {
         assert!(tree.join("fuzz/corpus-seeds").join(target).is_dir());
     }
     assert_eq!(corpus_entries(&tree), expected);
+}
+
+#[test]
+fn seed_refuses_a_path_that_resolves_into_the_working_corpus() {
+    let tree = seed_tree("seed-resolve");
+    seed(&tree);
+    for target in FUZZ_TARGETS {
+        fs::write(
+            tree.join("fuzz/corpus").join(target).join("found-earlier"),
+            target,
+        )
+        .expect("a corpus entry");
+    }
+    let expected = corpus_entries(&tree);
+    let refused = [
+        "fuzz/new/../corpus",
+        "fuzz/new/../corpus/",
+        "fuzz/new/../corpus/envelope",
+        "fuzz/new/.././corpus",
+        "fuzz/new/../../fuzz/corpus",
+        "fuzz/a/b/../../corpus/new",
+        "./fuzz/./new/../corpus",
+    ];
+    for argument in refused {
+        let output = run_seed(&tree, &[Path::new(argument)]);
+        assert_eq!(output.status.code(), Some(64), "fuzz/seed.sh {argument}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("fuzz/corpus"),
+            "fuzz/seed.sh {argument}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(corpus_entries(&tree), expected, "{argument}");
+        for created in ["fuzz/new", "fuzz/a", "fuzz/corpus/new"] {
+            assert!(!tree.join(created).exists(), "{argument} created {created}");
+        }
+    }
+
+    let output = run_seed(&tree, &[Path::new("fuzz/new/../elsewhere")]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for target in FUZZ_TARGETS {
+        assert!(tree.join("fuzz/elsewhere").join(target).is_dir());
+    }
+    assert!(!tree.join("fuzz/new").exists());
+    assert_eq!(corpus_entries(&tree), expected);
+}
+
+#[test]
+fn tv_r_readme_names_step_8() {
+    let readme = read("vectors/TV-R/README.md");
+    assert!(
+        readme.contains("step 8"),
+        "vectors/TV-R/README.md does not name step 8 of the verification algorithm"
+    );
 }

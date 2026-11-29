@@ -30,8 +30,12 @@ fn arguments(command: &str) -> Vec<String> {
     words
 }
 
-#[test]
-fn the_quick_start_runs_as_written() {
+struct Run {
+    code: i32,
+    stdout: String,
+}
+
+fn quick_start() -> Vec<Run> {
     let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
     let section = &readme[readme
         .find("\n## Quick start\n")
@@ -39,7 +43,7 @@ fn the_quick_start_runs_as_written() {
     let block = &section[section.find("```sh\n").expect("a shell block") + "```sh\n".len()..];
     let block = block[..block.find("```").expect("the end of the block")].replace(" \\\n", " ");
     let mut lines = block.lines().filter(|line| !line.trim().is_empty());
-    let mut codes = Vec::new();
+    let mut runs = Vec::new();
     while let Some(line) = lines.next() {
         let command = line
             .strip_prefix(PREFIX)
@@ -62,7 +66,40 @@ fn the_quick_start_runs_as_written() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        codes.push(expected);
+        runs.push(Run {
+            code: expected,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        });
     }
+    runs
+}
+
+#[test]
+fn the_quick_start_runs_as_written() {
+    let codes: Vec<i32> = quick_start().iter().map(|run| run.code).collect();
     assert_eq!(codes, [0, 0, 1]);
+}
+
+#[test]
+fn quick_start_prints_what_the_readme_says() {
+    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let runs = quick_start();
+    assert_eq!(runs.len(), 3);
+    let claims = [
+        (1, "result: valid"),
+        (2, "fail signature.0 E_SIG_INVALID"),
+        (2, "result: invalid"),
+    ];
+    for (index, claim) in claims {
+        assert!(
+            readme.contains(&format!("`{claim}`")),
+            "README.md does not say that the command prints `{claim}`"
+        );
+        assert!(
+            runs[index].stdout.lines().any(|line| line.contains(claim)),
+            "the command {} of the quick start does not print `{claim}`:\n{}",
+            index + 1,
+            runs[index].stdout
+        );
+    }
 }
