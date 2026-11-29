@@ -110,16 +110,16 @@ pub(crate) struct ReceiptArgs {
     pub(crate) disclosures: Option<PathBuf>,
     /// The key-binding JWT of a presentation, as text: step 9 verifies it with the holder key of the receipt's `cnf`
     /// and needs --aud and --nonce; a receipt may carry it in `signatures[0].header.kb_jwt` instead, and when both are
-    /// given they must be the same text
+    /// given they must be the same text (whitespace around the token in the file is ignored)
     #[arg(long, value_name = "FILE", requires_all = ["aud", "nonce"])]
     pub(crate) kb_jwt: Option<PathBuf>,
     /// The audience the key-binding JWT must name, whether it is given with --kb-jwt or carried in the header of the
-    /// receipt
-    #[arg(long, value_name = "AUD")]
+    /// receipt; needs --nonce
+    #[arg(long, value_name = "AUD", requires = "nonce")]
     pub(crate) aud: Option<String>,
     /// The nonce the key-binding JWT must carry, whether it is given with --kb-jwt or carried in the header of the
-    /// receipt
-    #[arg(long, value_name = "NONCE")]
+    /// receipt; needs --aud
+    #[arg(long, value_name = "NONCE", requires = "aud")]
     pub(crate) nonce: Option<String>,
     /// A status list token (not verified in this version)
     #[arg(long, value_name = "FILE")]
