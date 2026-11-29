@@ -21,6 +21,7 @@ pub struct Envelope {
     payload: Vec<u8>,
     signatures: Vec<Signature>,
     unprotected: UnprotectedHeader,
+    kb_jwt_in_later_header: bool,
 }
 
 /// One entry of `signatures`.
@@ -53,7 +54,8 @@ impl Envelope {
     /// - [`FormatError::Parse`] if the text is not one JSON object with a string `payload` and a non-empty
     ///   `signatures` array whose entries have base64url `protected` and `signature` strings and, when present, an
     ///   object `header`; or if `disclosures`, `kb_jwt` or `receipts` in `signatures[0].header` has the wrong type;
-    ///   or if a protected header is not valid as [`ProtectedHeader::parse`] requires.
+    ///   or if the `header` of a later signature has a `disclosures` member of any type, which RFC 9901 section 8.3
+    ///   allows only in the first; or if a protected header is not valid as [`ProtectedHeader::parse`] requires.
     /// - The header errors of [`ProtectedHeader::parse`], for the first signature that fails.
     /// - For each signature, after its protected header, the errors of its unprotected `header` (any index):
     ///   [`FormatError::HeaderForbidden`] for `x5c`, `jku` or `jwk`, [`FormatError::CritUnsupported`] for `crit`
@@ -75,6 +77,7 @@ impl Envelope {
         }
         let payload = decode(&payload_b64)?;
         let mut unprotected = UnprotectedHeader::default();
+        let mut kb_jwt_in_later_header = false;
         let mut pending = Vec::with_capacity(entries.len());
         for (index, entry) in entries.into_iter().enumerate() {
             let Value::Object(mut entry) = entry else {
@@ -90,6 +93,12 @@ impl Envelope {
             };
             if let (0, Some(header)) = (index, &header) {
                 unprotected = UnprotectedHeader::from_members(header)?;
+            }
+            if let (true, Some(header)) = (index > 0, &header) {
+                if header.contains_key("disclosures") {
+                    return Err(FormatError::Parse);
+                }
+                kb_jwt_in_later_header |= header.contains_key("kb_jwt");
             }
             pending.push((protected_b64, protected, signature, header));
         }
@@ -110,6 +119,7 @@ impl Envelope {
             payload,
             signatures,
             unprotected,
+            kb_jwt_in_later_header,
         })
     }
 
@@ -135,6 +145,15 @@ impl Envelope {
     #[must_use]
     pub fn unprotected(&self) -> &UnprotectedHeader {
         &self.unprotected
+    }
+
+    /// Whether the `header` of a signature after the first has a `kb_jwt` member, of any type.
+    ///
+    /// RFC 9901 section 8.3 allows `kb_jwt` only in the first unprotected header. The envelope does not reject it,
+    /// because a receipt with no `cnf` is verified without one; the verifier must not ignore it.
+    #[must_use]
+    pub const fn kb_jwt_in_later_header(&self) -> bool {
+        self.kb_jwt_in_later_header
     }
 
     /// The JWS signing input of signature `index`: its `protected` text, a dot and the `payload` text, as received.

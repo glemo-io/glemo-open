@@ -772,6 +772,13 @@ impl Run {
         opts: &VerifyOptions,
     ) -> Flow {
         const ID: &str = "key_binding";
+        if envelope.kb_jwt_in_later_header() {
+            return Err(self.fail(
+                ID,
+                Code::KbJwt,
+                "a key-binding JWT is in the unprotected header of a signature other than the first, where RFC 9901 section 8.3 does not allow it",
+            ));
+        }
         let text = match (envelope.unprotected().kb_jwt(), inputs.kb_jwt) {
             (Some(carried), Some(apart)) if carried != apart => {
                 return Err(self.fail(

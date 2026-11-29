@@ -51,8 +51,7 @@ pub fn sd_hash(
 
 /// Why the time claims of a Key Binding JWT do not agree with the clock of the verifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum TimeFault {
+pub(crate) enum TimeFault {
     /// `iat` is more than `max_skew` seconds before or after the clock.
     Iat,
     /// `exp` is more than `max_skew` seconds in the past.
@@ -73,7 +72,7 @@ pub enum TimeFault {
 ///
 /// The first of [`TimeFault::Iat`], [`TimeFault::Expired`] and [`TimeFault::NotYetValid`], in that order, that
 /// applies.
-pub fn check_time(
+pub(crate) fn check_time(
     now: u64,
     max_skew: u32,
     iat: u64,
