@@ -1581,6 +1581,14 @@ fn presentation_receipt(id: &str) -> Value {
 }
 
 fn verify_presentation(id: &str, receipt: &Value) -> Report {
+    verify_presentation_as(id, receipt, |_| {})
+}
+
+fn verify_presentation_as(
+    id: &str,
+    receipt: &Value,
+    edit: impl FnOnce(&mut VerifyOptions),
+) -> Report {
     let pin: [u8; 32] = <base64ct::Base64UrlUnpadded as base64ct::Encoding>::decode_vec(
         String::from_utf8_lossy(&presentation_file(id, "input/pin")).trim(),
     )
@@ -1597,6 +1605,7 @@ fn verify_presentation(id: &str, receipt: &Value) -> Report {
     let mut verify = VerifyOptions::new(options["now"].as_u64().expect("now"));
     verify.expected_aud = options["expected_aud"].as_str().map(str::to_owned);
     verify.expected_nonce = options["expected_nonce"].as_str().map(str::to_owned);
+    edit(&mut verify);
     verify_receipt(
         &serde_json::to_vec(receipt).expect("JSON"),
         &Inputs::new(&bundle),
@@ -1646,9 +1655,14 @@ fn the_key_binding_jwt_of_p_007_verifies_and_each_single_change_to_it_is_e_kb_jw
         .expect("a key binding check");
     assert_eq!(check.status, CheckStatus::Pass);
 
-    let kb_failure = |receipt: &Value| {
+    let kb_failure = |receipt: &Value, cause: &str| {
         let report = verify_presentation("P-007", receipt);
         assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
+        assert!(
+            detail_of_failure(&report).contains(cause),
+            "{cause}: {}",
+            detail_of_failure(&report)
+        );
         failure(&report).map(|(id, code)| (id.to_owned(), code))
     };
     let expected = Some(("key_binding".to_owned(), Code::KbJwt));
@@ -1660,7 +1674,7 @@ fn the_key_binding_jwt_of_p_007_verifies_and_each_single_change_to_it_is_e_kb_jw
     other_header["jwk"] = public_jwk(&stranger);
     other_key["signatures"][0]["header"]["kb_jwt"] = mint(&stranger, &other_header, &claims).into();
     assert_eq!(
-        kb_failure(&other_key),
+        kb_failure(&other_key, "does not have the thumbprint cnf.jkt"),
         expected,
         "another holder key, named in the header"
     );
@@ -1668,7 +1682,7 @@ fn the_key_binding_jwt_of_p_007_verifies_and_each_single_change_to_it_is_e_kb_jw
     let mut impostor = receipt.clone();
     impostor["signatures"][0]["header"]["kb_jwt"] = mint(&stranger, &header, &claims).into();
     assert_eq!(
-        kb_failure(&impostor),
+        kb_failure(&impostor, "signature does not verify with the holder key"),
         expected,
         "another key signs, the holder key is named"
     );
@@ -1681,7 +1695,7 @@ fn the_key_binding_jwt_of_p_007_verifies_and_each_single_change_to_it_is_e_kb_jw
         .remove("kb_jwt");
     moved["signatures"][1]["header"] = json!({"kb_jwt": text});
     assert_eq!(
-        kb_failure(&moved),
+        kb_failure(&moved, "signature other than the first"),
         expected,
         "the second signature's header"
     );
@@ -1693,7 +1707,7 @@ fn the_key_binding_jwt_of_p_007_verifies_and_each_single_change_to_it_is_e_kb_jw
     assert!(list.len() >= 2);
     list.pop();
     assert_eq!(
-        kb_failure(&fewer),
+        kb_failure(&fewer, "sd_hash is not the digest of the presentation"),
         expected,
         "one disclosure removed from the header"
     );
@@ -1704,14 +1718,15 @@ fn the_key_binding_jwt_of_p_007_verifies_and_each_single_change_to_it_is_e_kb_jw
         .expect("disclosures")
         .reverse();
     assert_eq!(
-        kb_failure(&reordered),
+        kb_failure(&reordered, "sd_hash is not the digest of the presentation"),
         expected,
         "the disclosures in another order"
     );
 }
 
 #[test]
-fn the_receipt_of_p_007_without_its_key_binding_jwt_is_e_kb_required_and_the_audience_excuses_it() {
+fn the_receipt_of_p_007_without_its_key_binding_jwt_is_e_kb_required_unless_the_verifier_is_the_audience()
+ {
     let mut receipt = presentation_receipt("P-007");
     receipt["signatures"][0]["header"]
         .as_object_mut()
@@ -1719,4 +1734,14 @@ fn the_receipt_of_p_007_without_its_key_binding_jwt_is_e_kb_required_and_the_aud
         .remove("kb_jwt");
     let report = verify_presentation("P-007", &receipt);
     assert_eq!(failure(&report), Some(("key_binding", Code::KbRequired)));
+    assert_eq!(report.result, Result3::Invalid);
+
+    let report = verify_presentation_as("P-007", &receipt, |options| options.i_am_audience = true);
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.id == "key_binding")
+        .expect("a key binding check");
+    assert_eq!(check.status, CheckStatus::Skipped);
 }

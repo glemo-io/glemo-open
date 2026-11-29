@@ -1194,6 +1194,13 @@ fn the_holder_bound_vectors_p_011_and_p_012_use_the_thumbprint_of_the_holder_key
         presentation_json("P-012", "input/receipt.json"),
     );
     assert_eq!(bound, audience, "one receipt");
+    for name in ["input/trust.json", "input/pin"] {
+        assert_eq!(
+            presentation("P-011", name),
+            presentation("P-012", name),
+            "{name}"
+        );
+    }
     assert!(kb_jwt_of(&bound).is_none(), "no key binding is given");
     assert_eq!(
         claims_of(&bound)["cnf"],
@@ -1206,6 +1213,22 @@ fn the_holder_bound_vectors_p_011_and_p_012_use_the_thumbprint_of_the_holder_key
     assert!(without.get("i_am_audience").is_none());
     assert_eq!(with["i_am_audience"], true);
     assert!(without.get("expected_aud").is_none() && with.get("expected_aud").is_none());
+    let mut audience_removed = with.clone();
+    audience_removed
+        .as_object_mut()
+        .expect("options")
+        .remove("i_am_audience");
+    assert_eq!(audience_removed, without, "only i_am_audience differs");
+    for name in [
+        "TV-R/R-001/input/options.json",
+        "TV-R/R-004/input/options.json",
+    ] {
+        let options: Value = serde_json::from_slice(&generated().files()[name]).expect("options");
+        assert!(
+            options.get("i_am_audience").is_none(),
+            "{name} keeps its bytes"
+        );
+    }
     let key_binding = |id: &str| -> Value {
         report_check(
             &presentation_json(id, "expected/report.json"),
@@ -1240,22 +1263,29 @@ fn p_013_presents_decoy_digests_that_no_disclosure_matches() {
             _ => {}
         }
     }
-    let receipt = presentation_json("P-013", "input/receipt.json");
-    let mut listed = Vec::new();
-    digests(&claims_of(&receipt), &mut listed);
-    let matched: BTreeSet<String> = carried(&receipt)
-        .iter()
-        .map(|text| b64(&Sha256::digest(text.as_bytes())))
-        .collect();
-    let decoys: Vec<&String> = listed
-        .iter()
-        .filter(|digest| !matched.contains(*digest))
-        .collect();
-    assert!(decoys.len() >= 4, "{} decoys", decoys.len());
+    let decoys_of = |id: &str| -> usize {
+        let receipt = presentation_json(id, "input/receipt.json");
+        let mut listed = Vec::new();
+        digests(&claims_of(&receipt), &mut listed);
+        let matched: BTreeSet<String> = carried(&receipt)
+            .iter()
+            .map(|text| b64(&Sha256::digest(text.as_bytes())))
+            .collect();
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|digest| matched.contains(*digest))
+                .count(),
+            matched.len(),
+            "{id}: every disclosure has a digest"
+        );
+        listed.len() - matched.len()
+    };
+    assert_eq!(decoys_of("P-001"), 2, "the base receipt carries two decoys");
     assert_eq!(
-        listed.len(),
-        decoys.len() + matched.len(),
-        "every disclosure has a digest"
+        decoys_of("P-013"),
+        2 + 3 + 3,
+        "P-013 adds three at the top and one in each of the three selectors"
     );
     let report = presentation_json("P-013", "expected/report.json");
     assert_eq!(report["result"], "valid");
@@ -1334,6 +1364,15 @@ fn the_readmes_of_the_corpus_describe_the_presentation_vectors() {
         let readme = text(&format!("TV-P/P-{id:03}/README.md"));
         assert!(readme.starts_with(&format!("# P-{id:03}: ")), "P-{id:03}");
     }
+    for needle in [
+        "two decoy digests",
+        "base receipt",
+        "six more",
+        "top-level `_sd`",
+    ] {
+        assert!(family.contains(needle), "TV-P/README.md: {needle}");
+    }
+    assert!(text("TV-P/P-013/README.md").contains("six more"));
     assert!(text("TV-P/P-008/README.md").contains("expected_nonce"));
     assert!(text("TV-P/P-009/README.md").contains("expected_aud"));
 }
