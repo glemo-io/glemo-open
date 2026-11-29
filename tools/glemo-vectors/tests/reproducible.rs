@@ -398,6 +398,7 @@ fn help_says_how_to_regenerate_the_committed_corpus() {
         "diff",
         "LICENSE",
         "vectors",
+        "TV-P",
     ] {
         assert!(text.contains(needle), "{needle}: {text}");
     }
@@ -460,7 +461,7 @@ fn manifest_lists_every_vector_directory() {
     }
 
     let mut on_disk = BTreeSet::new();
-    for suite in ["TV-C", "TV-K", "TV-R"] {
+    for suite in ["TV-C", "TV-K", "TV-R", "TV-P"] {
         for entry in fs::read_dir(out.join(suite)).expect("a suite directory") {
             let entry = entry.expect("an entry");
             if entry.path().is_dir() {
@@ -481,6 +482,8 @@ fn manifest_lists_every_vector_directory() {
     assert_eq!(ids("TV-K").len(), 7);
     let receipts: Vec<String> = (1..=47).map(|n| format!("R-{n:03}")).collect();
     assert_eq!(ids("TV-R"), receipts, "R-001 to R-047, none missing");
+    let presentations: Vec<String> = (1..=13).map(|n| format!("P-{n:03}")).collect();
+    assert_eq!(ids("TV-P"), presentations, "P-001 to P-013, none missing");
     assert_eq!(
         deferred,
         BTreeSet::from(["TV-R/R-030".to_owned(), "TV-R/R-035".to_owned()])
@@ -492,7 +495,9 @@ fn manifest_lists_every_vector_directory() {
 fn every_valid_vector_lists_the_decision_it_is_asserted_by_and_every_invalid_one_a_code() {
     let manifest = manifest();
     for entry in manifest["vectors"].as_array().expect("an array") {
-        if entry.get("deferred").is_some() || entry["suite"] != "TV-R" {
+        if entry.get("deferred").is_some()
+            || !["TV-R", "TV-P"].contains(&entry["suite"].as_str().expect("a suite"))
+        {
             continue;
         }
         let id = entry["id"].as_str().expect("an id");
@@ -600,6 +605,7 @@ fn test_keys_are_derived_from_published_seeds() {
         "issuer/ml-dsa-65",
         "decider/bank-a",
         "other/es384",
+        "holder/key-binding",
     ] {
         assert!(labels.contains(label), "{label} is published");
     }
@@ -660,11 +666,12 @@ fn every_receipt_vector_has_the_exit_code_of_the_manifest() {
     let manifest = manifest();
     let mut checked = 0;
     for entry in manifest["vectors"].as_array().expect("an array") {
-        if entry["suite"] != "TV-R" || entry.get("deferred").is_some() {
+        let suite = entry["suite"].as_str().expect("a suite");
+        if !["TV-R", "TV-P"].contains(&suite) || entry.get("deferred").is_some() {
             continue;
         }
         let id = entry["id"].as_str().expect("an id");
-        let path = format!("TV-R/{id}/expected/exit_code");
+        let path = format!("{suite}/{id}/expected/exit_code");
         let written = generated()
             .files()
             .get(&path)
@@ -676,13 +683,13 @@ fn every_receipt_vector_has_the_exit_code_of_the_manifest() {
         );
         let report = generated()
             .files()
-            .get(&format!("TV-R/{id}/expected/report.json"))
+            .get(&format!("{suite}/{id}/expected/report.json"))
             .unwrap_or_else(|| panic!("{id}: the report is frozen with the verifier"));
         let parsed: Value = serde_json::from_slice(report).expect("the report is JSON");
         assert_eq!(parsed["result"], entry["result"], "{id}");
         checked += 1;
     }
-    assert_eq!(checked, 45);
+    assert_eq!(checked, 45 + 13);
 }
 
 #[test]
@@ -706,63 +713,6 @@ fn the_authorization_receipt_fixture_is_emitted_outside_the_vector_ids() {
             .all(|entry| entry["id"] != "fixtures/authorization-receipt-with-mandate"),
         "a fixture is not a vector"
     );
-}
-
-#[test]
-fn the_holder_bound_fixtures_are_one_receipt_with_and_without_the_audience_flag() {
-    let files = generated().files();
-    let file = |name: &str| -> &Vec<u8> {
-        files
-            .get(name)
-            .unwrap_or_else(|| panic!("{name} is generated"))
-    };
-    let (bound, audience) = (
-        "fixtures/holder-bound-receipt-without-key-binding",
-        "fixtures/holder-bound-receipt-as-audience",
-    );
-    for name in [
-        "README.md",
-        "input/receipt.json",
-        "input/trust.json",
-        "input/pin",
-        "input/options.json",
-        "expected/report.json",
-        "expected/exit_code",
-    ] {
-        file(&format!("{bound}/{name}"));
-        file(&format!("{audience}/{name}"));
-    }
-    for name in ["input/receipt.json", "input/trust.json", "input/pin"] {
-        assert_eq!(
-            file(&format!("{bound}/{name}")),
-            file(&format!("{audience}/{name}")),
-            "{name}"
-        );
-    }
-    assert_eq!(file(&format!("{bound}/expected/exit_code")), b"1\n");
-    assert_eq!(file(&format!("{audience}/expected/exit_code")), b"0\n");
-    let options = |dir: &str| -> Value {
-        serde_json::from_slice(file(&format!("{dir}/input/options.json"))).expect("options")
-    };
-    assert!(options(bound).get("i_am_audience").is_none());
-    assert_eq!(options(audience)["i_am_audience"], true);
-    let result = |dir: &str| -> Value {
-        serde_json::from_slice::<Value>(file(&format!("{dir}/expected/report.json")))
-            .expect("report")["result"]
-            .clone()
-    };
-    assert_eq!(result(bound), "invalid");
-    assert_eq!(result(audience), "valid");
-    for name in [
-        "TV-R/R-001/input/options.json",
-        "TV-R/R-004/input/options.json",
-    ] {
-        let options: Value = serde_json::from_slice(file(name)).expect("options");
-        assert!(
-            options.get("i_am_audience").is_none(),
-            "{name} keeps its bytes"
-        );
-    }
 }
 
 #[test]
@@ -796,5 +746,594 @@ fn a_fixture_readme_names_the_audience_option_only_when_its_options_file_holds_i
         );
         checked += 1;
     }
-    assert!(checked >= 7, "every fixture was checked: {checked}");
+    assert_eq!(checked, 1, "the one fixture was checked");
+}
+
+fn presentation(id: &str, name: &str) -> &'static Vec<u8> {
+    let path = format!("TV-P/{id}/{name}");
+    generated()
+        .files()
+        .get(&path)
+        .unwrap_or_else(|| panic!("{path} is generated"))
+}
+
+fn presentation_json(id: &str, name: &str) -> Value {
+    serde_json::from_slice(presentation(id, name)).unwrap_or_else(|_| panic!("{id}/{name} is JSON"))
+}
+
+fn claims_of(receipt: &Value) -> Value {
+    serde_json::from_slice(&base64_decode(
+        receipt["payload"].as_str().expect("payload"),
+    ))
+    .expect("claims")
+}
+
+fn kb_jwt_of(receipt: &Value) -> Option<String> {
+    receipt["signatures"][0]["header"]["kb_jwt"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+struct Token {
+    header: Value,
+    claims: Value,
+    signing_input: String,
+    signature: Vec<u8>,
+}
+
+fn token(text: &str) -> Token {
+    let parts: Vec<&str> = text.split('.').collect();
+    assert_eq!(parts.len(), 3, "a compact JWS");
+    Token {
+        header: serde_json::from_slice(&base64_decode(parts[0])).expect("a header"),
+        claims: serde_json::from_slice(&base64_decode(parts[1])).expect("claims"),
+        signing_input: format!("{}.{}", parts[0], parts[1]),
+        signature: base64_decode(parts[2]),
+    }
+}
+
+fn signature_verifies(token: &Token) -> bool {
+    use p256::ecdsa::signature::Verifier as _;
+    let jwk = &token.header["jwk"];
+    let mut point = vec![4u8];
+    point.extend(base64_decode(jwk["x"].as_str().expect("x")));
+    point.extend(base64_decode(jwk["y"].as_str().expect("y")));
+    let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(&point).expect("a P-256 key");
+    let Ok(signature) = p256::ecdsa::Signature::from_slice(&token.signature) else {
+        return false;
+    };
+    key.verify(token.signing_input.as_bytes(), &signature)
+        .is_ok()
+}
+
+/// RFC 7638 thumbprint of an EC P-256 JWK.
+fn jwk_thumbprint(jwk: &Value) -> String {
+    thumbprint(&format!(
+        r#"{{"crv":"P-256","kty":"EC","x":"{}","y":"{}"}}"#,
+        jwk["x"].as_str().expect("x"),
+        jwk["y"].as_str().expect("y")
+    ))
+}
+
+/// The `sd_hash` of the presentation of `receipt` with `disclosures` in that order, from the text of RFC 9901 section 8.1
+/// and not from the code under test.
+fn sd_hash_of(receipt: &Value, disclosures: &[&str]) -> String {
+    let first = &receipt["signatures"][0];
+    let mut text = format!(
+        "{}.{}.{}~",
+        first["protected"].as_str().expect("protected"),
+        receipt["payload"].as_str().expect("payload"),
+        first["signature"].as_str().expect("signature")
+    );
+    for disclosure in disclosures {
+        text.push_str(disclosure);
+        text.push('~');
+    }
+    b64(&Sha256::digest(text.as_bytes()))
+}
+
+fn carried(receipt: &Value) -> Vec<String> {
+    receipt["signatures"][0]["header"]["disclosures"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|text| text.as_str().expect("a disclosure").to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn holder_kid() -> String {
+    let seeds: Value = serde_json::from_slice(&generated().files()["keys/seeds.json"])
+        .expect("the seeds are JSON");
+    seeds["keys"]
+        .as_array()
+        .expect("an array")
+        .iter()
+        .find(|key| key["label"] == "holder/key-binding")
+        .expect("the holder key is published")["kid"]
+        .as_str()
+        .expect("a kid")
+        .to_owned()
+}
+
+fn report_check<'a>(report: &'a Value, id: &str) -> &'a Value {
+    report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|check| check["id"] == id)
+        .unwrap_or_else(|| panic!("a {id} check"))
+}
+
+/// The id, the result, the first fatal code, the warnings and the exit code that section 6.6 gives a vector.
+type Expected<'a> = (&'a str, &'a str, Option<&'a str>, &'a [&'a str], u8);
+
+#[test]
+fn the_tv_p_vectors_give_the_result_of_section_6_6_when_the_verifier_runs_on_their_inputs() {
+    use glemo_verify_core::trust::TrustBundle;
+    use glemo_verify_core::{Inputs, VerifyOptions, verify_receipt};
+    let manifest = manifest();
+    let expected: [Expected; 13] = [
+        ("P-001", "valid", None, &[], 0),
+        ("P-002", "valid", None, &[], 0),
+        ("P-003", "invalid", Some("E_DISCLOSURE_DIGEST"), &[], 1),
+        ("P-004", "invalid", Some("E_DISCLOSURE_DIGEST"), &[], 1),
+        ("P-005", "invalid", Some("E_DISCLOSURE_COLLISION"), &[], 1),
+        ("P-006", "valid", None, &["W_SALT_SHORT"], 0),
+        ("P-007", "valid", None, &[], 0),
+        ("P-008", "invalid", Some("E_KB_JWT"), &[], 1),
+        ("P-009", "invalid", Some("E_KB_JWT"), &[], 1),
+        ("P-010", "invalid", Some("E_KB_JWT"), &[], 1),
+        ("P-011", "invalid", Some("E_KB_REQUIRED"), &[], 1),
+        ("P-012", "valid", None, &[], 0),
+        ("P-013", "valid", None, &[], 0),
+    ];
+    for (id, result, code, warnings, exit) in expected {
+        let entry = manifest["vectors"]
+            .as_array()
+            .expect("an array")
+            .iter()
+            .find(|entry| entry["suite"] == "TV-P" && entry["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is listed"));
+        assert_eq!(entry["result"], result, "{id}");
+        assert_eq!(entry["code"], code.map_or(Value::Null, Value::from), "{id}");
+        assert_eq!(entry["warnings"], serde_json::json!(warnings), "{id}");
+        assert_eq!(entry["exit_code"], exit, "{id}");
+        assert_eq!(entry["command"], "receipt", "{id}");
+        assert_eq!(
+            presentation(id, "expected/exit_code").as_slice(),
+            format!("{exit}\n").as_bytes(),
+            "{id}"
+        );
+
+        let options = presentation_json(id, "input/options.json");
+        let mut verify = VerifyOptions::new(options["now"].as_u64().expect("now"));
+        verify.expected_aud = options["expected_aud"].as_str().map(str::to_owned);
+        verify.expected_nonce = options["expected_nonce"].as_str().map(str::to_owned);
+        verify.i_am_audience = options["i_am_audience"].as_bool().unwrap_or(false);
+        let pin: [u8; 32] =
+            base64_decode(String::from_utf8_lossy(presentation(id, "input/pin")).trim())
+                .try_into()
+                .expect("a 32-byte pin");
+        let bundle = TrustBundle::from_anchor(presentation(id, "input/trust.json"), &pin)
+            .expect("the pinned bundle");
+        let report = verify_receipt(
+            presentation(id, "input/receipt.json"),
+            &Inputs::new(&bundle),
+            &verify,
+        );
+        assert_eq!(
+            report.to_json().as_bytes(),
+            presentation(id, "expected/report.json").as_slice(),
+            "{id}: the frozen report is the report of the verifier"
+        );
+        assert_eq!(report.exit_code(), exit, "{id}");
+
+        let frozen = presentation_json(id, "expected/report.json");
+        assert_eq!(frozen["result"], result, "{id}");
+        let failed = frozen["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .find(|check| check["status"] == "fail");
+        assert_eq!(
+            failed.map(|check| check["code"].clone()),
+            code.map(Value::from),
+            "{id}: the first failing check"
+        );
+        let warned: Vec<&str> = frozen["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .filter(|check| check["status"] == "warn")
+            .filter_map(|check| check["code"].as_str())
+            .collect();
+        assert_eq!(warned, warnings, "{id}: the warnings");
+    }
+}
+
+#[test]
+fn p_001_discloses_everything_and_p_002_is_p_001_with_fewer_disclosures() {
+    let (all, some) = (
+        presentation_json("P-001", "input/receipt.json"),
+        presentation_json("P-002", "input/receipt.json"),
+    );
+    assert_eq!(all["payload"], some["payload"], "the same payload");
+    for index in 0..2 {
+        assert_eq!(
+            all["signatures"][index]["protected"], some["signatures"][index]["protected"],
+            "signature {index}: the same protected header"
+        );
+        assert_eq!(
+            all["signatures"][index]["signature"], some["signatures"][index]["signature"],
+            "signature {index}: the same signature"
+        );
+    }
+    let (full, partial) = (carried(&all), carried(&some));
+    assert!(
+        partial.len() < full.len() && !partial.is_empty(),
+        "{partial:?}"
+    );
+    assert!(partial.iter().all(|text| full.contains(text)));
+    for name in ["input/trust.json", "input/pin", "input/options.json"] {
+        assert_eq!(
+            presentation("P-001", name),
+            presentation("P-002", name),
+            "{name}"
+        );
+    }
+
+    let (full_report, partial_report) = (
+        presentation_json("P-001", "expected/report.json"),
+        presentation_json("P-002", "expected/report.json"),
+    );
+    let (full_claims, partial_claims) = (&full_report["claims"], &partial_report["claims"]);
+    assert!(full_claims["sub"].is_string(), "P-001 shows the pseudonym");
+    assert!(partial_claims.get("sub").is_none(), "P-002 does not");
+    let values = |claims: &Value| -> Vec<i64> {
+        claims["evidence"]
+            .as_array()
+            .expect("evidence")
+            .iter()
+            .flat_map(|item| item["selectors"].as_array().expect("selectors").clone())
+            .filter_map(|selector| selector["value"].as_i64())
+            .collect()
+    };
+    assert_eq!(values(full_claims), [3_600_000, 96_000, 180_000]);
+    assert_eq!(
+        values(partial_claims),
+        [3_600_000],
+        "only the income was disclosed"
+    );
+    assert!(
+        report_check(&partial_report, "disclosures")["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.starts_with(&format!("{} disclosures", partial.len())))
+    );
+}
+
+#[test]
+fn p_007_carries_a_key_binding_jwt_of_the_holder_for_this_verifier_and_this_presentation() {
+    let receipt = presentation_json("P-007", "input/receipt.json");
+    let options = presentation_json("P-007", "input/options.json");
+    let text = kb_jwt_of(&receipt).expect("a kb_jwt in signatures[0].header");
+    assert!(
+        receipt["signatures"][1]["header"].is_null(),
+        "only the first signature has a header"
+    );
+    let kb = token(&text);
+
+    assert_eq!(kb.header["typ"], "kb+jwt");
+    assert_eq!(kb.header["alg"], "ES256");
+    let jwk = &kb.header["jwk"];
+    assert!(jwk.get("d").is_none(), "a public key");
+    let members: BTreeSet<&str> = kb
+        .header
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(members, BTreeSet::from(["alg", "jwk", "typ"]));
+    assert!(signature_verifies(&kb), "the holder really signed it");
+    assert_eq!(kb.signature.len(), 64);
+
+    let claims = claims_of(&receipt);
+    assert_eq!(claims["cnf"], serde_json::json!({"jkt": holder_kid()}));
+    assert_eq!(
+        jwk_thumbprint(jwk),
+        holder_kid(),
+        "cnf.jkt is the RFC 7638 thumbprint of the header jwk"
+    );
+
+    let members: BTreeSet<&str> = kb
+        .claims
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(members, BTreeSet::from(["aud", "iat", "nonce", "sd_hash"]));
+    assert_eq!(kb.claims["aud"], options["expected_aud"]);
+    assert_eq!(kb.claims["nonce"], options["expected_nonce"]);
+    let nonce = kb.claims["nonce"].as_str().expect("a nonce");
+    assert!(
+        nonce.chars().filter(char::is_ascii_hexdigit).count() >= 32,
+        "a nonce of at least 128 bits: {nonce}"
+    );
+    let (iat, now) = (
+        kb.claims["iat"].as_u64().expect("iat"),
+        options["now"].as_u64().expect("now"),
+    );
+    assert!(
+        iat <= now && now - iat <= 300,
+        "iat {iat} is within the skew of the clock {now}"
+    );
+    assert_eq!(options["max_skew"], 300);
+
+    let disclosures = carried(&receipt);
+    assert!(disclosures.len() >= 2, "two disclosures make an order");
+    let order: Vec<&str> = disclosures.iter().map(String::as_str).collect();
+    assert_eq!(kb.claims["sd_hash"], sd_hash_of(&receipt, &order).as_str());
+}
+
+#[test]
+fn p_008_and_p_009_are_p_007_with_another_expected_value() {
+    let seven = presentation("P-007", "input/receipt.json");
+    let options = |id: &str| presentation_json(id, "input/options.json");
+    let base = options("P-007");
+    for (id, name, other) in [
+        ("P-008", "expected_nonce", "expected_aud"),
+        ("P-009", "expected_aud", "expected_nonce"),
+    ] {
+        assert_eq!(
+            presentation(id, "input/receipt.json"),
+            seven,
+            "{id}: the very same presentation"
+        );
+        for file in ["input/trust.json", "input/pin"] {
+            assert_eq!(
+                presentation(id, file),
+                presentation("P-007", file),
+                "{id}: {file}"
+            );
+        }
+        let changed = options(id);
+        assert_ne!(changed[name], base[name], "{id}: {name} differs");
+        assert!(
+            changed[name]
+                .as_str()
+                .is_some_and(|value| !value.is_empty()),
+            "{id}"
+        );
+        assert_eq!(
+            changed[other], base[other],
+            "{id}: {other} is the one the token carries"
+        );
+        let mut same = changed.clone();
+        same[name] = base[name].clone();
+        assert_eq!(same, base, "{id}: nothing else differs");
+    }
+    let nonce_of_nine = options("P-009")["expected_nonce"]
+        .as_str()
+        .map(str::to_owned);
+    let kb =
+        token(&kb_jwt_of(&presentation_json("P-007", "input/receipt.json")).expect("a kb_jwt"));
+    assert_eq!(nonce_of_nine.as_deref(), kb.claims["nonce"].as_str());
+    let other_nonce = options("P-008")["expected_nonce"]
+        .as_str()
+        .expect("a nonce")
+        .to_owned();
+    assert!(
+        other_nonce.chars().filter(char::is_ascii_hexdigit).count() >= 32,
+        "the other nonce has at least 128 bits too"
+    );
+}
+
+#[test]
+fn p_010_differs_from_p_007_only_in_the_sd_hash_and_therefore_the_signature() {
+    let (seven, ten) = (
+        presentation_json("P-007", "input/receipt.json"),
+        presentation_json("P-010", "input/receipt.json"),
+    );
+    let mut without_token = (seven.clone(), ten.clone());
+    for receipt in [&mut without_token.0, &mut without_token.1] {
+        receipt["signatures"][0]["header"]
+            .as_object_mut()
+            .expect("a header")
+            .remove("kb_jwt");
+    }
+    assert_eq!(
+        without_token.0, without_token.1,
+        "everything but the kb_jwt is the same"
+    );
+    for name in ["input/options.json", "input/trust.json", "input/pin"] {
+        assert_eq!(
+            presentation("P-007", name),
+            presentation("P-010", name),
+            "{name}"
+        );
+    }
+
+    let (a, b) = (
+        token(&kb_jwt_of(&seven).expect("a kb_jwt")),
+        token(&kb_jwt_of(&ten).expect("a kb_jwt")),
+    );
+    assert_eq!(a.header, b.header);
+    let mut left = a.claims.clone();
+    let mut right = b.claims.clone();
+    for claims in [&mut left, &mut right] {
+        claims.as_object_mut().expect("claims").remove("sd_hash");
+    }
+    assert_eq!(left, right, "aud, iat and nonce are the same");
+    assert_ne!(a.claims["sd_hash"], b.claims["sd_hash"]);
+    assert_ne!(a.signature, b.signature);
+    assert!(
+        signature_verifies(&a) && signature_verifies(&b),
+        "both are signed for real"
+    );
+
+    let disclosures = carried(&seven);
+    let reversed: Vec<&str> = disclosures.iter().rev().map(String::as_str).collect();
+    assert_eq!(
+        b.claims["sd_hash"],
+        sd_hash_of(&seven, &reversed).as_str(),
+        "the other order"
+    );
+    assert_ne!(
+        reversed,
+        disclosures.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn the_holder_bound_vectors_p_011_and_p_012_use_the_thumbprint_of_the_holder_key() {
+    let (bound, audience) = (
+        presentation_json("P-011", "input/receipt.json"),
+        presentation_json("P-012", "input/receipt.json"),
+    );
+    assert_eq!(bound, audience, "one receipt");
+    assert!(kb_jwt_of(&bound).is_none(), "no key binding is given");
+    assert_eq!(
+        claims_of(&bound)["cnf"],
+        serde_json::json!({"jkt": holder_kid()})
+    );
+    let (without, with) = (
+        presentation_json("P-011", "input/options.json"),
+        presentation_json("P-012", "input/options.json"),
+    );
+    assert!(without.get("i_am_audience").is_none());
+    assert_eq!(with["i_am_audience"], true);
+    assert!(without.get("expected_aud").is_none() && with.get("expected_aud").is_none());
+    let key_binding = |id: &str| -> Value {
+        report_check(
+            &presentation_json(id, "expected/report.json"),
+            "key_binding",
+        )
+        .clone()
+    };
+    assert_eq!(key_binding("P-011")["status"], "fail");
+    assert_eq!(key_binding("P-012")["status"], "skipped");
+}
+
+#[test]
+fn p_013_presents_decoy_digests_that_no_disclosure_matches() {
+    fn digests(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(members) => {
+                for (name, member) in members {
+                    if name == "_sd" {
+                        out.extend(
+                            member
+                                .as_array()
+                                .expect("_sd")
+                                .iter()
+                                .map(|digest| digest.as_str().expect("a digest").to_owned()),
+                        );
+                    } else {
+                        digests(member, out);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| digests(item, out)),
+            _ => {}
+        }
+    }
+    let receipt = presentation_json("P-013", "input/receipt.json");
+    let mut listed = Vec::new();
+    digests(&claims_of(&receipt), &mut listed);
+    let matched: BTreeSet<String> = carried(&receipt)
+        .iter()
+        .map(|text| b64(&Sha256::digest(text.as_bytes())))
+        .collect();
+    let decoys: Vec<&String> = listed
+        .iter()
+        .filter(|digest| !matched.contains(*digest))
+        .collect();
+    assert!(decoys.len() >= 4, "{} decoys", decoys.len());
+    assert_eq!(
+        listed.len(),
+        decoys.len() + matched.len(),
+        "every disclosure has a digest"
+    );
+    let report = presentation_json("P-013", "expected/report.json");
+    assert_eq!(report["result"], "valid");
+    assert!(
+        !String::from_utf8_lossy(presentation("P-013", "expected/report.json")).contains("_sd")
+    );
+}
+
+#[test]
+fn the_six_fixtures_that_became_vectors_left_the_fixtures_directory() {
+    let files = generated().files();
+    let fixtures: BTreeSet<&str> = files
+        .keys()
+        .filter_map(|path| path.strip_prefix("fixtures/"))
+        .filter_map(|rest| rest.split('/').next())
+        .collect();
+    assert_eq!(
+        fixtures,
+        BTreeSet::from(["authorization-receipt-with-mandate"])
+    );
+    assert!(OWNED.contains(&"TV-P"));
+}
+
+#[test]
+fn the_corpus_has_seventy_one_vector_directories() {
+    let directories: BTreeSet<String> = generated()
+        .files()
+        .keys()
+        .filter(|path| path.contains("/input/"))
+        .map(|path| {
+            path.split("/input/")
+                .next()
+                .expect("a directory")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(directories.len(), 71, "{directories:?}");
+    for (suite, expected) in [
+        ("TV-C", 5),
+        ("TV-K", 7),
+        ("TV-R", 45),
+        ("TV-P", 13),
+        ("fixtures", 1),
+    ] {
+        let count = directories
+            .iter()
+            .filter(|dir| dir.starts_with(&format!("{suite}/")))
+            .count();
+        assert_eq!(count, expected, "{suite}");
+    }
+}
+
+#[test]
+fn the_readmes_of_the_corpus_describe_the_presentation_vectors() {
+    let files = generated().files();
+    let text = |path: &str| String::from_utf8_lossy(&files[path]).into_owned();
+    let top = text("README.md");
+    assert!(top.contains("TV-P"), "README.md names TV-P");
+    assert!(top.contains("P-001 to P-013"), "README.md");
+    assert!(
+        top.contains("vectors/TV-P"),
+        "the regeneration steps replace TV-P"
+    );
+    let family = text("TV-P/README.md");
+    for needle in [
+        "expected_aud",
+        "expected_nonce",
+        "kb_jwt",
+        "step 8",
+        "step 9",
+        "holder/key-binding",
+    ] {
+        assert!(family.contains(needle), "TV-P/README.md: {needle}");
+    }
+    for id in 1..=13 {
+        let readme = text(&format!("TV-P/P-{id:03}/README.md"));
+        assert!(readme.starts_with(&format!("# P-{id:03}: ")), "P-{id:03}");
+    }
+    assert!(text("TV-P/P-008/README.md").contains("expected_nonce"));
+    assert!(text("TV-P/P-009/README.md").contains("expected_aud"));
 }

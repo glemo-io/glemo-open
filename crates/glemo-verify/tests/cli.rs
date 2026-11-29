@@ -79,6 +79,8 @@ struct Case {
     historical: bool,
     strict_revocation: bool,
     i_am_audience: bool,
+    expected_aud: Option<String>,
+    expected_nonce: Option<String>,
 }
 
 impl Case {
@@ -92,12 +94,18 @@ impl Case {
             historical: options["historical"].as_bool().expect("historical"),
             strict_revocation: options["strict_revocation"].as_bool().unwrap_or(false),
             i_am_audience: options["i_am_audience"].as_bool().unwrap_or(false),
+            expected_aud: options["expected_aud"].as_str().map(str::to_owned),
+            expected_nonce: options["expected_nonce"].as_str().map(str::to_owned),
             dir,
         }
     }
 
     fn vector(id: &str) -> Self {
         Self::new(vectors().join("TV-R").join(id))
+    }
+
+    fn presentation(id: &str) -> Self {
+        Self::new(vectors().join("TV-P").join(id))
     }
 
     fn input(&self, name: &str) -> PathBuf {
@@ -152,6 +160,8 @@ impl Case {
         options.historical = self.historical;
         options.strict_revocation = self.strict_revocation;
         options.i_am_audience = self.i_am_audience;
+        options.expected_aud.clone_from(&self.expected_aud);
+        options.expected_nonce.clone_from(&self.expected_nonce);
         options
     }
 
@@ -451,7 +461,7 @@ fn every_receipt_vector_has_the_exit_code_it_expects_and_the_frozen_report() {
 #[test]
 fn the_fixtures_have_their_frozen_reports_and_exit_codes() {
     let dirs = vector_dirs("fixtures");
-    assert_eq!(dirs.len(), 7);
+    assert_eq!(dirs.len(), 1);
     for dir in dirs {
         let output = run(Case::new(dir.clone()).args());
         if dir.join("expected/exit_code").exists() {
@@ -1346,7 +1356,7 @@ fn vectors_run_passes_embedded_corpus() {
     assert!(output.stderr.is_empty(), "{}", stderr(&output));
     let shown = stdout(&output);
     let lines: Vec<&str> = shown.lines().collect();
-    let total = 45 + 7 + 5 + 7;
+    let total = 45 + 13 + 7 + 5 + 1;
     assert_eq!(lines.len(), total + 1, "{shown}");
     assert_eq!(
         lines.last().copied(),
@@ -1355,6 +1365,8 @@ fn vectors_run_passes_embedded_corpus() {
     for name in [
         "TV-R-001",
         "TV-R-047",
+        "TV-P-001",
+        "TV-P-013",
         "TV-K-001",
         "TV-K-007",
         "TV-C-001",
@@ -1385,9 +1397,17 @@ fn vectors_run_filters_by_name_with_a_glob() {
     assert_eq!(code(&output), 0);
     assert_eq!(stdout(&output), "ok TV-C-001\n1 passed, 0 failed\n");
 
+    let output = run(["vectors", "run", "--filter", "TV-P-*"]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output).lines().count(), 13 + 1);
+    assert!(stdout(&output).ends_with("13 passed, 0 failed\n"));
+
     let output = run(["vectors", "run", "--filter", "fixtures/*"]);
     assert_eq!(code(&output), 0);
-    assert!(stdout(&output).ends_with("7 passed, 0 failed\n"));
+    assert_eq!(
+        stdout(&output),
+        "ok fixtures/authorization-receipt-with-mandate\n1 passed, 0 failed\n"
+    );
 
     let output = run(["vectors", "run", "--filter", "TV-X-*"]);
     assert_eq!(
@@ -1435,7 +1455,7 @@ fn vectors_run_over_a_directory_passes_the_committed_corpus() {
     let output = run_corpus(&corpus, "*");
     assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
     assert!(
-        stdout(&output).ends_with("64 passed, 0 failed\n"),
+        stdout(&output).ends_with("71 passed, 0 failed\n"),
         "{}",
         stdout(&output)
     );
@@ -1473,39 +1493,19 @@ fn vectors_run_fails_on_each_kind_of_difference() {
     let middle = bytes.len() / 2;
     bytes[middle] = if bytes[middle] == b'a' { b'b' } else { b'a' };
     fs::write(&receipt, bytes).expect("write");
-    fs::write(
-        corpus.join("fixtures/disclosure-repeated/expected/report.json"),
-        "{}",
-    )
-    .expect("write");
+    fs::write(corpus.join("TV-P/P-004/expected/report.json"), "{}").expect("write");
     fs::create_dir_all(corpus.join("TV-R/R-004/input/attestations")).expect("mkdir");
     fs::write(corpus.join("TV-R/R-004/input/attestations/a.cose"), "x").expect("write");
     fs::write(corpus.join("TV-K/K-004/expected/extra.json"), "{}").expect("write");
     fs::create_dir_all(corpus.join("TV-C/C-002/expected/nested")).expect("mkdir");
-    fs::write(
-        corpus.join("fixtures/disclosure-short-salt/expected/notes.txt"),
-        "x",
-    )
-    .expect("write");
+    fs::write(corpus.join("TV-P/P-006/expected/notes.txt"), "x").expect("write");
 
     let output = run_corpus(&corpus, "*");
     assert_eq!(code(&output), 1, "{}", stdout(&output));
     let shown = stdout(&output);
     for name in [
-        "TV-R-002",
-        "TV-K-001",
-        "TV-K-002",
-        "TV-K-003",
-        "TV-K-005",
-        "TV-C-001",
-        "TV-C-003",
-        "TV-R-001",
-        "TV-R-003",
-        "fixtures/disclosure-repeated",
-        "TV-R-004",
-        "TV-K-004",
-        "TV-C-002",
-        "fixtures/disclosure-short-salt",
+        "TV-R-002", "TV-K-001", "TV-K-002", "TV-K-003", "TV-K-005", "TV-C-001", "TV-C-003",
+        "TV-R-001", "TV-R-003", "TV-P-004", "TV-R-004", "TV-K-004", "TV-C-002", "TV-P-006",
     ] {
         assert!(shown.contains(&format!("FAIL {name}: ")), "{name}: {shown}");
     }
@@ -1513,7 +1513,7 @@ fn vectors_run_fails_on_each_kind_of_difference() {
     assert!(shown.contains("extra.json"), "{shown}");
     assert!(shown.contains("nested"), "{shown}");
     assert!(shown.contains("notes.txt"), "{shown}");
-    assert!(shown.ends_with("50 passed, 14 failed\n"), "{shown}");
+    assert!(shown.ends_with("57 passed, 14 failed\n"), "{shown}");
 }
 
 #[test]
@@ -1522,7 +1522,7 @@ fn vectors_run_fails_a_vector_that_holds_anything_besides_input_and_expected() {
     fs::write(corpus.join("TV-R/R-001/stray.txt"), "x").expect("write");
     fs::create_dir_all(corpus.join("TV-K/K-001/other")).expect("mkdir");
     fs::write(corpus.join("TV-C/C-001/expected.json"), "{}").expect("write");
-    fs::write(corpus.join("fixtures/disclosure-repeated/notes.txt"), "x").expect("write");
+    fs::write(corpus.join("TV-P/P-004/notes.txt"), "x").expect("write");
 
     let output = run_corpus(&corpus, "*");
     assert_eq!(code(&output), 1, "{}{}", stdout(&output), stderr(&output));
@@ -1531,7 +1531,7 @@ fn vectors_run_fails_a_vector_that_holds_anything_besides_input_and_expected() {
         ("TV-R-001", "stray.txt"),
         ("TV-K-001", "other"),
         ("TV-C-001", "expected.json"),
-        ("fixtures/disclosure-repeated", "notes.txt"),
+        ("TV-P-004", "notes.txt"),
     ] {
         assert!(
             shown.contains(&format!("FAIL {name}: {entry} is not part of a vector")),
@@ -1539,12 +1539,12 @@ fn vectors_run_fails_a_vector_that_holds_anything_besides_input_and_expected() {
         );
     }
     assert!(shown.contains("ok TV-R-002"), "{shown}");
-    assert!(shown.ends_with("60 passed, 4 failed\n"), "{shown}");
+    assert!(shown.ends_with("67 passed, 4 failed\n"), "{shown}");
 }
 
 #[test]
 fn vectors_run_rejects_a_suite_that_holds_a_file_that_is_not_a_vector() {
-    for suite in ["TV-R", "TV-K", "TV-C", "fixtures"] {
+    for suite in ["TV-R", "TV-K", "TV-C", "TV-P", "fixtures"] {
         let corpus = corrupted(&format!("suite-stray-{suite}"));
         fs::write(corpus.join(suite).join("stray.json"), "{}").expect("write");
         let output = run_corpus(&corpus, "*");
@@ -1591,7 +1591,7 @@ fn vectors_run_checks_the_corpus_against_the_manifest() {
         shown.contains("TV-R-099: not listed in MANIFEST.json"),
         "{shown}"
     );
-    assert!(shown.ends_with("58 passed, 7 failed\n"), "{shown}");
+    assert!(shown.ends_with("65 passed, 7 failed\n"), "{shown}");
     let failed = shown
         .lines()
         .filter(|line| line.starts_with("FAIL "))
@@ -1657,7 +1657,7 @@ fn vectors_run_fails_a_vector_with_options_or_inputs_it_does_not_know() {
         shown.contains("FAIL TV-K-001: unknown option extra"),
         "{shown}"
     );
-    assert!(shown.ends_with("61 passed, 3 failed\n"), "{shown}");
+    assert!(shown.ends_with("68 passed, 3 failed\n"), "{shown}");
 }
 
 #[test]
@@ -1759,15 +1759,15 @@ fn quiet_prints_no_report_and_keeps_the_exit_code() {
 
 #[test]
 fn the_audience_flag_changes_the_verdict_of_a_receipt_bound_to_a_holder_key() {
-    let bound = vectors().join("fixtures/holder-bound-receipt-without-key-binding");
-    let audience = vectors().join("fixtures/holder-bound-receipt-as-audience");
+    let bound = vectors().join("TV-P/P-011");
+    let audience = vectors().join("TV-P/P-012");
     for dir in [&bound, &audience] {
-        assert!(dir.is_dir(), "{} is a fixture", dir.display());
+        assert!(dir.is_dir(), "{} is a vector", dir.display());
     }
     assert_eq!(
         fs::read(bound.join("input/receipt.json")).expect("receipt"),
         fs::read(audience.join("input/receipt.json")).expect("receipt"),
-        "the two fixtures are one receipt"
+        "the two vectors are one receipt"
     );
     let claims: Value = {
         let receipt: Value =
@@ -1778,7 +1778,7 @@ fn the_audience_flag_changes_the_verdict_of_a_receipt_bound_to_a_holder_key() {
         serde_json::from_slice(&payload).expect("claims")
     };
     assert!(
-        claims["cnf"].is_object(),
+        claims["cnf"]["jkt"].is_string(),
         "the receipt is bound to a holder key"
     );
 
@@ -1814,12 +1814,138 @@ fn the_audience_flag_changes_the_verdict_of_a_receipt_bound_to_a_holder_key() {
     let case = Case::new(audience);
     assert!(
         case.i_am_audience,
-        "the fixture says that the verifier is the audience"
+        "the vector says that the verifier is the audience"
     );
     let output = run(case.args());
     assert_eq!(output.stdout, with_flag.stdout);
     let core = case.core(&case.bundle(), None, |_, _| {});
     assert_eq!(stdout(&output), core.to_json());
+}
+
+fn kb_jwt_of(case: &Case) -> Option<String> {
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(case.input("receipt.json")).expect("receipt"))
+            .expect("JSON");
+    receipt["signatures"][0]["header"]["kb_jwt"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+#[test]
+fn every_presentation_vector_has_the_exit_code_it_expects_and_the_frozen_report() {
+    let dirs = vector_dirs("TV-P");
+    assert_eq!(dirs.len(), 13);
+    let expected = [
+        ("P-001", 0),
+        ("P-002", 0),
+        ("P-003", 1),
+        ("P-004", 1),
+        ("P-005", 1),
+        ("P-006", 0),
+        ("P-007", 0),
+        ("P-008", 1),
+        ("P-009", 1),
+        ("P-010", 1),
+        ("P-011", 1),
+        ("P-012", 0),
+        ("P-013", 0),
+    ];
+    for (dir, (id, exit)) in dirs.iter().zip(expected) {
+        assert_eq!(dir.file_name().and_then(|name| name.to_str()), Some(id));
+        let case = Case::new(dir.clone());
+        assert_eq!(expected_exit(dir), exit, "{id}");
+        let frozen = fs::read(dir.join("expected/report.json")).expect("a frozen report");
+
+        let core = case.report();
+        assert_eq!(
+            core.to_json().as_bytes(),
+            frozen.as_slice(),
+            "{id}: the library"
+        );
+        assert_eq!(i32::from(core.exit_code()), exit, "{id}: the library");
+
+        let mut args = case.args();
+        if let Some(token) = kb_jwt_of(&case) {
+            let file = scratch(&format!("presentation-{id}")).join("kb.jwt");
+            fs::write(&file, token).expect("write");
+            args.extend([
+                "--kb-jwt".into(),
+                file.into(),
+                "--aud".into(),
+                case.expected_aud.clone().expect("expected_aud").into(),
+                "--nonce".into(),
+                case.expected_nonce.clone().expect("expected_nonce").into(),
+            ]);
+        }
+        let output = run(args);
+        assert_eq!(code(&output), exit, "{id}: {}", stderr(&output));
+        assert_eq!(output.stdout, frozen, "{id}: the command line");
+    }
+}
+
+#[test]
+fn the_key_binding_vectors_ask_for_an_audience_and_a_nonce_and_the_others_do_not() {
+    for id in ["P-007", "P-008", "P-009", "P-010"] {
+        let case = Case::presentation(id);
+        assert!(case.expected_aud.is_some(), "{id}");
+        assert!(case.expected_nonce.is_some(), "{id}");
+        assert!(kb_jwt_of(&case).is_some(), "{id} carries its kb_jwt");
+    }
+    for id in [
+        "P-001", "P-002", "P-003", "P-004", "P-005", "P-006", "P-011", "P-012", "P-013",
+    ] {
+        let case = Case::presentation(id);
+        assert!(case.expected_aud.is_none(), "{id}");
+        assert!(case.expected_nonce.is_none(), "{id}");
+        assert!(kb_jwt_of(&case).is_none(), "{id}");
+    }
+}
+
+#[test]
+fn vectors_run_applies_the_expected_audience_and_nonce_and_still_refuses_unknown_options() {
+    let corpus = corrupted("kb-options");
+    let options = |id: &str| corpus.join("TV-P").join(id).join("input/options.json");
+    let text = |id: &str| -> Value {
+        serde_json::from_slice(&fs::read(options(id)).expect("options")).expect("JSON")
+    };
+
+    let mut changed = text("P-007");
+    changed["expected_aud"] = "https://other.example".into();
+    fs::write(options("P-007"), changed.to_string()).expect("write");
+
+    let mut unknown = text("P-009");
+    unknown["expected_audience"] = "https://bank.example".into();
+    fs::write(options("P-009"), unknown.to_string()).expect("write");
+
+    let mut mistyped = text("P-008");
+    mistyped["expected_nonce"] = 1.into();
+    fs::write(options("P-008"), mistyped.to_string()).expect("write");
+
+    let mut mistyped = text("P-010");
+    mistyped["expected_aud"] = true.into();
+    fs::write(options("P-010"), mistyped.to_string()).expect("write");
+
+    let output = run_corpus(&corpus, "TV-P-*");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    let shown = stdout(&output);
+    assert!(
+        shown.contains("FAIL TV-P-007: the report differs"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("FAIL TV-P-009: unknown option expected_audience"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("FAIL TV-P-008: option expected_nonce is not "),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("FAIL TV-P-010: option expected_aud is not "),
+        "{shown}"
+    );
+    assert!(shown.contains("ok TV-P-001"), "{shown}");
+    assert!(shown.ends_with("9 passed, 4 failed\n"), "{shown}");
 }
 
 #[test]

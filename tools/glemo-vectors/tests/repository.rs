@@ -727,6 +727,139 @@ fn tv_r_readme_names_step_8() {
     );
 }
 
+#[test]
+fn tv_p_readme_names_steps_8_and_9_and_the_options_of_a_key_binding() {
+    let readme = read("vectors/TV-P/README.md");
+    for needle in [
+        "step 8",
+        "step 9",
+        "P-001",
+        "P-013",
+        "expected_aud",
+        "expected_nonce",
+        "holder/key-binding",
+    ] {
+        assert!(
+            readme.contains(needle),
+            "vectors/TV-P/README.md does not name {needle}"
+        );
+    }
+    assert!(read("vectors/README.md").contains("TV-P"));
+}
+
+/// The names of the six fixtures that became TV-P vectors, written in two pieces so that this file does not hold them.
+fn moved_fixtures() -> Vec<String> {
+    [
+        ("disclosure-", "digest-not-in-payload"),
+        ("disclosure-", "repeated"),
+        ("disclosure-", "name-collision"),
+        ("disclosure-", "short-salt"),
+        ("holder-bound-", "receipt-without-key-binding"),
+        ("holder-bound-", "receipt-as-audience"),
+    ]
+    .iter()
+    .map(|(head, tail)| format!("{head}{tail}"))
+    .collect()
+}
+
+fn names_a_moved_fixture(path: &Path, names: &[String], offenders: &mut Vec<String>) {
+    let skipped = [
+        "target",
+        ".git",
+        ".overdrive",
+        "corpus",
+        "seeds",
+        "artifacts",
+        "coverage",
+    ];
+    if path
+        .file_name()
+        .is_some_and(|name| skipped.iter().any(|skip| name == *skip))
+    {
+        return;
+    }
+    if path.is_dir() {
+        for entry in fs::read_dir(path).expect("a readable directory") {
+            names_a_moved_fixture(&entry.expect("an entry").path(), names, offenders);
+        }
+        return;
+    }
+    let Ok(text) = fs::read(path).map(String::from_utf8) else {
+        return;
+    };
+    let Ok(text) = text else { return };
+    for name in names {
+        if text.contains(name.as_str()) || path.to_string_lossy().contains(name.as_str()) {
+            offenders.push(format!("{} names {name}", path.display()));
+        }
+    }
+}
+
+#[test]
+fn nothing_points_at_a_fixture_that_became_a_vector() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let names = moved_fixtures();
+    let mut offenders = Vec::new();
+    for entry in fs::read_dir(&root).expect("the root of the repository") {
+        let path = entry.expect("an entry").path();
+        let history = path.file_name().is_some_and(|name| name == "CHANGELOG.md");
+        if !history {
+            names_a_moved_fixture(&path, &names, &mut offenders);
+        }
+    }
+    assert!(offenders.is_empty(), "{offenders:#?}");
+}
+
+#[test]
+fn the_seed_script_seeds_the_presentation_receipts_and_their_key_binding_tokens() {
+    let tree = seed_tree("seed-presentations");
+    seed(&tree);
+    let entries = |target: &str| -> Vec<PathBuf> {
+        fs::read_dir(tree.join("fuzz/seeds").join(target))
+            .unwrap_or_else(|_| panic!("fuzz/seeds/{target}"))
+            .map(|entry| entry.expect("an entry").path())
+            .collect()
+    };
+    let receipts = 45 + 13 + 1;
+    assert!(
+        entries("envelope").len() >= receipts,
+        "the receipt seeds did not shrink: {}",
+        entries("envelope").len()
+    );
+    assert!(entries("verify_receipt").len() >= receipts);
+
+    let vectors = tree.join("vectors/TV-P");
+    let carried = |id: &str| -> Option<String> {
+        let receipt: serde_json::Value = serde_json::from_slice(
+            &fs::read(vectors.join(id).join("input/receipt.json")).expect("a receipt"),
+        )
+        .expect("JSON");
+        receipt["signatures"][0]["header"]["kb_jwt"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let seeded: BTreeSet<String> = entries("kb_jwt")
+        .iter()
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .collect();
+    for id in ["P-007", "P-010"] {
+        let token = carried(id).unwrap_or_else(|| panic!("{id} carries a kb_jwt"));
+        assert!(seeded.contains(&token), "the kb_jwt of {id} is a seed");
+    }
+    for id in ["P-001", "P-011"] {
+        assert!(carried(id).is_none(), "{id} has no kb_jwt");
+    }
+    assert!(
+        entries("kb_jwt").len() >= 2 + 2 + 2,
+        "the two RFC tokens, the two structured seeds and the tokens of the vectors"
+    );
+    let from_rfc = seeded
+        .iter()
+        .filter(|text| text.starts_with("eyJhbGciOiAiRVMyNTYi"))
+        .count();
+    assert_eq!(from_rfc, 2, "the seeds of RFC 9901 are kept");
+}
+
 fn link(target: &Path, at: &Path) {
     std::os::unix::fs::symlink(target, at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
 }
