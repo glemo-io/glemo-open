@@ -1,7 +1,8 @@
 #!/bin/sh
 # Writes the seed corpus of every fuzz target from the conformance vectors, so that the fuzzer starts from valid
 # receipts and trust bundles, and creates the working corpus fuzz/corpus/<target> that libFuzzer requires and adds
-# new inputs to, keeping what an earlier run left there; a seed directory in fuzz/corpus is refused.
+# new inputs to, keeping what an earlier run left there; a seed directory whose target directories are, hold or are inside the
+# working corpus is refused.
 # Usage: fuzz/seed.sh [seed directory, default fuzz/seeds]
 set -eu
 
@@ -51,14 +52,34 @@ resolve() {
   printf '%s\n' "${base:-/}"
 }
 
+# Succeeds when $1 or one of its ancestors is the same file as $2, which the file system decides and not the spelling.
+is_or_inside() {
+  dir="$1"
+  while [ -n "$dir" ]; do
+    if [ "$dir" -ef "$2" ]; then
+      return 0
+    fi
+    [ "$dir" != / ] || return 1
+    dir="${dir%/*}"
+    [ -n "$dir" ] || dir=/
+  done
+  return 1
+}
+
 working="$(resolve "$root/fuzz/corpus")"
 corpus="$(resolve "$corpus")"
-case "$corpus/" in
-  "$working"/*)
-    echo "fuzz/seed.sh: refusing to write seeds to $corpus, which is the working corpus fuzz/corpus or inside it" >&2
-    exit 64
-    ;;
-esac
+targets="envelope json_jcs trust_bundle disclosures verify_receipt"
+
+# The script deletes and writes $corpus/<target>, and the working corpus must be neither that directory, nor inside
+# it, nor hold it, whichever links lead there; the same holds for the directory the working corpus keeps per target.
+for target in $targets; do
+  for kept in "$working" "$working/$target"; do
+    if is_or_inside "$corpus/$target" "$kept" || is_or_inside "$kept" "$corpus/$target"; then
+      echo "fuzz/seed.sh: refusing to write seeds to $corpus/$target, which is the working corpus fuzz/corpus, holds it or is inside it" >&2
+      exit 64
+    fi
+  done
+done
 
 decode_payload() {
   text="$(jq -r '.payload' "$1")"
@@ -70,9 +91,9 @@ decode_payload() {
   printf '%s' "$text" | basenc --base64url -d
 }
 
-for target in envelope json_jcs trust_bundle disclosures verify_receipt; do
+for target in $targets; do
   rm -rf "${corpus:?}/$target"
-  mkdir -p "$corpus/$target" "$root/fuzz/corpus/$target"
+  mkdir -p "$corpus/$target" "$working/$target"
 done
 
 n=0
