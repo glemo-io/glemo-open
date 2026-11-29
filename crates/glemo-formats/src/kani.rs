@@ -21,7 +21,7 @@ use crate::kb_jwt::{self, KbJwt};
 use base64ct::{Base64UrlUnpadded, Encoding};
 
 /// Every group of four bytes is rejected, or decodes to 3 bytes that encode back to the same four bytes, so a group
-/// has one spelling, and decoding never panics. Unwind 6: the four characters. Proof time: 124 s.
+/// has one spelling, and decoding never panics. Unwind 6: the four characters. Proof time: 102 s.
 #[kani::proof]
 #[kani::unwind(6)]
 fn a_group_of_four_characters_decodes_to_one_spelling_or_is_rejected() {
@@ -36,7 +36,7 @@ fn a_group_of_four_characters_decodes_to_one_spelling_or_is_rejected() {
 }
 
 /// Every tail of three bytes is rejected, or decodes to 2 bytes that encode back to the same three bytes: the bits
-/// after the last character must be zero. Unwind 6. Proof time: 52 s.
+/// after the last character must be zero. Unwind 6. Proof time: 44 s.
 #[kani::proof]
 #[kani::unwind(6)]
 fn a_tail_of_three_characters_decodes_to_one_spelling_or_is_rejected() {
@@ -50,7 +50,7 @@ fn a_tail_of_three_characters_decodes_to_one_spelling_or_is_rejected() {
     }
 }
 
-/// Every 3 bytes encode to four characters that decode back to them. Unwind 6. Proof time: 59 s.
+/// Every 3 bytes encode to four characters that decode back to them. Unwind 6. Proof time: 50 s.
 #[kani::proof]
 #[kani::unwind(6)]
 fn three_bytes_encode_to_a_group_that_decodes_back() {
@@ -66,7 +66,7 @@ fn three_bytes_encode_to_a_group_that_decodes_back() {
     );
 }
 
-/// Every 2 bytes encode to a tail of three characters that decodes back to them. Unwind 6. Proof time: 35 s.
+/// Every 2 bytes encode to a tail of three characters that decodes back to them. Unwind 6. Proof time: 30 s.
 #[kani::proof]
 #[kani::unwind(6)]
 fn two_bytes_encode_to_a_tail_that_decodes_back() {
@@ -82,7 +82,7 @@ fn two_bytes_encode_to_a_tail_that_decodes_back() {
     );
 }
 
-/// Parsing a Key Binding JWT of three characters, each a dot or `A`, never panics. Unwind 4. Proof time: 47 s.
+/// Parsing a Key Binding JWT of three characters, each a dot or `A`, never panics. Unwind 4. Proof time: 54 s.
 #[kani::proof]
 #[kani::unwind(4)]
 fn kb_jwt_parse_never_panics() {
