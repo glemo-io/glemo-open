@@ -72,6 +72,19 @@
         "alg": "ES256",
         "crv": "P-256",
         "kty": "EC",
+        "x": "mHkM2Pp_ExPsUAFqNMb-LlN7Vd6ZsFBHySMrWiHVrwM",
+        "y": "GfEGpg1MIj_0Bo6VYjSpqdjQq7n9PLsCzneYXQ0Ctgo"
+      },
+      "kid": "S_AjISyqjm54ZzCvJB_jFSedkD0CAulRQfEaAYSuQKA",
+      "label": "holder/key-binding",
+      "seed": "0a07b8a12cb4e8b9b697f8f89b0261e5ae4cefc9bd727f6bb6b756e7a0370834"
+    },
+    {
+      "alg": "ES256",
+      "jwk": {
+        "alg": "ES256",
+        "crv": "P-256",
+        "kty": "EC",
         "x": "Vj7GMrBbFKqknL1BCHCAJNd-PV_aw51JLRu6OSLuehs",
         "y": "1XSi6-x6JX8jtjPKTjwjPEkYyGMnFaPyJw4Xxn8QwI4"
       },

@@ -235,6 +235,14 @@ impl Options {
         }
     }
 
+    fn text(&self, name: &str) -> Result<Option<String>, String> {
+        match member(&self.0, name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(format!("option {name} is not text")),
+        }
+    }
+
     fn now(&self) -> Result<u64, String> {
         self.number("now")?
             .ok_or_else(|| "input/options.json has no now".to_owned())
@@ -375,6 +383,8 @@ fn receipt(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
             "require_witnessed",
             "require_status",
             "i_am_audience",
+            "expected_aud",
+            "expected_nonce",
         ],
     )?;
     let mut verify_options = VerifyOptions::new(options.now()?);
@@ -388,6 +398,8 @@ fn receipt(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
     verify_options.require_witnessed = options.flag("require_witnessed")?;
     verify_options.require_status = options.flag("require_status")?;
     verify_options.i_am_audience = options.flag("i_am_audience")?;
+    verify_options.expected_aud = options.text("expected_aud")?;
+    verify_options.expected_nonce = options.text("expected_nonce")?;
     let expected_exit = expected_exit(vector, listed, vector.kind == Kind::Receipt)?;
     let bundle = TrustBundle::from_anchor(file(vector, "input/trust.json")?, &pin(vector)?)
         .map_err(|error| format!("the trust bundle is not accepted: {error}"))?;

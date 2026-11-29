@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::{env, io};
 
-const SUITES: [&str; 4] = ["TV-C", "TV-K", "TV-R", "fixtures"];
+const SUITES: [&str; 5] = ["TV-C", "TV-K", "TV-R", "TV-P", "fixtures"];
 const PARTS: [&str; 2] = ["input", "expected"];
 
 fn main() {

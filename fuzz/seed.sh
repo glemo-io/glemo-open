@@ -1,6 +1,7 @@
 #!/bin/sh
-# Writes the seed corpus of every fuzz target into a seed directory, from the conformance vectors and the Key Binding
-# JWTs of RFC 9901, so that the fuzzer starts from valid receipts, trust bundles and presentations, and creates the
+# Writes the seed corpus of every fuzz target into a seed directory, from the conformance vectors (the receipts, and the
+# Key Binding JWTs that the presentation vectors carry) and the Key Binding JWTs of RFC 9901, so that the fuzzer starts
+# from valid receipts, trust bundles and presentations, and creates the
 # working corpus fuzz/corpus/<target> that libFuzzer requires and adds new inputs to, keeping what an earlier run left
 # there. It deletes only in a seed directory it created: one that did not exist or was empty, where it leaves the marker
 # file .fuzz-seed. It refuses, with exit 64,
@@ -129,7 +130,7 @@ decode_payload() {
 }
 
 n=0
-for receipt in "$vectors"/TV-R/*/input/receipt.json "$vectors"/fixtures/*/input/receipt.json; do
+for receipt in "$vectors"/TV-R/*/input/receipt.json "$vectors"/TV-P/*/input/receipt.json "$vectors"/fixtures/*/input/receipt.json; do
   n=$((n + 1))
   cp "$receipt" "$seeds/envelope/receipt-$n.json"
   cp "$receipt" "$seeds/verify_receipt/receipt-$n.json"
@@ -141,6 +142,14 @@ for receipt in "$vectors"/TV-R/*/input/receipt.json "$vectors"/fixtures/*/input/
       printf '\0%s' "$text"
     done
   } > "$seeds/disclosures/receipt-$n.bin"
+done
+
+for receipt in "$vectors"/TV-P/*/input/receipt.json; do
+  name="$(basename "$(dirname "$(dirname "$receipt")")")"
+  token="$(jq -r '.signatures[0].header.kb_jwt // empty' "$receipt")"
+  if [ -n "$token" ]; then
+    printf '%s' "$token" > "$seeds/kb_jwt/vector-$name.txt"
+  fi
 done
 
 n=0
