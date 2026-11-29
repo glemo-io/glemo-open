@@ -11,8 +11,8 @@ column of a name change with it, and the moved mutant shows up in the weekly run
 `test_package` in `.cargo/mutants.toml` is an option of cargo-mutants 27.1.0 (`test_package` in `src/config.rs:82` of
 that release, described under "Workspaces" in its book): the packages it names are tested for the baseline and for every
 mutant, not only the package that holds the mutant, so a mutant in `glemo-formats` or `glemo-verify-core` can be killed
-by a test of `glemo-vectors`. The options `--test-package` and `--test-workspace` on the command line override it
-(`src/options.rs`).
+by a test of `glemo-vectors`. On the command line, `--test-package` and `--test-workspace=true` override it
+(`src/options.rs`); `--test-workspace=false` does not.
 
 ## Equivalent: the mutant behaves exactly as the code
 

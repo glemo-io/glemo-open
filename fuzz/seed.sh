@@ -9,33 +9,43 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 corpus="${1:-$root/fuzz/seeds}"
 vectors="$root/vectors"
 
-# Prints the absolute physical path of $1, which need not exist yet: the part that exists is resolved through its
-# symbolic links, and "." and ".." in the part that does not are folded, since that part has no links to follow.
+# Prints the absolute physical path of $1, which need not exist yet: it walks the path one component at a time and
+# follows every symbolic link it meets, so a ".." steps back from the directory that was really reached. A link that
+# does not end within 40 steps is refused.
 resolve() {
-  path="$1"
-  rest=""
-  case "$path" in
+  rest="$1"
+  base=""
+  links=0
+  case "$rest" in
     /*) ;;
-    *) path="$PWD/$path" ;;
+    *) rest="$PWD/$rest" ;;
   esac
-  while [ ! -d "$path" ]; do
-    rest="/${path##*/}$rest"
-    path="${path%/*}"
-    [ -n "$path" ] || path=/
-  done
-  base="$(CDPATH='' cd -P -- "$path" && pwd -P)"
-  [ "$base" != / ] || base=""
   while [ -n "$rest" ]; do
     rest="${rest#/}"
     part="${rest%%/*}"
     case "$rest" in
-      */*) rest="/${rest#*/}" ;;
+      */*) rest="${rest#*/}" ;;
       *) rest="" ;;
     esac
     case "$part" in
       "" | .) ;;
       ..) base="${base%/*}" ;;
-      *) base="$base/$part" ;;
+      *)
+        if [ -L "$base/$part" ]; then
+          links=$((links + 1))
+          if [ "$links" -gt 40 ]; then
+            echo "fuzz/seed.sh: too many symbolic links in $1" >&2
+            return 64
+          fi
+          target="$(readlink -- "$base/$part")"
+          case "$target" in
+            /*) base="" ;;
+          esac
+          rest="$target/$rest"
+        else
+          base="$base/$part"
+        fi
+        ;;
     esac
   done
   printf '%s\n' "${base:-/}"
