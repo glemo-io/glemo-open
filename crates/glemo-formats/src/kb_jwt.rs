@@ -126,7 +126,8 @@ impl KbJwt {
     /// The text must be at most [`MAX_KB_JWT_BYTES`] long and have exactly three non-empty parts separated by dots,
     /// each canonical unpadded base64url with no whitespace around or inside it. The header and the payload are JSON
     /// objects under the strict rules of [`json::parse`]: unique member names, integers below 2^53 and at most 32
-    /// nested containers.
+    /// nested containers. A number that is not an integer below 2^53 is rejected wherever it is, a fractional `iat`
+    /// included, because the profile's JSON allows no other.
     ///
     /// The header must have `typ` equal to `kb+jwt` and `alg` equal to `ES256`, and must not carry `crit` (a
     /// critical parameter is one this implementation could not understand), `b64` (the signing input is always the
@@ -145,18 +146,7 @@ impl KbJwt {
         if text.len() > MAX_KB_JWT_BYTES {
             return reject(KbJwtReason::TooLarge);
         }
-        let Some((signing_input, signature)) = text.rsplit_once('.') else {
-            return reject(KbJwtReason::Parts);
-        };
-        let Some((header, payload)) = signing_input.split_once('.') else {
-            return reject(KbJwtReason::Parts);
-        };
-        if payload.contains('.') {
-            return reject(KbJwtReason::Parts);
-        }
-        if header.is_empty() || payload.is_empty() || signature.is_empty() {
-            return reject(KbJwtReason::EmptyPart);
-        }
+        let (signing_input, header, payload, signature) = parts(text)?;
         let header = decode(header)?;
         let payload = decode(payload)?;
         let signature = decode(signature)?;
@@ -209,6 +199,22 @@ impl KbJwt {
     }
 }
 
+fn parts(text: &str) -> Result<(&str, &str, &str, &str), FormatError> {
+    let Some((signing_input, signature)) = text.rsplit_once('.') else {
+        return reject(KbJwtReason::Parts);
+    };
+    let Some((header, payload)) = signing_input.split_once('.') else {
+        return reject(KbJwtReason::Parts);
+    };
+    if payload.contains('.') {
+        return reject(KbJwtReason::Parts);
+    }
+    if header.is_empty() || payload.is_empty() || signature.is_empty() {
+        return reject(KbJwtReason::EmptyPart);
+    }
+    Ok((signing_input, header, payload, signature))
+}
+
 fn reject<T>(reason: KbJwtReason) -> Result<T, FormatError> {
     Err(FormatError::KbJwt(reason))
 }
@@ -250,7 +256,7 @@ fn string(value: Option<Value>, reason: KbJwtReason) -> Result<String, FormatErr
     }
 }
 
-fn time(value: Option<Value>) -> Option<u64> {
+pub(crate) fn time(value: Option<Value>) -> Option<u64> {
     match value {
         Some(Value::Int(number)) => u64::try_from(number.get()).ok(),
         _ => None,
