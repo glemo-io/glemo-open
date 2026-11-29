@@ -45,15 +45,21 @@ impl Envelope {
     ///
     /// The size limit is checked before anything is parsed. Step 1 then runs over every signature before step 2
     /// looks at any protected header, so a structural error is reported ahead of a header error whatever their
-    /// position. Members the profile does not define are ignored, as RFC 7515 requires. Every parser error inside the
-    /// envelope, including a number that is not a plain integer, is [`FormatError::Parse`].
+    /// position. Members the profile does not define are ignored, as RFC 7515 requires, at the top level, in a
+    /// signature entry and in a protected header; a member that is named like an unprotected member, such as a
+    /// top-level `kb_jwt` or `disclosures`, is ignored too and never read. The exception is the flattened syntax:
+    /// RFC 7515 section 7.2.2 forbids `signatures` there, so an object that has `signatures` and also a top-level
+    /// `protected`, `header` or `signature` is malformed, and a reader of the flattened form could take other
+    /// `disclosures` or `kb_jwt` from it than this one does. Every parser error inside the envelope, including a number
+    /// that is not a plain integer, is [`FormatError::Parse`].
     ///
     /// # Errors
     ///
     /// - [`FormatError::Size`] if `bytes` is longer than [`MAX_ENVELOPE_BYTES`].
     /// - [`FormatError::Parse`] if the text is not one JSON object with a string `payload` and a non-empty
     ///   `signatures` array whose entries have base64url `protected` and `signature` strings and, when present, an
-    ///   object `header`; or if `disclosures`, `kb_jwt` or `receipts` in `signatures[0].header` has the wrong type;
+    ///   object `header`; or if the object also has a top-level `protected`, `header` or `signature` member, of any
+    ///   type; or if `disclosures`, `kb_jwt` or `receipts` in `signatures[0].header` has the wrong type;
     ///   or if the `header` of a later signature has a `disclosures` member of any type, which RFC 9901 section 8.3
     ///   allows only in the first; or if a protected header is not valid as [`ProtectedHeader::parse`] requires.
     /// - The header errors of [`ProtectedHeader::parse`], for the first signature that fails.
@@ -72,6 +78,12 @@ impl Envelope {
         let Some(Value::Array(entries)) = members.remove("signatures") else {
             return Err(FormatError::Parse);
         };
+        if ["protected", "header", "signature"]
+            .iter()
+            .any(|name| members.contains_key(*name))
+        {
+            return Err(FormatError::Parse);
+        }
         if entries.is_empty() {
             return Err(FormatError::Parse);
         }
@@ -141,7 +153,11 @@ impl Envelope {
         &self.signatures
     }
 
-    /// The unprotected members read from `signatures[0].header`; copies at other indexes are ignored.
+    /// The unprotected members read from `signatures[0].header`.
+    ///
+    /// Copies at other indexes are not read, and each is handled as its member requires: `receipts` is ignored,
+    /// whatever its type; `disclosures` is [`FormatError::Parse`] when the envelope is parsed; and a `kb_jwt` is
+    /// recorded by [`Envelope::kb_jwt_in_later_header`], which the verifier fails at step 9.
     #[must_use]
     pub fn unprotected(&self) -> &UnprotectedHeader {
         &self.unprotected

@@ -90,7 +90,8 @@ pub(crate) struct ReceiptArgs {
     /// Require a status list, or the result is indeterminate
     #[arg(long)]
     pub(crate) require_status: bool,
-    /// The verifier is the audience of the receipt, which excuses a missing key-binding JWT
+    /// The verifier is the audience of the receipt, which excuses a missing key-binding JWT; one that is given is
+    /// verified all the same
     #[arg(long)]
     pub(crate) i_am_audience: bool,
     /// Print no report; the exit code is the only output
@@ -107,14 +108,18 @@ pub(crate) struct ReceiptArgs {
     /// The disclosures: a JSON array of base64url strings, or a receipt that carries them
     #[arg(long, value_name = "FILE")]
     pub(crate) disclosures: Option<PathBuf>,
-    /// The key-binding JWT of a presentation, as text (not verified in this version)
+    /// The key-binding JWT of a presentation, as text: step 9 verifies it with the holder key of the receipt's `cnf`
+    /// and needs --aud and --nonce; a receipt may carry it in `signatures[0].header.kb_jwt` instead, and when both are
+    /// given they must be the same text
     #[arg(long, value_name = "FILE", requires_all = ["aud", "nonce"])]
     pub(crate) kb_jwt: Option<PathBuf>,
-    /// The audience the key-binding JWT must name
-    #[arg(long, value_name = "AUD", requires = "kb_jwt")]
+    /// The audience the key-binding JWT must name, whether it is given with --kb-jwt or carried in the header of the
+    /// receipt
+    #[arg(long, value_name = "AUD")]
     pub(crate) aud: Option<String>,
-    /// The nonce the key-binding JWT must carry
-    #[arg(long, value_name = "NONCE", requires = "kb_jwt")]
+    /// The nonce the key-binding JWT must carry, whether it is given with --kb-jwt or carried in the header of the
+    /// receipt
+    #[arg(long, value_name = "NONCE")]
     pub(crate) nonce: Option<String>,
     /// A status list token (not verified in this version)
     #[arg(long, value_name = "FILE")]
