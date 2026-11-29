@@ -1,13 +1,15 @@
 //! Verification of a receipt, profile section 3.2: steps 1 to 7 in the order the profile fixes, the decision signer of
 //! step 4b, the chain of step 15 and the result of step 16.
 //!
-//! Step 8 verifies the disclosures that the receipt carries and the ones the caller supplies, and applies them. Steps 9
-//! to 14 need inputs that this version does not verify (the key-binding JWT, the status list, the checkpoint and
-//! inclusion receipts, the attestations, the policy document and the nullifier proofs). Without those inputs they
-//! report `skipped`, and an input that is given, or an inclusion receipt attached to the receipt, gets a check with
-//! the status `unsupported` and a result that is never `valid`.
+//! Step 8 verifies the disclosures that the receipt carries and the ones the caller supplies, and applies them. Step 9
+//! verifies the key-binding JWT of a presentation ([`key_binding`](crate::key_binding)). Steps 10 to 14 need inputs that
+//! this version does not verify (the status list, the checkpoint and inclusion receipts, the attestations, the policy
+//! document and the nullifier proofs). Without those inputs they report `skipped`, and an input that is given, or an
+//! inclusion receipt attached to the receipt, gets a check with the status `unsupported` and a result that is never
+//! `valid`.
 
 use crate::disclosure;
+use crate::key_binding;
 use crate::options::{Inputs, VerifyOptions};
 use crate::report::{
     AssertedBy, Check, CheckStatus, Report, Result3, StatusInfo, StatusState, TRUST_BUNDLE,
@@ -44,10 +46,12 @@ const ISSUER_SCOPE: [ScopeClaim; 7] = [
 /// The function does no I/O, reads no clock and is deterministic in its arguments. Whatever `receipt` holds, it
 /// returns a [`Report`]: a malformed receipt is an `invalid` result, never a panic.
 ///
-/// Steps 1 to 8 and 15 are verified, with the decision signer of step 4b and the clock of the trust bundle. Steps 9 to
-/// 14 are not part of this version, except that a `cnf` without a key-binding JWT is `E_KB_REQUIRED`: without their
-/// inputs they are reported `skipped`, and an input for one of them makes the result `indeterminate` through a check
-/// with the status `unsupported`.
+/// Steps 1 to 9 and 15 are verified, with the decision signer of step 4b and the clock of the trust bundle. A receipt
+/// with `cnf` needs a key-binding JWT, in `signatures[0].header.kb_jwt` or in [`Inputs::kb_jwt`], unless the verifier
+/// is its audience and says so; a key-binding JWT that is given is always verified, and a failure of step 9 is
+/// `E_KB_JWT` or `E_KB_REQUIRED`. Steps 10 to 14 are not part of this version: without their inputs they are reported
+/// `skipped`, and an input for one of them makes the result `indeterminate` through a check with the status
+/// `unsupported`.
 #[must_use]
 pub fn verify_receipt(receipt: &[u8], inputs: &Inputs<'_>, opts: &VerifyOptions) -> Report {
     let mut run = Run::default();
@@ -676,24 +680,7 @@ impl Run {
     ) -> Flow {
         let header = envelope.unprotected();
         self.disclosures(envelope, inputs, opts)?;
-
-        if inputs.kb_jwt.is_some() || header.kb_jwt().is_some() {
-            self.unsupported("key_binding", "the key-binding JWT");
-        } else if claims.cnf.is_none() {
-            self.skip("key_binding", None, "the receipt has no cnf");
-        } else if opts.i_am_audience {
-            self.skip(
-                "key_binding",
-                None,
-                "the verifier is the audience of the receipt and needs no key binding",
-            );
-        } else {
-            return Err(self.fail(
-                "key_binding",
-                Code::KbRequired,
-                "the receipt has cnf and no key-binding JWT was given",
-            ));
-        }
+        self.key_binding(envelope, claims, inputs, opts)?;
 
         self.status = Some(StatusInfo {
             state: StatusState::Unknown,
@@ -774,6 +761,62 @@ impl Run {
             self.unsupported("agent_identity", "the agent identity");
         }
         Ok(())
+    }
+
+    /// Step 9.
+    fn key_binding(
+        &mut self,
+        envelope: &Envelope,
+        claims: &Claims,
+        inputs: &Inputs<'_>,
+        opts: &VerifyOptions,
+    ) -> Flow {
+        const ID: &str = "key_binding";
+        let text = match (envelope.unprotected().kb_jwt(), inputs.kb_jwt) {
+            (Some(carried), Some(apart)) if carried != apart => {
+                return Err(self.fail(
+                    ID,
+                    Code::KbJwt,
+                    "the key-binding JWT in the header of the receipt and the one given apart are not the same",
+                ));
+            }
+            (Some(text), _) | (None, Some(text)) => text,
+            (None, None) if claims.cnf.is_none() => {
+                self.skip(ID, None, "the receipt has no cnf");
+                return Ok(());
+            }
+            (None, None) if opts.i_am_audience => {
+                self.skip(
+                    ID,
+                    None,
+                    "the verifier is the audience of the receipt and needs no key binding",
+                );
+                return Ok(());
+            }
+            (None, None) => {
+                return Err(self.fail(
+                    ID,
+                    Code::KbRequired,
+                    "the receipt has cnf and no key-binding JWT was given",
+                ));
+            }
+        };
+        let apart: Vec<&str> = inputs
+            .disclosures
+            .unwrap_or(&[])
+            .iter()
+            .map(|disclosure| disclosure.encoded.as_str())
+            .collect();
+        match key_binding::verify(envelope, claims.cnf.as_ref(), text, &apart, opts) {
+            Ok(()) => {
+                self.pass(
+                    ID,
+                    "the key-binding JWT is signed by the holder and bound to this verifier, this transaction and these disclosures",
+                );
+                Ok(())
+            }
+            Err(detail) => Err(self.fail(ID, Code::KbJwt, detail)),
+        }
     }
 
     /// Step 8.
