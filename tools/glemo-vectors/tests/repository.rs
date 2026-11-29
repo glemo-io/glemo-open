@@ -899,11 +899,10 @@ fn seed_refuses_a_directory_that_a_corpus_target_links_to() {
     );
 }
 
-/// The identity comparison cannot be made to differ from the string comparison on a case-sensitive filesystem, where
-/// every symbolic link is already followed by the path resolution. On a case-insensitive one `fuzz/Corpus` is the
-/// working corpus and must be refused; on a case-sensitive one it is another directory and must be accepted.
+/// On a case-sensitive filesystem, as on CI, `fuzz/Corpus` is another directory and must be accepted. Only on a
+/// case-insensitive one, where it is the working corpus, does the second branch run and require a refusal.
 #[test]
-fn seed_compares_the_working_corpus_by_identity_and_not_by_spelling() {
+fn seed_accepts_a_differently_cased_directory_on_a_case_sensitive_filesystem() {
     let tree = seed_tree("seed-case");
     seed(&tree);
     let expected = corpus_entries(&tree);
@@ -920,4 +919,240 @@ fn seed_compares_the_working_corpus_by_identity_and_not_by_spelling() {
         );
         assert!(tree.join("fuzz/corpus").is_dir());
     }
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return files;
+    };
+    for entry in entries {
+        let path = entry.expect("a directory entry").path();
+        if fs::symlink_metadata(&path).expect("metadata").is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    files_under(dir)
+        .into_iter()
+        .map(|path| {
+            let bytes = fs::read(&path).unwrap_or_default();
+            (path, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn seed_refuses_the_working_corpus_in_a_fresh_checkout() {
+    for argument in ["fuzz/corpus", "fuzz/new/../corpus", "fuzz/corpus/envelope"] {
+        let tree = seed_tree("seed-fresh");
+        assert!(!tree.join("fuzz/corpus").exists());
+        let output = run_seed(&tree, &[Path::new(argument)]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "fuzz/seed.sh {argument}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("fuzz/corpus"),
+            "fuzz/seed.sh {argument}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            files_under(&tree.join("fuzz/corpus")),
+            Vec::<PathBuf>::new(),
+            "fuzz/seed.sh {argument} wrote into the working corpus"
+        );
+        assert!(!tree.join("fuzz/seeds").exists(), "{argument}");
+        assert!(!tree.join("fuzz/new").exists(), "{argument}");
+    }
+}
+
+fn store_seeded_by_the_script(name: &str) -> PathBuf {
+    let tree = seed_tree(name);
+    let output = run_seed(&tree, &[Path::new("store")]);
+    assert!(
+        output.status.success(),
+        "fuzz/seed.sh store: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    tree
+}
+
+#[test]
+fn seed_refuses_a_seed_directory_that_a_working_target_links_below() {
+    for seeded_first in [false, true] {
+        let tree = if seeded_first {
+            store_seeded_by_the_script("seed-link-below")
+        } else {
+            seed_tree("seed-link-below")
+        };
+        let kept = tree.join("store/envelope/inner");
+        fs::create_dir_all(&kept).expect("a directory");
+        fs::write(kept.join("found-earlier"), "envelope").expect("a corpus entry");
+        fs::create_dir_all(tree.join("fuzz/corpus")).expect("a directory");
+        let at = tree.join("fuzz/corpus/envelope");
+        if at.exists() {
+            fs::remove_dir_all(&at).expect("the working target is removed");
+        }
+        link(Path::new("../../store/envelope/inner"), &at);
+        let output = run_seed(&tree, &[Path::new("store")]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "seeded first: {seeded_first}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(kept.join("found-earlier")).ok(),
+            Some("envelope".to_owned()),
+            "seeded first: {seeded_first}"
+        );
+    }
+}
+
+#[test]
+fn seed_refuses_a_seed_directory_that_a_working_target_links_at() {
+    for seeded_first in [false, true] {
+        let tree = if seeded_first {
+            store_seeded_by_the_script("seed-link-at")
+        } else {
+            seed_tree("seed-link-at")
+        };
+        let kept = tree.join("store/envelope");
+        fs::create_dir_all(&kept).expect("a directory");
+        fs::write(kept.join("found-earlier"), "json_jcs").expect("a corpus entry");
+        fs::create_dir_all(tree.join("fuzz/corpus")).expect("a directory");
+        let at = tree.join("fuzz/corpus/json_jcs");
+        if at.exists() {
+            fs::remove_dir_all(&at).expect("the working target is removed");
+        }
+        link(Path::new("../../store/envelope"), &at);
+        let output = run_seed(&tree, &[Path::new("store")]);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "seeded first: {seeded_first}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(kept.join("found-earlier")).ok(),
+            Some("json_jcs".to_owned()),
+            "seeded first: {seeded_first}"
+        );
+    }
+}
+
+#[test]
+fn seed_refuses_a_non_empty_directory_it_did_not_create_and_leaves_it_untouched() {
+    let tree = seed_tree("seed-unmarked");
+    let mine = tree.join("fuzz/mine");
+    fs::create_dir_all(mine.join("envelope")).expect("a directory");
+    fs::write(mine.join("envelope/keep"), "keep").expect("a file");
+    fs::write(mine.join("notes"), "notes").expect("a file");
+    let previous = tree.join("fuzz/seeds/envelope");
+    fs::create_dir_all(&previous).expect("a directory");
+    fs::write(previous.join("receipt-1.json"), "{}").expect("a seed of the previous script");
+    let before = (snapshot(&mine), snapshot(&tree.join("fuzz/seeds")));
+
+    for argument in [Some("fuzz/mine"), Some("fuzz/mine/"), None] {
+        let args: Vec<&Path> = argument.iter().map(Path::new).collect();
+        let output = run_seed(&tree, &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(64), "{argument:?}: {stderr}");
+        let named = argument.map_or("fuzz/seeds", |a| a.trim_end_matches('/'));
+        assert!(stderr.contains(named), "{argument:?}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{argument:?}: {stderr}");
+        assert_eq!(
+            (snapshot(&mine), snapshot(&tree.join("fuzz/seeds"))),
+            before,
+            "{argument:?}"
+        );
+        for target in FUZZ_TARGETS {
+            if target != "envelope" {
+                assert!(!mine.join(target).exists(), "{argument:?} created {target}");
+            }
+        }
+    }
+
+    let empty = tree.join("fuzz/empty");
+    fs::create_dir_all(&empty).expect("a directory");
+    let output = run_seed(&tree, &[Path::new("fuzz/empty")]);
+    assert!(
+        output.status.success(),
+        "fuzz/seed.sh fuzz/empty: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for target in FUZZ_TARGETS {
+        assert!(empty.join(target).is_dir(), "fuzz/empty/{target}");
+    }
+}
+
+#[test]
+fn seed_reseeds_a_directory_it_created() {
+    let tree = seed_tree("seed-reseed");
+    for argument in [None, Some("fuzz/mine")] {
+        let args: Vec<&Path> = argument.iter().map(Path::new).collect();
+        let dir = tree.join(argument.unwrap_or("fuzz/seeds"));
+        let output = run_seed(&tree, &args);
+        assert!(
+            output.status.success(),
+            "{argument:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let first = snapshot(&dir);
+        for target in FUZZ_TARGETS {
+            fs::write(dir.join(target).join("stale"), target).expect("a stale seed");
+        }
+        let output = run_seed(&tree, &args);
+        assert!(
+            output.status.success(),
+            "{argument:?} again: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(snapshot(&dir), first, "{argument:?}");
+    }
+}
+
+#[test]
+fn seed_refuses_a_target_of_its_own_directory_that_is_a_symbolic_link() {
+    let tree = seed_tree("seed-own-link");
+    let output = run_seed(&tree, &[Path::new("fuzz/mine")]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let elsewhere = tree.join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("a directory");
+    fs::write(elsewhere.join("keep"), "keep").expect("a file");
+    fs::remove_dir_all(tree.join("fuzz/mine/envelope")).expect("the seed target is removed");
+    link(
+        Path::new("../../elsewhere"),
+        &tree.join("fuzz/mine/envelope"),
+    );
+    let output = run_seed(&tree, &[Path::new("fuzz/mine")]);
+    assert_eq!(
+        output.status.code(),
+        Some(64),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(elsewhere.join("keep")).ok(),
+        Some("keep".to_owned())
+    );
+    assert!(
+        fs::symlink_metadata(tree.join("fuzz/mine/envelope"))
+            .expect("the link")
+            .file_type()
+            .is_symlink()
+    );
 }
