@@ -88,7 +88,7 @@ fn listed_mutants() -> BTreeSet<String> {
 #[test]
 fn every_excluded_mutant_is_listed_with_its_reason_and_matched_exactly() {
     let listed = listed_mutants();
-    assert_eq!(listed.len(), 19, "{listed:#?}");
+    assert_eq!(listed.len(), 21, "{listed:#?}");
     let expected: BTreeSet<String> = listed
         .iter()
         .map(|name| format!("^{}$", regex_escape(name)))

@@ -1745,3 +1745,47 @@ fn the_receipt_of_p_007_without_its_key_binding_jwt_is_e_kb_required_unless_the_
         .expect("a key binding check");
     assert_eq!(check.status, CheckStatus::Skipped);
 }
+
+fn pseudonym_from_bytes(cbor: &[u8]) -> String {
+    format!("urn:glemo:sub:{}", b64(&Sha256::digest(cbor)))
+}
+
+#[test]
+fn the_pseudonym_is_the_hash_of_the_deterministic_cbor_array_of_section_2_4() {
+    let salt = Sha256::digest(b"glemo-test-salt-256/label");
+    let mut expected = vec![0x84, 0x6c];
+    expected.extend_from_slice(b"glemo/sub/v1");
+    expected.push(0x68);
+    expected.extend_from_slice(b"acme-pay");
+    expected.push(0x6a);
+    expected.extend_from_slice(b"customer-1");
+    expected.extend_from_slice(&[0x58, 0x20]);
+    expected.extend_from_slice(&salt);
+    assert_eq!(
+        crate::receipt::pseudonym("acme-pay", "customer-1", "label"),
+        pseudonym_from_bytes(&expected)
+    );
+}
+
+#[test]
+fn the_pseudonym_puts_the_length_of_a_text_of_23_bytes_in_the_head_and_of_one_of_24_bytes_in_the_next_byte()
+ {
+    let salt = Sha256::digest(b"glemo-test-salt-256/label");
+    let (short, long) = ("t".repeat(23), "t".repeat(24));
+    for (tenant, head) in [(&short, vec![0x77]), (&long, vec![0x78, 0x18])] {
+        let mut expected = vec![0x84, 0x6c];
+        expected.extend_from_slice(b"glemo/sub/v1");
+        expected.extend_from_slice(&head);
+        expected.extend_from_slice(tenant.as_bytes());
+        expected.push(0x6a);
+        expected.extend_from_slice(b"customer-1");
+        expected.extend_from_slice(&[0x58, 0x20]);
+        expected.extend_from_slice(&salt);
+        assert_eq!(
+            crate::receipt::pseudonym(tenant, "customer-1", "label"),
+            pseudonym_from_bytes(&expected),
+            "a tenant of {} bytes",
+            tenant.len()
+        );
+    }
+}

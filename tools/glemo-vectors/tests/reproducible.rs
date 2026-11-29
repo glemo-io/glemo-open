@@ -7,7 +7,7 @@
     clippy::std_instead_of_core
 )]
 
-use glemo_vectors::{Corpus, Difference, OWNED, corpus, dir_tree_hash};
+use glemo_vectors::{Corpus, Difference, OWNED, corpus, dir_tree_hash, read_owned};
 use ml_dsa::{Keypair, MlDsa65, SigningKey as MlDsaSigningKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -102,6 +102,12 @@ fn assert_refused(base: &Path, out: &Path) {
         error.to_string().contains(&out.display().to_string()),
         "the error names the path: {error}"
     );
+    assert!(
+        error
+            .to_string()
+            .contains("already exists; generate writes only into a directory it creates"),
+        "the error says that the path exists and what to do: {error}"
+    );
     assert_eq!(before, tree(base), "the library wrote nothing");
 
     let output = emitter([OsStr::new("generate"), OsStr::new("--out"), out.as_os_str()]);
@@ -111,7 +117,10 @@ fn assert_refused(base: &Path, out: &Path) {
         stderr.contains(&out.display().to_string()),
         "the command names the path: {stderr}"
     );
-    assert!(stderr.contains("exists"), "the command says why: {stderr}");
+    assert!(
+        stderr.contains("already exists; generate writes only into a directory it creates"),
+        "the command says why: {stderr}"
+    );
     assert_eq!(before, tree(base), "the command wrote nothing");
 }
 
@@ -148,6 +157,75 @@ fn generation_is_byte_reproducible() {
         hash,
         corpus().tree_hash(),
         "two builds in one process agree"
+    );
+}
+
+/// The tree hash of the profile of the emitter, computed apart from it: for each file in path order, the length of the
+/// path as eight bytes big endian, the path, the length of the content in the same way, and the content.
+fn reference_tree_hash<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for (path, bytes) in files {
+        hasher.update(u64::try_from(path.len()).expect("a length").to_be_bytes());
+        hasher.update(path.as_bytes());
+        hasher.update(u64::try_from(bytes.len()).expect("a length").to_be_bytes());
+        hasher.update(bytes);
+    }
+    hasher.finalize().into()
+}
+
+#[test]
+fn the_tree_hash_is_the_sha_256_of_the_lengths_and_bytes_of_every_path_and_file_in_path_order() {
+    let corpus = generated();
+    let expected = reference_tree_hash(
+        corpus
+            .files()
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+    );
+    assert_eq!(corpus.tree_hash(), expected);
+
+    let out = generated_into("tree-hash");
+    assert_eq!(dir_tree_hash(&out).expect("a tree"), expected);
+    fs::write(out.join("LICENSE"), "not owned").expect("a licence");
+    assert_eq!(
+        dir_tree_hash(&out).expect("a tree"),
+        expected,
+        "what the emitter does not own is not hashed"
+    );
+
+    let path = "TV-R/R-001/input/receipt.json";
+    let mut bytes = fs::read(out.join(path)).expect("a receipt");
+    bytes.push(b'\n');
+    fs::write(out.join(path), &bytes).expect("a changed receipt");
+    let mut files = corpus.files().clone();
+    files.insert(path.to_owned(), bytes);
+    assert_eq!(
+        dir_tree_hash(&out).expect("a tree"),
+        reference_tree_hash(
+            files
+                .iter()
+                .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+        )
+    );
+    assert_ne!(dir_tree_hash(&out).expect("a tree"), expected);
+}
+
+#[test]
+fn reading_the_owned_entries_of_a_path_that_is_not_a_directory_is_an_error_and_of_an_absent_one_is_empty()
+ {
+    let base = scratch("read-owned");
+    let file = base.join("file");
+    fs::write(&file, "a file").expect("a file");
+    let error = read_owned(&file).expect_err("nothing can be read below a file");
+    assert!(
+        error.to_string().contains(&file.display().to_string()),
+        "the error names the path: {error}"
+    );
+    assert!(dir_tree_hash(&file).is_err());
+    assert!(
+        read_owned(&base.join("absent"))
+            .expect("an absent tree")
+            .is_empty()
     );
 }
 
@@ -227,6 +305,26 @@ fn generation_refuses_an_existing_directory() {
     let empty = scratch("refuse-empty-dir");
     fs::create_dir(empty.join("out")).expect("an empty directory");
     assert_refused(&empty, &empty.join("out"));
+}
+
+#[test]
+fn generation_that_fails_for_another_reason_does_not_say_that_the_path_exists() {
+    let base = scratch("refuse-long-name");
+    let out = base.join("x".repeat(300));
+    let before = tree(&base);
+    let error = generated()
+        .write(&out)
+        .expect_err("a name beyond the limit of the filesystem cannot be created");
+    let text = error.to_string();
+    assert!(text.contains("cannot create"), "{text}");
+    assert!(!text.contains("already exists"), "{text}");
+    assert_eq!(before, tree(&base), "the library wrote nothing");
+
+    let output = emitter([OsStr::new("generate"), OsStr::new("--out"), out.as_os_str()]);
+    assert_eq!(output.status.code(), Some(2), "the command fails with 2");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot create"), "{stderr}");
+    assert!(!stderr.contains("already exists"), "{stderr}");
 }
 
 #[test]
