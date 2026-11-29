@@ -9,7 +9,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 corpus="${1:-$root/fuzz/seeds}"
 vectors="$root/vectors"
 
-# Prints the absolute physical path of $1, which need not exist yet.
+# Prints the absolute physical path of $1, which need not exist yet: the part that exists is resolved through its
+# symbolic links, and "." and ".." in the part that does not are folded, since that part has no links to follow.
 resolve() {
   path="$1"
   rest=""
@@ -22,11 +23,27 @@ resolve() {
     path="${path%/*}"
     [ -n "$path" ] || path=/
   done
-  printf '%s%s\n' "$(CDPATH='' cd -P -- "$path" && pwd -P)" "$rest"
+  base="$(CDPATH='' cd -P -- "$path" && pwd -P)"
+  [ "$base" != / ] || base=""
+  while [ -n "$rest" ]; do
+    rest="${rest#/}"
+    part="${rest%%/*}"
+    case "$rest" in
+      */*) rest="/${rest#*/}" ;;
+      *) rest="" ;;
+    esac
+    case "$part" in
+      "" | .) ;;
+      ..) base="${base%/*}" ;;
+      *) base="$base/$part" ;;
+    esac
+  done
+  printf '%s\n' "${base:-/}"
 }
 
 working="$(resolve "$root/fuzz/corpus")"
-case "$(resolve "$corpus")/" in
+corpus="$(resolve "$corpus")"
+case "$corpus/" in
   "$working"/*)
     echo "fuzz/seed.sh: refusing to write seeds to $corpus, which is the working corpus fuzz/corpus or inside it" >&2
     exit 64
