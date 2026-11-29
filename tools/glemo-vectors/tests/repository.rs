@@ -151,14 +151,30 @@ fn dco_script() -> String {
         .join("\n")
 }
 
+const COMMITTER: (&str, &str) = ("Committer", "committer@example.test");
+const GITHUB: (&str, &str) = ("GitHub", "noreply@github.com");
+const DEPENDABOT_AUTHOR: (&str, &str) = (
+    "dependabot[bot]",
+    "49699333+dependabot[bot]@users.noreply.github.com",
+);
+
 fn git(dir: &Path, args: &[&str], author: Option<(&str, &str)>) -> String {
+    git_as(dir, args, author, COMMITTER)
+}
+
+fn git_as(
+    dir: &Path,
+    args: &[&str],
+    author: Option<(&str, &str)>,
+    committer: (&str, &str),
+) -> String {
     let mut command = Command::new("git");
     command
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_COMMITTER_NAME", "Committer")
-        .env("GIT_COMMITTER_EMAIL", "committer@example.test");
+        .env("GIT_COMMITTER_NAME", committer.0)
+        .env("GIT_COMMITTER_EMAIL", committer.1);
     if let Some((name, email)) = author {
         command
             .env("GIT_AUTHOR_NAME", name)
@@ -177,10 +193,15 @@ fn git(dir: &Path, args: &[&str], author: Option<(&str, &str)>) -> String {
 }
 
 fn commit(dir: &Path, author: (&str, &str), message: &str) -> String {
-    git(
+    commit_by(dir, author, COMMITTER, message)
+}
+
+fn commit_by(dir: &Path, author: (&str, &str), committer: (&str, &str), message: &str) -> String {
+    git_as(
         dir,
         &["commit", "--allow-empty", "--quiet", "--message", message],
         Some(author),
+        committer,
     );
     git(dir, &["rev-parse", "HEAD"], None)
 }
@@ -215,14 +236,7 @@ fn the_dco_check_exempts_the_dependabot_identity_and_no_other_bot_name() {
     let human = ("Ada Lovelace", "ada@example.test");
     let sign_off = "Signed-off-by: Ada Lovelace <ada@example.test>";
     let base = commit(&dir, human, &format!("chore: base\n\n{sign_off}"));
-    let dependabot = commit(
-        &dir,
-        (
-            "dependabot[bot]",
-            "49699333+dependabot[bot]@users.noreply.github.com",
-        ),
-        "chore(deps): bump a crate",
-    );
+    let dependabot = commit_by(&dir, DEPENDABOT_AUTHOR, GITHUB, "chore(deps): bump a crate");
     assert_eq!(
         dco(&dir, &base, &dependabot, DEPENDABOT),
         (0, String::new())
@@ -257,11 +271,7 @@ fn dco_exempts_dependabot_only_when_it_opened_the_pull_request() {
     let human = ("Ada Lovelace", "ada@example.test");
     let sign_off = "Signed-off-by: Ada Lovelace <ada@example.test>";
     let base = commit(&dir, human, &format!("chore: base\n\n{sign_off}"));
-    let bot = (
-        DEPENDABOT,
-        "49699333+dependabot[bot]@users.noreply.github.com",
-    );
-    let dependabot = commit(&dir, bot, "chore(deps): bump a crate");
+    let dependabot = commit_by(&dir, DEPENDABOT_AUTHOR, GITHUB, "chore(deps): bump a crate");
 
     assert_eq!(
         dco(&dir, &base, &dependabot, DEPENDABOT),
@@ -284,6 +294,38 @@ fn dco_exempts_dependabot_only_when_it_opened_the_pull_request() {
         (0, String::new())
     );
     assert_eq!(dco(&dir, &unsigned, &signed, "ada"), (0, String::new()));
+}
+
+#[test]
+fn dco_does_not_exempt_a_dependabot_commit_that_a_person_committed() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dco-committer");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("the old scratch directory is removed");
+    }
+    fs::create_dir_all(&dir).expect("a scratch directory");
+    git(&dir, &["init", "--quiet"], None);
+    let human = ("Ada Lovelace", "ada@example.test");
+    let sign_off = "Signed-off-by: Ada Lovelace <ada@example.test>";
+    let base = commit(&dir, human, &format!("chore: base\n\n{sign_off}"));
+    let bump = commit_by(&dir, DEPENDABOT_AUTHOR, GITHUB, "chore(deps): bump a crate");
+    assert_eq!(dco(&dir, &base, &bump, DEPENDABOT), (0, String::new()));
+
+    git(&dir, &["reset", "--quiet", "--hard", &base], None);
+    let amended = commit_by(&dir, DEPENDABOT_AUTHOR, human, "chore(deps): bump a crate");
+    let (status, out) = dco(&dir, &base, &amended, DEPENDABOT);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.contains(&amended), "{out}");
+
+    for committer in [
+        ("GitHub", "mallory@example.test"),
+        ("Mallory", "noreply@github.com"),
+        ("GitHub Actions", "noreply@github.com"),
+    ] {
+        git(&dir, &["reset", "--quiet", "--hard", &base], None);
+        let forged = commit_by(&dir, DEPENDABOT_AUTHOR, committer, "chore(deps): bump");
+        let (status, out) = dco(&dir, &base, &forged, DEPENDABOT);
+        assert_eq!(status, 1, "committer {committer:?}: {out}");
+    }
 }
 
 #[test]
@@ -682,4 +724,104 @@ fn tv_r_readme_names_step_8() {
         readme.contains("step 8"),
         "vectors/TV-R/README.md does not name step 8 of the verification algorithm"
     );
+}
+
+fn link(target: &Path, at: &Path) {
+    std::os::unix::fs::symlink(target, at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+}
+
+fn seeded_tree_with_corpus_entries(name: &str) -> (PathBuf, Vec<(String, Option<String>)>) {
+    let tree = seed_tree(name);
+    seed(&tree);
+    for target in FUZZ_TARGETS {
+        fs::write(
+            tree.join("fuzz/corpus").join(target).join("found-earlier"),
+            target,
+        )
+        .expect("a corpus entry");
+    }
+    let expected = corpus_entries(&tree);
+    (tree, expected)
+}
+
+fn assert_refused(tree: &Path, argument: &Path, expected: &[(String, Option<String>)]) {
+    let output = run_seed(tree, &[argument]);
+    assert_eq!(
+        output.status.code(),
+        Some(64),
+        "fuzz/seed.sh {}: {}",
+        argument.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(corpus_entries(tree), expected, "{}", argument.display());
+}
+
+#[test]
+fn seed_refuses_a_symbolic_link_that_leads_into_the_working_corpus() {
+    let (tree, expected) = seeded_tree_with_corpus_entries("seed-link");
+    link(Path::new("corpus"), &tree.join("fuzz/alias"));
+    link(Path::new("fuzz"), &tree.join("fuzz-alias"));
+    link(Path::new("alias/envelope"), &tree.join("fuzz/deep"));
+    for argument in [
+        "fuzz/alias",
+        "fuzz/alias/",
+        "fuzz/new/../alias",
+        "fuzz/deep",
+        "fuzz-alias/corpus",
+        "fuzz-alias/new/../corpus",
+        "fuzz-alias/../fuzz/new/../alias",
+    ] {
+        assert_refused(&tree, Path::new(argument), &expected);
+    }
+    assert!(!tree.join("fuzz/new").exists());
+}
+
+#[test]
+fn seed_refuses_an_outside_path_that_reaches_the_working_corpus_through_a_symbolic_link() {
+    let (tree, expected) = seeded_tree_with_corpus_entries("seed-outside");
+    let outside = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("seed-outside-links");
+    if outside.exists() {
+        fs::remove_dir_all(&outside).expect("the old scratch directory is removed");
+    }
+    fs::create_dir_all(&outside).expect("a scratch directory");
+    link(&tree, &outside.join("repository"));
+    for argument in [
+        outside.join("repository/fuzz/corpus"),
+        outside.join("nope/../repository/fuzz/corpus"),
+        outside.join("nope/../repository/fuzz/new/../corpus/envelope"),
+    ] {
+        assert_refused(&tree, &argument, &expected);
+    }
+    assert!(!outside.join("nope").exists());
+}
+
+#[test]
+fn seed_writes_only_to_the_path_it_compared_and_still_accepts_a_new_directory() {
+    let (tree, expected) = seeded_tree_with_corpus_entries("seed-accept");
+    fs::create_dir_all(tree.join("fuzz/real")).expect("a directory");
+    link(Path::new("real"), &tree.join("fuzz/linked"));
+    for argument in ["fuzz/new/../elsewhere", "fuzz/linked/nested/../seeds"] {
+        let output = run_seed(&tree, &[Path::new(argument)]);
+        assert!(
+            output.status.success(),
+            "fuzz/seed.sh {argument}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for target in FUZZ_TARGETS {
+        assert!(tree.join("fuzz/elsewhere").join(target).is_dir());
+        assert!(tree.join("fuzz/real/seeds").join(target).is_dir());
+    }
+    assert!(!tree.join("fuzz/new").exists());
+    assert!(!tree.join("fuzz/real/nested").exists());
+    assert_eq!(corpus_entries(&tree), expected);
+}
+
+#[test]
+fn seed_stops_at_a_symbolic_link_that_loops() {
+    let (tree, expected) = seeded_tree_with_corpus_entries("seed-loop");
+    link(Path::new("loop"), &tree.join("fuzz/loop"));
+    let output = run_seed(&tree, &[Path::new("fuzz/loop/seeds")]);
+    assert_eq!(output.status.code(), Some(64));
+    assert_eq!(corpus_entries(&tree), expected);
 }
