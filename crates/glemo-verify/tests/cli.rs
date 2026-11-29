@@ -1474,7 +1474,7 @@ fn vectors_run_fails_when_a_vector_differs() {
     let shown = stdout(&output);
     assert!(shown.contains("FAIL TV-R-001: "), "{shown}");
     assert!(shown.contains("ok TV-R-002"), "{shown}");
-    assert!(shown.ends_with("63 passed, 1 failed\n"), "{shown}");
+    assert!(shown.ends_with("70 passed, 1 failed\n"), "{shown}");
 }
 
 #[test]
