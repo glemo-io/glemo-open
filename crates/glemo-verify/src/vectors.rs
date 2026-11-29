@@ -104,18 +104,19 @@ fn matches(pattern: &str, name: &str) -> bool {
     while n < name.len() {
         match pattern.get(p) {
             Some('*') => {
-                resume = Some((p, n));
                 p += 1;
+                resume = Some((p, n));
             }
             Some(&c) if c == '?' || c == name[n] => {
                 p += 1;
                 n += 1;
             }
             _ => match resume {
-                Some((star, from)) => {
-                    resume = Some((star, from + 1));
-                    p = star + 1;
-                    n = from + 1;
+                Some((after, from)) => {
+                    let next = from + 1;
+                    resume = Some((after, next));
+                    p = after;
+                    n = next;
                 }
                 None => return false,
             },

@@ -448,10 +448,7 @@ fn all(keys: &Keys) -> Vec<Vector> {
             cx.valid().warns(&["W_EXPIRED"]),
         )
         .at(Options {
-            now: EXP + 301,
             historical: true,
-            strict_revocation: false,
-            i_am_audience: false,
             ..Options::at(EXP + 301)
         }),
     );
@@ -578,10 +575,7 @@ fn all(keys: &Keys) -> Vec<Vector> {
         )
         .with_bundle(revoked_after())
         .at(Options {
-            now: IAT + 90_100,
-            historical: false,
             strict_revocation: true,
-            i_am_audience: false,
             ..Options::at(IAT + 90_100)
         }),
     );
