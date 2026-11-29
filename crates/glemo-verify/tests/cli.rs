@@ -369,6 +369,8 @@ fn exit_64_usage() {
             "a key-binding JWT without --aud and --nonce",
             with(&case, &["--kb-jwt", missing]),
         ),
+        ("--aud without --nonce", with(&case, &["--aud", "x"])),
+        ("--nonce without --aud", with(&case, &["--nonce", "y"])),
         (
             "a key-binding JWT without --nonce",
             with(&case, &["--kb-jwt", missing, "--aud", "x"]),
@@ -797,13 +799,13 @@ fn a_key_binding_jwt_in_a_file_for_another_nonce_or_audience_is_e_kb_jwt() {
             "nonce",
             case.expected_aud.clone().expect("aud"),
             "n-another".to_owned(),
-            "nonce",
+            "nonce is not the expected nonce",
         ),
         (
             "audience",
             "https://another.example".to_owned(),
             case.expected_nonce.clone().expect("nonce"),
-            "aud",
+            "aud is not the expected audience",
         ),
     ] {
         let mut args = case.args();
@@ -878,28 +880,35 @@ fn the_audience_and_the_nonce_are_asked_of_a_key_binding_jwt_in_the_header_witho
         fs::read(case.dir.join("expected/report.json")).expect("a frozen report")
     );
 
-    let mut args = case.args();
-    args.extend(["--aud".into(), "https://another.example".into()]);
-    args.extend(["--nonce".into(), "n-another".into()]);
-    let output = run(&args);
+    let detail = |report: &Value| -> String {
+        let check = key_binding_check(report);
+        assert_eq!(check["code"], "E_KB_JWT", "{check}");
+        check["detail"].as_str().expect("a detail").to_owned()
+    };
+    let asked = |aud: &str, nonce: &str| {
+        let mut args = case.args();
+        args.extend(["--aud".into(), aud.into(), "--nonce".into(), nonce.into()]);
+        let output = run(&args);
+        assert_eq!(code(&output), 1, "{}", stderr(&output));
+        detail(&serde_json::from_str(&stdout(&output)).expect("a JSON report"))
+    };
+    let aud = case.expected_aud.clone().expect("aud");
+    let nonce = case.expected_nonce.clone().expect("nonce");
+    assert!(asked("https://another.example", &nonce).contains("aud is not the expected audience"));
+    assert!(asked(&aud, "n-another").contains("nonce is not the expected nonce"));
+
+    let output = run(case.args());
     assert_eq!(code(&output), 1, "{}", stderr(&output));
     let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
-    assert_eq!(key_binding_check(&report)["code"], "E_KB_JWT");
+    assert!(detail(&report).contains("no expected audience"), "{report}");
 
-    let mut args = case.args();
-    args.extend([
-        "--nonce".into(),
-        case.expected_nonce.clone().expect("nonce").into(),
-    ]);
-    let output = run(&args);
-    assert_eq!(
-        code(&output),
-        1,
-        "no audience was asked for: {}",
-        stderr(&output)
-    );
-    let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
-    assert_eq!(key_binding_check(&report)["code"], "E_KB_JWT");
+    for half in [["--nonce", nonce.as_str()], ["--aud", aud.as_str()]] {
+        let mut args = case.args();
+        args.extend(half.map(OsString::from));
+        let output = run(&args);
+        assert_eq!(code(&output), 64, "{}", stderr(&output));
+        assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    }
 
     let plain = Case::vector("R-001");
     let output = run(with(
@@ -924,7 +933,40 @@ fn a_key_binding_jwt_that_is_given_is_verified_also_when_the_verifier_is_the_aud
     let output = run(&args);
     assert_eq!(code(&output), 1, "{}", stderr(&output));
     let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
-    assert_eq!(key_binding_check(&report)["code"], "E_KB_JWT");
+    let check = key_binding_check(&report);
+    assert_eq!(check["code"], "E_KB_JWT");
+    assert!(
+        check["detail"]
+            .as_str()
+            .expect("a detail")
+            .contains("nonce is not the expected nonce"),
+        "{check}"
+    );
+}
+
+#[test]
+fn whitespace_around_the_key_binding_jwt_in_the_file_is_ignored_and_inside_it_is_not() {
+    let case = Case::presentation("P-007");
+    let dir = scratch("kb-whitespace");
+    let token = kb_jwt_of(&case).expect("a kb_jwt");
+    for (name, text) in [
+        ("spaces", format!("  {token}  ")),
+        ("lines", format!("\n\n{token}\r\n\r\n")),
+        ("tabs", format!("\t{token}\t\n")),
+    ] {
+        let file = dir.join(name);
+        fs::write(&file, text).expect("write");
+        let mut args = case.args();
+        args.extend(key_binding_flags(&case, Some(&file)));
+        let output = run(&args);
+        assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
+    }
+    let inside = dir.join("inside");
+    fs::write(&inside, format!("{} {}", &token[..10], &token[10..])).expect("write");
+    let mut args = case.args();
+    args.extend(key_binding_flags(&case, Some(&inside)));
+    let output = run(&args);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
 }
 
 #[test]
@@ -992,8 +1034,11 @@ fn the_help_of_the_key_binding_flags_says_what_they_do_now() {
     assert!(kb_jwt.contains("--aud"), "{kb_jwt}");
     assert!(kb_jwt.contains("--nonce"), "{kb_jwt}");
     assert!(kb_jwt.contains("signatures[0].header.kb_jwt"), "{kb_jwt}");
+    assert!(kb_jwt.contains("whitespace"), "{kb_jwt}");
     assert!(line("--aud").contains("header"), "{}", line("--aud"));
+    assert!(line("--aud").contains("--nonce"), "{}", line("--aud"));
     assert!(line("--nonce").contains("header"), "{}", line("--nonce"));
+    assert!(line("--nonce").contains("--aud"), "{}", line("--nonce"));
     assert!(
         line("--i-am-audience").contains("verified"),
         "{}",

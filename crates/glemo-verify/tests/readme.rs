@@ -164,6 +164,23 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
         })
         .sum::<usize>();
     assert_eq!(vectors, 71);
+    for (suite, stated) in [
+        ("TV-C", 5),
+        ("TV-K", 7),
+        ("TV-R", 45),
+        ("TV-P", 13),
+        ("fixtures", 1),
+    ] {
+        let counted = fs::read_dir(root().join("vectors").join(suite))
+            .expect("a suite")
+            .filter(|entry| entry.as_ref().expect("an entry").path().is_dir())
+            .count();
+        assert_eq!(counted, stated, "{suite}");
+    }
+    for stated in ["TV-C (5)", "TV-K (7)", "TV-R (45)", "TV-P (13"] {
+        assert!(readme.contains(stated), "README.md does not say `{stated}`");
+    }
+    assert!(readme.contains("and one fixture"), "README.md");
     assert!(readme.contains("71 conformance vectors"), "README.md");
     assert!(
         readme.contains("TV-P"),
@@ -174,4 +191,8 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
         .count();
     assert_eq!(targets, 6);
     assert!(readme.contains("six `cargo-fuzz` targets"), "README.md");
+    assert!(
+        readme.contains("All six targets ran for 60 seconds each on the code of this version"),
+        "README.md says what ran on this code"
+    );
 }

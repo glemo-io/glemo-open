@@ -35,7 +35,7 @@ fn the_changelog_lists_what_step_9_verifies_and_what_it_refuses() {
         "cnf.jkt",
         "cnf.jwk",
         "high-S",
-        "integer",
+        "a fractional `iat` is `E_KB_JWT`",
         "E_KB_JWT",
         "E_KB_REQUIRED",
         "E_PARSE",
@@ -69,15 +69,33 @@ fn the_changelog_does_not_say_that_the_key_binding_is_unsupported_or_not_called(
 }
 
 #[test]
-fn the_changelog_does_not_claim_what_this_version_does_not_build() {
+fn the_changelog_names_what_is_not_built_only_inside_its_not_built_sentence() {
     let changelog = unreleased();
-    let built = changelog.lines().filter(|line| line.starts_with("- "));
-    for line in built {
-        for feature in ["options.presentation", "E_DISCLOSURE_EXCESS"] {
-            assert!(
-                !line.contains(feature) || line.contains("not "),
-                "a line claims {feature} without saying that it is not built: {line}"
-            );
-        }
+    let marker = "Not built in this version:";
+    let (claims, sentence) = changelog
+        .split_once(marker)
+        .expect("a sentence that says what is not built in this version");
+    let sentence = sentence.lines().next().expect("a line");
+    for feature in [
+        "E_DISCLOSURE_EXCESS",
+        "options.presentation",
+        "named presentations",
+        "mandates",
+        "status lists",
+        "transparency log",
+        "attestations",
+        "EdDSA holders",
+    ] {
+        assert!(sentence.contains(feature), "the sentence omits {feature}");
+    }
+    for feature in [
+        "E_DISCLOSURE_EXCESS",
+        "options.presentation",
+        "EdDSA holders",
+    ] {
+        assert!(
+            !claims.contains(feature) && changelog.matches(feature).count() == 1,
+            "{feature} appears outside the not-built sentence"
+        );
     }
 }
