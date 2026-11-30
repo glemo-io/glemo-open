@@ -1817,6 +1817,7 @@ fn status_options(id: &str) -> VerifyOptions {
     verify.accept_suspended = options["accept_suspended"].as_bool().unwrap_or(false);
     verify.require_status = options["require_status"].as_bool().unwrap_or(false);
     verify.status_max_age = options["status_max_age"].as_u64();
+    verify.historical = options["historical"].as_bool().unwrap_or(false);
     verify
 }
 
@@ -2366,11 +2367,16 @@ fn an_expired_list_that_reads_invalid_fails_in_both_modes_and_one_that_reads_val
         warnings(&report),
         vec![("status_freshness", Code::StatusStale)]
     );
-    let report = verify_status("S-022", &good, |options| options.now = 1_793_628_000 + 300);
-    assert!(
-        warnings(&report).is_empty(),
-        "within the skew of exp the list has not expired"
-    );
+    let says_expired = |now: u64| {
+        let report = verify_status("S-022", &good, |options| options.now = now);
+        report
+            .checks
+            .iter()
+            .find(|check| check.id == "status_freshness")
+            .is_some_and(|check| check.detail.contains("expired"))
+    };
+    assert!(!says_expired(1_793_628_000 + 300), "within the skew of exp");
+    assert!(says_expired(1_793_628_000 + 301), "beyond the skew of exp");
 }
 
 #[test]
@@ -2383,9 +2389,9 @@ fn an_index_is_beyond_the_list_exactly_when_it_is_the_number_of_entries_or_more(
     );
     let short = verify_status("S-020", &status_list_of("S-020"), |_| {});
     failed_at(&short, "status_token", Code::StatusToken);
-    for (entries, inside) in [(184_635_usize, false), (184_636, true)] {
+    for (bytes, inside) in [(46_158_usize, false), (46_159, true)] {
         let lst = b64(&miniz_oxide::deflate::compress_to_vec_zlib(
-            &vec![0_u8; entries.div_ceil(4)],
+            &vec![0_u8; bytes],
             6,
         ));
         let token = resigned(&good, |claims| {
@@ -2396,7 +2402,7 @@ fn an_index_is_beyond_the_list_exactly_when_it_is_the_number_of_entries_or_more(
             assert_eq!(
                 report.result,
                 Result3::Valid,
-                "{entries}: {:?}",
+                "{bytes}: {:?}",
                 report.checks
             );
         } else {
