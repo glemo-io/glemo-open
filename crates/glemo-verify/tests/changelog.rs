@@ -31,7 +31,7 @@ fn the_changelog_and_contributing_tell_a_contributor_to_delete_a_seed_directory_
 fn the_changelog_lists_what_step_9_verifies_and_what_it_refuses() {
     let changelog = unreleased();
     for needle in [
-        "steps 1 to 9",
+        "step 9 verifies the Key Binding JWT",
         "cnf.jkt",
         "cnf.jwk",
         "high-S",
@@ -99,19 +99,21 @@ fn the_changelog_names_what_is_not_built_only_inside_its_not_built_sentence() {
         "options.presentation",
         "named presentations",
         "mandates",
-        "status lists",
         "transparency log",
         "attestations",
         "EdDSA holders",
     ] {
         assert!(sentence.contains(feature), "the sentence omits {feature}");
     }
+    assert!(
+        !sentence.contains("status lists"),
+        "status lists are built and leave the sentence: {sentence}"
+    );
     for feature in [
         "E_DISCLOSURE_EXCESS",
         "options.presentation",
         "named presentations",
         "mandates",
-        "status lists",
         "transparency log",
         "attestations",
         "EdDSA holders",
@@ -124,17 +126,20 @@ fn the_changelog_names_what_is_not_built_only_inside_its_not_built_sentence() {
 }
 
 #[test]
-fn the_changelog_says_what_the_fuzz_run_of_this_code_did() {
+fn the_changelog_claims_no_fuzz_run_that_predates_the_code_it_describes() {
     let changelog = unreleased();
     assert!(
-        changelog.contains(
-            "all six ran for 10 minutes each on the code of this version, from those seeds, without a crash: 14,567,280 executions in all"
-        ),
-        "the CHANGELOG does not give the fuzz run of this version"
+        changelog.contains("seven `cargo-fuzz` targets")
+            || changelog.contains("a seventh `cargo-fuzz` target"),
+        "the CHANGELOG counts the fuzz targets"
     );
     for stale in [
         "Each target but `kb_jwt` ran for 10 minutes without a crash, on the code before step 9",
         "for 60 seconds",
+        "on the code of this version",
+        "14,567,280",
+        "30,146",
+        "ran for one minute without a crash",
     ] {
         assert!(
             !changelog.contains(stale),
@@ -183,6 +188,9 @@ fn the_changelog_lists_the_status_list_token_its_dependency_and_its_proofs() {
     let changelog = unreleased();
     for needle in [
         "`status_list::StatusListToken`",
+        "`StatusListToken::parse`",
+        "`StatusListToken::inflate`",
+        "`StatusList`",
         "`E_STATUS_TOKEN`",
         "`W_STATUS_SUSPENDED`",
         "`miniz_oxide` 0.9.1",
@@ -199,4 +207,145 @@ fn the_changelog_lists_the_status_list_token_its_dependency_and_its_proofs() {
         !changelog.contains("`base64ct` is the only production dependency"),
         "the CHANGELOG still says that base64ct is the only production dependency"
     );
+}
+
+#[test]
+fn the_changelog_says_that_a_compact_token_with_a_sig_policy_is_refused_and_that_the_list_is_inflated_last()
+ {
+    let changelog = unreleased();
+    for needle in [
+        "a compact token whose payload carries `sig_policy` is refused with `E_STATUS_TOKEN`",
+        "ES256 half of a General token",
+        "`inflate` runs only after every signature has verified",
+        "the two forms",
+        "JWS General",
+    ] {
+        assert!(
+            changelog.contains(needle),
+            "the CHANGELOG does not say `{needle}`"
+        );
+    }
+}
+
+#[test]
+fn the_changelog_lists_step_10_its_checks_and_its_codes() {
+    let changelog = unreleased();
+    for needle in [
+        "step 10 verifies the status list token",
+        "so the verifier runs steps 1 to 10, 15 and 16 of section 3.2",
+        "`status_token`",
+        "`status_freshness`",
+        "`status`",
+        "`E_STATUS_TOKEN`",
+        "`E_STATUS_INVALID`",
+        "`E_STATUS_SUSPENDED`",
+        "`E_STATUS_CONSUMED`",
+        "`W_STATUS_STALE`",
+        "`W_STATUS_UNKNOWN`",
+        "`W_STATUS_SUSPENDED`",
+        "`W_STATUS_CLASSICAL_ONLY`",
+        "`status.as_of`",
+        "as of the `iat` of the list",
+        "never the state now",
+        "`accept_suspended`",
+        "`status_max_age`",
+        "`require_status`",
+        "`verify_status_list_token`",
+        "`indeterminate` when an index was asked for",
+    ] {
+        assert!(
+            changelog.contains(needle),
+            "the CHANGELOG does not say `{needle}`"
+        );
+    }
+}
+
+#[test]
+fn the_changelog_replaces_the_lookup_of_a_status_key_by_issuer_and_lists_the_rules_of_uri_prefix() {
+    let changelog = unreleased();
+    for needle in [
+        "`status_key(uri, kid)`",
+        "`status_list_key(iss, kid)`",
+        "`status_list_issuers[].uri_prefix`",
+        "ends in a slash",
+        "query or a fragment",
+        "a prefix of, or equal to, another",
+        "one entry covers a list",
+        "both signatures",
+        "the entry of a log key may be repeated exactly, once, as a status list issuer key",
+        "a header carries a crit member the profile does not accept",
+        "`E_CRIT_UNSUPPORTED`",
+    ] {
+        assert!(
+            changelog.contains(needle),
+            "the CHANGELOG does not say `{needle}`"
+        );
+    }
+    let removed = changelog
+        .find("### Removed")
+        .expect("a Removed section for the lookup");
+    assert!(
+        changelog[removed..].contains("`status_list_key(iss, kid)`"),
+        "the removal is listed under Removed"
+    );
+    let lookups = changelog
+        .lines()
+        .find(|line| line.contains("Lookups resolve keys:"))
+        .expect("the list of lookups");
+    assert!(lookups.contains("`status_key`"), "{lookups}");
+    assert!(!lookups.contains("`status_list_key`"), "{lookups}");
+}
+
+#[test]
+fn the_changelog_lists_the_status_vectors_and_the_command_line() {
+    let changelog = unreleased();
+    for needle in [
+        "S-001 to S-010",
+        "`vectors/TV-S`",
+        "The corpus has 81 vectors",
+        "`glemo-verify status`",
+        "`--idx`",
+        "`--accept-suspended`",
+        "`--status-max-age`",
+        "`--status-list`",
+        "checks only the token",
+        "`--warnings-as-errors`",
+        "exit 64",
+        "`state:` line",
+    ] {
+        assert!(
+            changelog.contains(needle),
+            "the CHANGELOG does not say `{needle}`"
+        );
+    }
+    for stale in [
+        "The corpus has 71 vectors",
+        "Steps 10 to 14",
+        "(`--status-list`, `--checkpoint`",
+        "the status of a receipt is not checked by this version",
+        "no step of the verifier reads it yet",
+        "`status_list_key`, `release_key`",
+    ] {
+        assert!(
+            !changelog.contains(stale),
+            "the CHANGELOG still says `{stale}`"
+        );
+    }
+}
+
+#[test]
+fn contributing_says_how_to_mutate_the_command_line_and_names_seven_fuzz_targets() {
+    let contributing = read("CONTRIBUTING.md");
+    for needle in [
+        "seven fuzz targets",
+        "--in-diff",
+        "--test-package glemo-verify",
+        "`glemo-verify`",
+    ] {
+        assert!(
+            contributing.contains(needle),
+            "CONTRIBUTING.md does not say `{needle}`"
+        );
+    }
+    assert!(!contributing.contains("six fuzz targets"));
 }

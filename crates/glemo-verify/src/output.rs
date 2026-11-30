@@ -60,3 +60,6 @@ pub(crate) fn print(bytes: &[u8]) -> Result<(), Failure> {
         .and_then(|()| stdout.flush())
         .map_err(|error| Failure::input(format!("cannot write to standard output: {error}")))
 }
+
+#[cfg(test)]
+mod tests;

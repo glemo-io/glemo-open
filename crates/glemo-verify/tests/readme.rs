@@ -82,6 +82,10 @@ fn presentation() -> Vec<Run> {
     runs_of("Verifying a presentation")
 }
 
+fn status_lists() -> Vec<Run> {
+    runs_of("Status lists")
+}
+
 #[test]
 fn the_quick_start_runs_as_written() {
     let codes: Vec<i32> = quick_start().iter().map(|run| run.code).collect();
@@ -141,13 +145,166 @@ fn the_presentation_example_runs_as_written_and_prints_what_the_readme_says() {
 }
 
 #[test]
-fn the_readme_and_the_changelog_say_that_the_verifier_runs_steps_1_to_9() {
+fn the_readme_and_the_changelog_say_that_the_verifier_runs_steps_1_to_10() {
     for file in ["README.md", "CHANGELOG.md"] {
         let text = fs::read_to_string(root().join(file)).expect("a text file");
-        assert!(text.contains("steps 1 to 9"), "{file}");
-        for stale in ["steps 1 to 8", "steps 1–8", "step 8, 15"] {
+        assert!(text.contains("steps 1 to 10, 15 and 16"), "{file}");
+        for stale in [
+            "steps 1 to 9",
+            "steps 1 to 8",
+            "steps 1–8",
+            "step 8, 15",
+            "Steps 10 to 14",
+        ] {
             assert!(!text.contains(stale), "{file} still says `{stale}`");
         }
+    }
+}
+
+#[test]
+fn the_readme_does_not_list_status_lists_among_what_is_not_built() {
+    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let status = readme
+        .lines()
+        .find(|line| line.starts_with("> **Status"))
+        .expect("the status paragraph");
+    assert!(status.contains("Steps 11 to 14"), "{status}");
+    assert!(!status.contains("status lists"), "{status}");
+    assert!(status.contains("a status list"), "{status}");
+    assert!(status.contains("W_STATUS_UNKNOWN"), "{status}");
+    assert!(status.contains("as of the date of the list"), "{status}");
+    for stale in [
+        "Inputs that a later version verifies (`--status-list`",
+        "status lists and log inclusion are not verified yet",
+        "`--status-list`, `--checkpoint`",
+    ] {
+        assert!(!readme.contains(stale), "README.md still says `{stale}`");
+    }
+}
+
+#[test]
+fn the_status_list_example_runs_as_written_and_prints_what_the_readme_says() {
+    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let runs = status_lists();
+    assert_eq!(
+        runs.iter().map(|run| run.code).collect::<Vec<_>>(),
+        [0, 1, 1, 0, 0, 0, 2, 0, 1, 0, 2]
+    );
+    let valid = "state: valid, as of 2026-11-01T14:00:00Z (1793541600)";
+    let claims = [
+        (0, valid),
+        (0, "result: valid"),
+        (1, "fail status E_STATUS_INVALID"),
+        (1, "state: invalid, as of 2026-11-01T14:00:00Z (1793541600)"),
+        (1, "result: invalid"),
+        (2, "fail status E_STATUS_SUSPENDED"),
+        (
+            2,
+            "state: suspended, as of 2026-11-01T14:00:00Z (1793541600)",
+        ),
+        (3, "warn status W_STATUS_SUSPENDED"),
+        (3, "result: valid"),
+        (4, "warn status_freshness W_STATUS_STALE"),
+        (4, valid),
+        (5, "warn status_freshness W_STATUS_STALE"),
+        (6, "skipped status W_STATUS_UNKNOWN"),
+        (6, "result: indeterminate"),
+        (7, valid),
+        (7, "pass status_token"),
+        (8, "fail status E_STATUS_INVALID"),
+        (9, "pass status_token"),
+        (9, "result: valid"),
+        (10, "skipped status W_STATUS_UNKNOWN"),
+        (10, "result: indeterminate"),
+    ];
+    for (index, claim) in claims {
+        assert!(
+            readme.contains(&format!("`{claim}`")),
+            "README.md does not say that the command prints `{claim}`"
+        );
+        assert!(
+            runs[index]
+                .stdout
+                .lines()
+                .any(|line| line.starts_with(claim)),
+            "the command {} of the status list example does not print `{claim}`:\n{}",
+            index + 1,
+            runs[index].stdout
+        );
+    }
+    assert!(
+        !runs[9]
+            .stdout
+            .lines()
+            .any(|line| line.starts_with("state:")),
+        "without --idx no entry is read, so no state is printed:\n{}",
+        runs[9].stdout
+    );
+    assert!(
+        runs[8]
+            .stdout
+            .lines()
+            .any(|line| line.starts_with("state: invalid, as of")),
+        "{}",
+        runs[8].stdout
+    );
+}
+
+#[test]
+fn the_status_list_section_says_what_a_list_proves_and_what_it_does_not() {
+    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let start = readme.find("\n## Status lists\n").expect("a section");
+    let end = readme[start + 1..].find("\n## ").expect("the next section");
+    let section = &readme[start..start + 1 + end];
+    for needle in [
+        "as of the date of the list",
+        "never the state now",
+        "`W_STATUS_UNKNOWN`",
+        "`W_STATUS_STALE`",
+        "`W_STATUS_SUSPENDED`",
+        "`W_STATUS_CLASSICAL_ONLY`",
+        "`E_STATUS_INVALID`",
+        "`E_STATUS_TOKEN`",
+        "`--accept-suspended`",
+        "`--status-max-age`",
+        "`--require-status`",
+        "`--idx`",
+        "checks only the token",
+        "a newer list",
+        "JWS General",
+        "compact",
+        "`sub`",
+        "ES256 and ML-DSA-65",
+        "1 MiB",
+        "`status_list_issuers`",
+    ] {
+        assert!(
+            section.contains(needle),
+            "the section does not say `{needle}`"
+        );
+    }
+    for claim in [
+        "is not revoked now",
+        "not revoked now",
+        "currently valid",
+        "is still valid",
+        "valid now",
+    ] {
+        assert!(!readme.contains(claim), "README.md claims `{claim}`");
+    }
+}
+
+#[test]
+fn the_synopsis_of_the_readme_lists_the_status_command_and_its_flags() {
+    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+    for needle in [
+        "glemo-verify status list.jwt --trust bundle.json --trust-pin <sha256>",
+        "[--idx <n>]",
+        "--status-list list.jwt",
+        "[--status-max-age <seconds>]",
+        "[--accept-suspended]",
+    ] {
+        assert!(readme.contains(needle), "README.md does not say `{needle}`");
     }
 }
 
@@ -192,96 +349,56 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
         .count();
     assert_eq!(targets, 7);
     assert!(readme.contains("seven `cargo-fuzz` targets"), "README.md");
-    assert!(
-        readme.contains(
-            "All six targets ran for 10 minutes each on the code of this version, from those seeds, without a crash: 14,567,280 executions in all"
-        ),
-        "README.md says what ran on this code"
-    );
-    let sentence =
-        "`status_list`, added after that run, ran for 60 seconds from its seeds without a crash: ";
-    let at = readme
-        .find(sentence)
-        .expect("README.md says what the status_list target ran");
-    assert!(
-        leading_count(&readme[at + sentence.len()..]) > 0,
-        "README.md gives the executions of the status_list run"
-    );
-    for stale in ["for 60 seconds each", "kb_jwt` ran for one minute"] {
+    for stale in [
+        "on the code of this version",
+        "14,567,280",
+        "30,146",
+        "ran for 60 seconds",
+        "for 60 seconds each",
+        "kb_jwt` ran for one minute",
+        "is not repeated for it",
+    ] {
         assert!(!readme.contains(stale), "README.md still says `{stale}`");
     }
-}
-
-/// The number written at the start of `text`, with its thousands separators, and no trailing comma of a list.
-fn leading_count(text: &str) -> u64 {
-    let digits: String = text
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == ',')
-        .collect();
-    digits
-        .trim_end_matches(',')
-        .replace(',', "")
-        .parse()
-        .unwrap_or_else(|_| panic!("a count at the start of `{text}`"))
+    let fuzzing = readme
+        .lines()
+        .find(|line| line.starts_with("- **Fuzzing.**"))
+        .expect("the fuzzing paragraph");
+    for needle in [
+        "`inflate`",
+        "signature",
+        "status list token parser",
+        "`status_list`",
+    ] {
+        assert!(
+            fuzzing.contains(needle),
+            "the fuzzing paragraph does not say `{needle}`"
+        );
+    }
 }
 
 #[test]
-fn the_per_target_fuzz_counts_of_the_readme_are_every_target_once_and_add_up_to_the_total() {
+fn the_readme_counts_the_kani_harnesses_that_the_sources_have() {
     let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
-    let at = readme
-        .find(" executions in all (")
-        .expect("README.md gives the executions in all, then those of each target");
-    let total = readme[..at]
-        .split_whitespace()
-        .next_back()
-        .map(leading_count)
-        .expect("a total before `executions in all`");
-    let list = &readme[at + " executions in all (".len()..];
-    let list = &list[..list.find(')').expect("the list of targets is closed")];
-    let mut names: Vec<String> = fs::read_dir(root().join("fuzz/fuzz_targets"))
-        .expect("the fuzz targets")
-        .map(|entry| {
-            let path = entry.expect("an entry").path();
-            path.file_stem()
-                .expect("a file name")
-                .to_string_lossy()
-                .into_owned()
-        })
-        .filter(|name| name != "status_list")
-        .collect();
-    names.sort();
-    assert_eq!(names.len(), 6);
-    let mut sum = 0;
-    for name in &names {
-        let label = format!("`{name}` ");
-        assert_eq!(
-            list.matches(&label).count(),
-            1,
-            "README.md states `{name}` once"
-        );
-        let after = &list[list.find(&label).expect("a target") + label.len()..];
-        let count = leading_count(after);
-        let stated = [
-            ("disclosures", 726_423),
-            ("envelope", 2_446_223),
-            ("json_jcs", 2_728_903),
-            ("kb_jwt", 8_324_328),
-            ("trust_bundle", 191_447),
-            ("verify_receipt", 149_956),
-        ];
-        assert!(
-            stated.contains(&(name.as_str(), count)),
-            "README.md gives {count} executions for `{name}`"
-        );
-        sum += count;
+    let mut proofs = 0;
+    for file in [
+        "crates/glemo-formats/src/kani.rs",
+        "crates/glemo-verify-core/src/sig/es256/kani.rs",
+        "crates/glemo-verify-core/src/sig/ed25519/kani.rs",
+    ] {
+        proofs += fs::read_to_string(root().join(file))
+            .expect("a Kani file")
+            .matches("#[kani::proof")
+            .count();
     }
-    assert_eq!(total, 14_567_280);
-    assert_eq!(sum, total, "the counts of the targets add up to the total");
-    assert_eq!(
-        list.matches('`').count(),
-        2 * names.len(),
-        "README.md names no other target: {list}"
+    assert_eq!(proofs, 21);
+    assert!(
+        readme.contains(&format!("has {proofs} harnesses")),
+        "README.md says another number of harnesses than the {proofs} of the sources"
     );
+    for stale in ["proves 21 harnesses", "took 9 minutes 45 seconds"] {
+        assert!(!readme.contains(stale), "README.md still says `{stale}`");
+    }
 }
 
 #[test]
