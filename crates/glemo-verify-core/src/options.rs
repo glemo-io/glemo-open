@@ -23,7 +23,8 @@ pub struct VerifyOptions {
     pub require_witnessed: bool,
     /// Whether the result is `indeterminate` when no status list establishes the state of the receipt.
     pub require_status: bool,
-    /// The age in seconds beyond which a status list is stale, in place of its own `ttl`.
+    /// The age in seconds beyond which a status list is stale, in place of its own `ttl`; a list that is not stale at
+    /// exactly that age is stale one second later.
     pub status_max_age: Option<u64>,
     /// Whether a suspended receipt is accepted.
     pub accept_suspended: bool,
@@ -119,7 +120,7 @@ pub struct Inputs<'a> {
     pub disclosures: Option<&'a [Disclosure]>,
     /// The key-binding JWT of a presentation (step 9).
     pub kb_jwt: Option<&'a str>,
-    /// A cached status list token (step 10).
+    /// A cached status list token (step 10): the state it gives is the state as of its `iat`.
     pub status_list_token: Option<&'a [u8]>,
     /// A checkpoint of the log (step 11).
     pub checkpoint: Option<&'a [u8]>,

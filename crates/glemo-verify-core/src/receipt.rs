@@ -2,11 +2,12 @@
 //! step 4b, the chain of step 15 and the result of step 16.
 //!
 //! Step 8 verifies the disclosures that the receipt carries and the ones the caller supplies, and applies them. Step 9
-//! verifies the key-binding JWT of a presentation ([`key_binding`](crate::key_binding)). Steps 10 to 14 need inputs that
-//! this version does not verify (the status list, the checkpoint and inclusion receipts, the attestations, the policy
-//! document and the nullifier proofs). Without those inputs they report `skipped`, and an input that is given, or an
-//! inclusion receipt attached to the receipt, gets a check with the status `unsupported` and a result that is never
-//! `valid`.
+//! verifies the key-binding JWT of a presentation ([`key_binding`](crate::key_binding)). Step 10 verifies the status
+//! list token that the caller supplies and reads the state of the receipt in it ([`status`](crate::verify_status_list_token)),
+//! as of the date of the list. Steps 11 to 14 need inputs that this version does not verify (the checkpoint and
+//! inclusion receipts, the attestations, the policy document and the nullifier proofs). Without those inputs they
+//! report `skipped`, and an input that is given, or an inclusion receipt attached to the receipt, gets a check with the
+//! status `unsupported` and a result that is never `valid`.
 
 use crate::disclosure;
 use crate::key_binding;
@@ -16,6 +17,7 @@ use crate::report::{
     TransparencyInfo,
 };
 use crate::sig::{Es256, MlDsa65, PublicKey, SigError, SignatureBackend};
+use crate::status::{self, Subject};
 use crate::trust::{TrustBundle, Trusted};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -29,7 +31,7 @@ use glemo_formats::trust_bundle::Key;
 use glemo_formats::{Code, FormatError, base64url, jcs};
 use sha2::{Digest, Sha256};
 
-const PROFILE: &str = "glemo-receipt/1.0";
+pub(crate) const PROFILE: &str = "glemo-receipt/1.0";
 const DECISION_TYP: &str = "glemo-decision+jwt";
 const ISSUER_SCOPE: [ScopeClaim; 7] = [
     ScopeClaim::Header,
@@ -46,14 +48,22 @@ const ISSUER_SCOPE: [ScopeClaim; 7] = [
 /// The function does no I/O, reads no clock and is deterministic in its arguments. Whatever `receipt` holds, it
 /// returns a [`Report`]: a malformed receipt is an `invalid` result, never a panic.
 ///
-/// Steps 1 to 9 and 15 are verified, with the decision signer of step 4b and the clock of the trust bundle. A receipt
+/// Steps 1 to 10 and 15 are verified, with the decision signer of step 4b and the clock of the trust bundle. A receipt
 /// with `cnf` needs a key-binding JWT, in `signatures[0].header.kb_jwt` or in [`Inputs::kb_jwt`], unless the verifier
 /// is its audience and says so; a key-binding JWT that is given is always verified, and a failure of step 9 is
 /// `E_KB_JWT` or `E_KB_REQUIRED`. A `kb_jwt` member anywhere else than the first unprotected header, at the top level,
 /// directly in a signature entry or in the header of a later signature, is `E_KB_JWT` whatever `cnf` and
-/// [`VerifyOptions::i_am_audience`] say; only one inside a protected header is ignored. Steps 10 to 14 are not part of this version: without their inputs they are reported
-/// `skipped`, and an input for one of them makes the result `indeterminate` through a check with the status
-/// `unsupported`.
+/// [`VerifyOptions::i_am_audience`] say; only one inside a protected header is ignored.
+///
+/// Step 10 runs when [`Inputs::status_list_token`] is given. The token must be signed by keys of a `status_list_issuers`
+/// entry of the trust bundle whose `uri_prefix` starts its `sub`, which must be the `status.status_list.uri` of the
+/// receipt; the state at `status.status_list.idx` is then read as of the `iat` of the list, which the report names in
+/// [`StatusInfo::as_of`](crate::StatusInfo::as_of), and is never the state now. A list that is older than the receipt
+/// says nothing of it, and a list that has expired says nothing of the state now unless the mode is historical or the
+/// entry is `INVALID` or `CONSUMED`; both leave the state `unknown`, as does a missing list, which makes the result
+/// `indeterminate` with [`VerifyOptions::require_status`]. A failure of step 10 is the last check of the report. Steps
+/// 11 to 14 are not part of this version: without their inputs they are reported `skipped`, and an input for one of
+/// them makes the result `indeterminate` through a check with the status `unsupported`.
 #[must_use]
 pub fn verify_receipt(receipt: &[u8], inputs: &Inputs<'_>, opts: &VerifyOptions) -> Report {
     let mut run = Run::default();
@@ -70,6 +80,7 @@ struct Run {
     transparency: Option<TransparencyInfo>,
     failed: bool,
     incomplete: bool,
+    state_failed: bool,
 }
 
 struct Halt;
@@ -152,7 +163,7 @@ impl Run {
             checks: self.checks,
             asserted_by: self.asserted_by.filter(|_| accepted),
             claims: self.claims.filter(|_| accepted),
-            status: self.status.filter(|_| accepted),
+            status: self.status.filter(|_| accepted || self.state_failed),
             transparency: self.transparency.filter(|_| accepted),
             profile: PROFILE.to_string(),
         }
@@ -684,22 +695,7 @@ impl Run {
         self.disclosures(envelope, inputs, opts)?;
         self.key_binding(envelope, claims, inputs, opts)?;
 
-        self.status = Some(StatusInfo {
-            state: StatusState::Unknown,
-            as_of: None,
-            uri: claims.status.uri.clone(),
-            idx: claims.status.idx,
-        });
-        if inputs.status_list_token.is_some() {
-            self.unsupported("status", "the status list token");
-        } else {
-            self.incomplete |= opts.require_status;
-            self.skip(
-                "status",
-                Some(Code::StatusUnknown),
-                "no status list was given, so the current state is unknown",
-            );
-        }
+        self.status_list(claims, inputs, opts)?;
 
         self.transparency = Some(TransparencyInfo {
             log_id: None,
@@ -761,6 +757,58 @@ impl Run {
         }
         if inputs.agent_identity.is_some() {
             self.unsupported("agent_identity", "the agent identity");
+        }
+        Ok(())
+    }
+
+    /// Step 10.
+    fn status_list(&mut self, claims: &Claims, inputs: &Inputs<'_>, opts: &VerifyOptions) -> Flow {
+        self.status = Some(StatusInfo {
+            state: StatusState::Unknown,
+            as_of: None,
+            uri: claims.status.uri.clone(),
+            idx: claims.status.idx,
+        });
+        let Some(token) = inputs.status_list_token else {
+            self.incomplete |= opts.require_status;
+            self.skip(
+                "status",
+                Some(Code::StatusUnknown),
+                "no status list was given, so the current state is unknown",
+            );
+            return Ok(());
+        };
+        let subject = Subject {
+            uri: Some(&claims.status.uri),
+            receipt_iat: Some(claims.iat),
+        };
+        let outcome = status::evaluate(
+            token,
+            inputs.trust_bundle,
+            subject,
+            Some(claims.status.idx),
+            opts,
+        );
+        let fatal = outcome
+            .checks
+            .iter()
+            .any(|check| check.status == CheckStatus::Fail);
+        self.checks.extend(outcome.checks);
+        match outcome.read {
+            Some(read) => {
+                self.status = Some(StatusInfo {
+                    state: read.state,
+                    as_of: Some(read.as_of),
+                    uri: claims.status.uri.clone(),
+                    idx: claims.status.idx,
+                });
+                self.state_failed = fatal;
+            }
+            None => self.incomplete |= opts.require_status,
+        }
+        if fatal {
+            self.failed = true;
+            return Err(Halt);
         }
         Ok(())
     }
@@ -966,7 +1014,12 @@ fn key_window(
     Ok(Some(Code::KeyRevokedAfterIat))
 }
 
-fn verify(alg: Alg, key: &PublicKey, message: &[u8], signature: &[u8]) -> Result<(), SigError> {
+pub(crate) fn verify(
+    alg: Alg,
+    key: &PublicKey,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), SigError> {
     match alg {
         Alg::Es256 => Es256.verify(key, message, signature),
         Alg::MlDsa65 => MlDsa65.verify(key, message, signature),

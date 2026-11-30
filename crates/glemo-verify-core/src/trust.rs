@@ -288,6 +288,22 @@ impl TrustBundle {
         self.timed(&witness.keys, kid)
     }
 
+    /// The key `kid` of a status list issuer whose `uri_prefix` is a prefix of `uri`, which signs the status list
+    /// token whose `sub` is `uri` (profile section 5.5).
+    ///
+    /// A status list token has no `iss`, so the entries that apply to it are the ones whose `uri_prefix` is, as a
+    /// string, the beginning of its `sub`. Only the `status_list_issuers` entries are searched: a key of an issuer of
+    /// receipts, of a log, of a witness or of any other entry, or of a status list issuer whose prefix does not start
+    /// `uri`, is not found.
+    #[must_use]
+    pub fn status_key(&self, uri: &str, kid: &str) -> Option<Trusted<'_, Key>> {
+        self.claims
+            .status_list_issuers
+            .iter()
+            .filter(|issuer| uri.starts_with(issuer.uri_prefix.as_str()))
+            .find_map(|issuer| self.timed(&issuer.keys, kid))
+    }
+
     /// The key `kid` of the status list issuer `iss`, which signs status list tokens.
     #[must_use]
     pub fn status_list_key(&self, iss: &str, kid: &str) -> Option<Trusted<'_, Key>> {
