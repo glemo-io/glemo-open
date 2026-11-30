@@ -1208,6 +1208,34 @@ fn a_disclosures_file_that_is_a_receipt_gets_the_refusals_the_receipt_would_get(
 }
 
 #[test]
+fn a_disclosures_file_that_is_a_receipt_with_a_bad_header_names_the_code_of_the_envelope() {
+    let case = Case::vector("R-001");
+    let dir = scratch("disclosures-code");
+    let mut receipt: Value =
+        serde_json::from_slice(&fs::read(case.input("receipt.json")).expect("receipt"))
+            .expect("JSON");
+    receipt["signatures"][1]["header"] = serde_json::json!({"x5c": []});
+    let file = dir.join("receipt.json");
+    fs::write(&file, receipt.to_string()).expect("write");
+    let output = run(with(&case, &["--disclosures", &file.to_string_lossy()]));
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    let message = stderr(&output);
+    assert!(message.contains("E_HEADER_FORBIDDEN"), "{message}");
+    assert!(!message.contains("E_PARSE"), "{message}");
+    assert!(message.contains("refused as a receipt"), "{message}");
+    assert!(!message.contains("neither a list"), "{message}");
+
+    let help = stdout(&run(["receipt", "--help"]));
+    let line = help
+        .lines()
+        .find(|line| line.trim_start().starts_with("--disclosures"))
+        .expect("the --disclosures flag");
+    assert!(line.contains("exit 3"), "{line}");
+    assert!(line.contains("code"), "{line}");
+}
+
+#[test]
 fn a_clock_is_taken_from_the_system_only_when_now_is_not_given() {
     let case = Case::vector("R-001");
     let mut args = case.args();
