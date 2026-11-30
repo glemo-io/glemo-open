@@ -415,7 +415,12 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
     }
 }
 
-/// The `#[kani::proof]` attributes that stand at the start of a line, which is where `cargo kani` reads a harness, in
+/// Whether `line` starts with the attribute of a harness, `#[kani::proof]` or `#[cfg_attr(kani, kani::proof)]`.
+fn is_harness(line: &str) -> bool {
+    line.trim_start().starts_with("#[kani::proof")
+}
+
+/// The attributes of a harness that stand at the start of a line, which is where `cargo kani` reads a harness, in
 /// every `.rs` file under `dir`: a line that is a comment does not start with the attribute.
 fn harnesses(dir: &std::path::Path) -> usize {
     let mut count = 0;
@@ -427,11 +432,36 @@ fn harnesses(dir: &std::path::Path) -> usize {
             count += fs::read_to_string(&path)
                 .expect("a source file")
                 .lines()
-                .filter(|line| line.trim_start().starts_with("#[kani::proof"))
+                .filter(|line| is_harness(line))
                 .count();
         }
     }
     count
+}
+
+#[test]
+fn a_harness_is_a_line_that_starts_with_either_attribute_of_kani() {
+    for line in [
+        "#[kani::proof]",
+        "    #[kani::proof]",
+        "\t#[kani::proof]",
+        "#[cfg_attr(kani, kani::proof)]",
+        "    #[cfg_attr(kani, kani::proof)]",
+        "#[kani::proof_for_contract(f)]",
+    ] {
+        assert!(is_harness(line), "`{line}` is a harness");
+    }
+    for line in [
+        "// #[cfg_attr(kani, kani::proof)]",
+        "/// #[cfg_attr(kani, kani::proof)]",
+        "#[cfg_attr(kani, kani::unwind(3))]",
+        "#[cfg(kani)]",
+        "#[cfg_attr(miri, kani::proof)]",
+        "let attribute = \"#[cfg_attr(kani, kani::proof)]\";",
+        "#[test]",
+    ] {
+        assert!(!is_harness(line), "`{line}` is no harness");
+    }
 }
 
 #[test]
