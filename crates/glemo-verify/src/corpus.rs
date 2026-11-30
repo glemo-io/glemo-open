@@ -20,11 +20,12 @@ pub(crate) enum Kind {
 const MANIFEST: &str = "MANIFEST.json";
 const README: &str = "README.md";
 
-const SUITES: [(&str, Kind); 5] = [
+const SUITES: [(&str, Kind); 6] = [
     ("TV-C", Kind::Canonical),
     ("TV-K", Kind::TrustBundle),
     ("TV-R", Kind::Receipt),
     ("TV-P", Kind::Receipt),
+    ("TV-S", Kind::Receipt),
     ("fixtures", Kind::Fixture),
 ];
 
@@ -165,7 +166,7 @@ pub(crate) fn from_directory(root: &Path) -> Result<Corpus, Failure> {
     }
     if vectors.is_empty() {
         return Err(Failure::input(format!(
-            "{} holds no conformance vectors (TV-C, TV-K, TV-R, TV-P or fixtures)",
+            "{} holds no conformance vectors (TV-C, TV-K, TV-R, TV-P, TV-S or fixtures)",
             root.display()
         )));
     }
