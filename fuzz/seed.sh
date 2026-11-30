@@ -1,6 +1,7 @@
 #!/bin/sh
 # Writes the seed corpus of every fuzz target into a seed directory, from the conformance vectors (the receipts, and the
-# Key Binding JWTs that the presentation vectors carry), the Key Binding JWTs of RFC 9901 and status list tokens built
+# Key Binding JWTs that the presentation vectors carry, and the status list tokens of the TV-S vectors), the Key Binding
+# JWTs of RFC 9901 and status list tokens built
 # here around lists of draft-ietf-oauth-status-list-21, so that the fuzzer starts
 # from valid receipts, trust bundles, presentations and status list tokens, and creates the
 # working corpus fuzz/corpus/<target> that libFuzzer requires and adds new inputs to, keeping what an earlier run left
@@ -204,3 +205,12 @@ status_general "$twelve_entries" 2 > "$seeds/status_list/general-12-entries.json
 status_general "$appendix_c_2" 2 > "$seeds/status_list/general-appendix-c-2.json"
 status_compact "$twelve_entries" 4 > "$seeds/status_list/near-miss-4-bits.txt"
 status_general "$twelve_entries" 1 > "$seeds/status_list/near-miss-1-bit.json"
+
+for token in "$vectors"/TV-S/*/input/status-list.json; do
+  name="$(basename "$(dirname "$(dirname "$token")")")"
+  cp "$token" "$seeds/status_list/vector-$name.json"
+done
+for token in "$vectors"/TV-S/*/input/status-list.jwt; do
+  name="$(basename "$(dirname "$(dirname "$token")")")"
+  cp "$token" "$seeds/status_list/vector-$name.txt"
+done
