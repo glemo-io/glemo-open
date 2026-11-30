@@ -1522,6 +1522,120 @@ proptest! {
     }
 }
 
+const ADDRESS: &str = "must name a host by a DNS name, not by an address";
+
+const LOOPBACK_SPELLINGS: [&str; 5] = [
+    "https://127.0.0.1/r/",
+    "https://2130706433/r/",
+    "https://127.1/r/",
+    "https://0x7f000001/r/",
+    "https://0177.0.0.1/r/",
+];
+
+fn assert_address_rejection(error: Option<BundleError>, prefix: &str) {
+    let error = error.unwrap_or_else(|| panic!("{prefix} is accepted"));
+    assert_eq!(error.code, Code::Schema, "{prefix}");
+    assert_eq!(error.path, "/status_list_issuers/0/uri_prefix", "{prefix}");
+    assert_eq!(error.detail, ADDRESS, "{prefix}");
+}
+
+#[test]
+fn a_status_list_prefix_names_its_host_by_a_dns_name() {
+    for prefix in LOOPBACK_SPELLINGS.into_iter().chain([
+        "https://10.0.0.1:8443/r/",
+        "https://status.123/r/",
+        "https://status.glemo.0/r/",
+        "https://status.0x7f/r/",
+        "https://h.example.0x1/r/",
+        "https://status.glemo.9io/r/",
+        "https://1e/r/",
+    ]) {
+        assert_address_rejection(prefix_rejection(prefix), prefix);
+    }
+    for prefix in [
+        "https://1.example/r/",
+        "https://a1.example/r/",
+        "https://example.co1/r/",
+        "https://status.glemo.io/receipts/",
+        "https://127.0.0.1.example/r/",
+        "https://0x7f000001.example:8443/r/",
+        "https://x0/r/",
+    ] {
+        assert!(prefix_rejection(prefix).is_none(), "{prefix}");
+    }
+}
+
+#[test]
+fn one_bundle_cannot_list_five_spellings_of_one_address() {
+    let issuers: Vec<String> = (0..LOOPBACK_SPELLINGS.len())
+        .map(|n| format!("https://s{n}.example"))
+        .collect();
+    let entries: Vec<(&str, &str)> = issuers
+        .iter()
+        .map(String::as_str)
+        .zip(LOOPBACK_SPELLINGS)
+        .collect();
+    let error = parse(&with_status_issuers(&entries)).err();
+    assert_address_rejection(error, "five spellings of 127.0.0.1");
+}
+
+#[test]
+fn the_address_rule_applies_to_uri_prefix_only() {
+    let bundle = parse(&with_status_issuers(&[(
+        "https://127.0.0.1",
+        "https://status.glemo.io/receipts/",
+    )]))
+    .expect("an issuer URL that is an address");
+    assert_eq!(bundle.status_list_issuers[0].iss, "https://127.0.0.1");
+}
+
+fn host_label() -> impl Strategy<Value = String> {
+    "[a-z0-9]([a-z0-9-]{0,4}[a-z0-9])?".prop_map(String::from)
+}
+
+proptest! {
+    #[test]
+    fn an_accepted_prefix_never_has_a_last_host_label_that_begins_with_a_digit(
+        labels in prop::collection::vec(host_label(), 1..4),
+        port in prop::option::of(prop::sample::select(vec!["1", "8443"])),
+    ) {
+        let host = labels.join(".");
+        let authority = port.map_or(host.clone(), |port| format!("{host}:{port}"));
+        let prefix = format!("https://{authority}/r/");
+        let address = labels
+            .last()
+            .and_then(|label| label.bytes().next())
+            .is_some_and(|first| first.is_ascii_digit());
+        match prefix_rejection(&prefix) {
+            None => prop_assert!(!address, "{prefix} is accepted"),
+            Some(error) => {
+                prop_assert!(address, "{prefix}: {error}");
+                prop_assert_eq!(error.detail, ADDRESS, "{}", prefix);
+            }
+        }
+    }
+
+    #[test]
+    fn no_spelling_of_an_ipv4_address_is_an_accepted_prefix(address in any::<u32>()) {
+        let [a, b, c, d] = address.to_be_bytes();
+        for host in [
+            format!("{a}.{b}.{c}.{d}"),
+            format!("{address}"),
+            format!("0x{address:x}"),
+            format!("0{address:o}"),
+            format!("{a}.{}", address & 0x00ff_ffff),
+            format!("{a}.{b}.{}", address & 0xffff),
+            format!("0x{a:x}.0x{b:x}.0x{c:x}.0x{d:x}"),
+            format!("0{a:o}.0{b:o}.0{c:o}.0{d:o}"),
+        ] {
+            let prefix = format!("https://{host}/r/");
+            let error = prefix_rejection(&prefix);
+            prop_assert!(error.is_some(), "{prefix} is accepted");
+            prop_assert_eq!(error.map(|error| error.detail), Some(ADDRESS), "{}", prefix);
+        }
+    }
+}
+
 fn many_status_issuers(count: usize, extra: Option<(usize, &str)>) -> Value {
     let mut value = payload();
     let mut entries: Vec<Value> = (0..count)
