@@ -933,6 +933,149 @@
       "suite": "TV-R",
       "title": "A third signature that is the decider's",
       "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "S-001",
+      "path": "TV-S/S-001",
+      "result": "valid",
+      "section": "3.2 step 10, 3.7, 5.5",
+      "suite": "TV-S",
+      "title": "A fresh list that reads VALID at the index of the receipt",
+      "warnings": []
+    },
+    {
+      "code": "E_STATUS_INVALID",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "S-002",
+      "path": "TV-S/S-002",
+      "result": "invalid",
+      "section": "3.2 step 10, 3.7, 5.5",
+      "suite": "TV-S",
+      "title": "The entry of the receipt reads INVALID",
+      "warnings": []
+    },
+    {
+      "code": "E_STATUS_SUSPENDED",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "S-003",
+      "path": "TV-S/S-003",
+      "result": "invalid",
+      "section": "3.2 step 10, 3.7, 5.5",
+      "suite": "TV-S",
+      "title": "The entry of the receipt reads SUSPENDED",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "S-004",
+      "path": "TV-S/S-004",
+      "result": "valid",
+      "section": "3.2 step 10, 3.7, 5.5",
+      "suite": "TV-S",
+      "title": "A suspension that the verifier accepts",
+      "warnings": [
+        "W_STATUS_SUSPENDED"
+      ]
+    },
+    {
+      "code": "E_STATUS_CONSUMED",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "S-005",
+      "path": "TV-S/S-005",
+      "result": "invalid",
+      "section": "3.2 step 10, 3.7, 5.5",
+      "suite": "TV-S",
+      "title": "The entry of the receipt reads CONSUMED",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "S-006",
+      "path": "TV-S/S-006",
+      "result": "valid",
+      "section": "3.2 step 10, 3.7, 5.5",
+      "suite": "TV-S",
+      "title": "A list older than its ttl",
+      "warnings": [
+        "W_STATUS_STALE"
+      ]
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 2,
+      "id": "S-007",
+      "path": "TV-S/S-007",
+      "result": "indeterminate",
+      "section": "3.2 step 10, 3.7, 3.8, 5.5",
+      "suite": "TV-S",
+      "title": "A list that has expired, with require_status",
+      "warnings": [
+        "W_STATUS_STALE"
+      ]
+    },
+    {
+      "code": "E_STATUS_TOKEN",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "S-008",
+      "path": "TV-S/S-008",
+      "result": "invalid",
+      "section": "3.2 step 10, 5.5",
+      "suite": "TV-S",
+      "title": "A list whose sub is another URI than the one of the receipt",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "S-009",
+      "path": "TV-S/S-009",
+      "result": "valid",
+      "section": "3.2 step 10, 5.5",
+      "suite": "TV-S",
+      "title": "A compact token signed with ES256 only",
+      "warnings": [
+        "W_STATUS_CLASSICAL_ONLY"
+      ]
+    },
+    {
+      "code": "E_STATUS_TOKEN",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "S-010",
+      "path": "TV-S/S-010",
+      "result": "invalid",
+      "section": "3.2 step 10, 5.5",
+      "suite": "TV-S",
+      "title": "A list of one bit per entry",
+      "warnings": []
     }
   ]
 }

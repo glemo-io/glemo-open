@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 
 /// The directories and files of a corpus directory that the emitter owns; anything else there, such as `LICENSE`, is
 /// not part of the corpus.
-pub const OWNED: [&str; 8] = [
+pub const OWNED: [&str; 9] = [
     "README.md",
     "TV-C",
     "TV-K",
     "TV-R",
     "TV-P",
+    "TV-S",
     "fixtures",
     "keys",
     "MANIFEST.json",
