@@ -89,6 +89,9 @@ pub enum StatusTokenReason {
     Signature,
     /// The payload of a General token has no `sig_policy` that names the two signers in order.
     SigPolicy,
+    /// A compact token whose payload has a `sig_policy`: it declares a policy of several signatures that one `ES256`
+    /// signature cannot meet, which is what a General token re-written as a compact token looks like.
+    CompactPolicy,
     /// The payload has no `sub`, or it is not a non-empty string.
     Sub,
     /// The payload has no `iat`, or it is not an integer from 0 to 2^53 - 1.
@@ -107,7 +110,7 @@ pub enum StatusTokenReason {
     Lst,
     /// `lst` is not the canonical unpadded base64url encoding of a byte string.
     ListEncoding,
-    /// The list has no entries.
+    /// The list has no entries, or `lst` is empty.
     ListEmpty,
     /// `lst` does not start with a zlib header: it is not zlib, which a DEFLATE stream without the wrapper is.
     ListNotZlib,
@@ -156,6 +159,9 @@ impl StatusTokenReason {
             }
             Self::SigPolicy => {
                 "status list token payload has no sig_policy naming the ES256 and ML-DSA-65 signers in order"
+            }
+            Self::CompactPolicy => {
+                "status list token declares a signature policy that the compact form cannot meet"
             }
             Self::Sub => "status list token claim sub is missing or is not a non-empty string",
             Self::Iat => "status list token claim iat is missing or is not a non-negative integer",
@@ -228,8 +234,9 @@ impl StatusSignature {
     }
 }
 
-/// A status list token whose form is sound: a header and a payload that meet every rule of the profile and a list
-/// that inflates within the limits. No signature is verified and nothing is compared to a receipt or a clock.
+/// A status list token whose form is sound: a header and a payload that meet every rule of the profile and a list that
+/// is still compressed. No signature is verified, nothing is compared to a receipt or a clock and the list is not
+/// inflated: [`StatusListToken::inflate`] does that, for the caller that has verified the signatures.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusListToken {
     form: TokenForm,
@@ -238,7 +245,7 @@ pub struct StatusListToken {
     iat: u64,
     exp: u64,
     ttl: Option<u64>,
-    list: Vec<u8>,
+    compressed: Vec<u8>,
 }
 
 impl StatusListToken {
@@ -249,10 +256,12 @@ impl StatusListToken {
     /// and anything else is the compact JWT of the standard. Whitespace inside a compact token is not base64url and
     /// is refused.
     ///
-    /// A compact token has exactly three canonical unpadded base64url parts and an `ES256` signature of 64 bytes. A
+    /// A compact token has exactly three canonical unpadded base64url parts and an `ES256` signature of 64 bytes, and
+    /// its payload has no `sig_policy`: a payload that declares one asks for signatures a compact token cannot have,
+    /// as when the first signature of a General token is written as a compact token. A
     /// General token has exactly two signatures, `ES256` and then `ML-DSA-65` of 3309 bytes, and its payload must be
     /// canonical (RFC 8785) and hold a `sig_policy` whose `signers` name those two as `alg` and `kid`, in that order.
-    /// Members of `sig_policy` other than `signers` are ignored, and a compact token's `sig_policy` is ignored. Like
+    /// Members of `sig_policy` other than `signers` are ignored. Like
     /// the receipt envelope, a General token ignores members it does not define at the top level and in a signature
     /// entry, refuses a flattened `protected`, `header` or `signature` at the top level, and applies the rules of the
     /// protected header to an unprotected `header` too, which may not repeat a protected name.
@@ -265,10 +274,11 @@ impl StatusListToken {
     /// `iat` by at most [`MAX_LIFETIME`] seconds, a `status_list` object with `bits` equal to 2 and a string `lst`,
     /// and when present a positive integer `ttl`. Every other member, `aggregation_uri` among them, is ignored.
     ///
-    /// `lst` is the unpadded base64url of a zlib stream (RFC 1950) with no preset dictionary, whose DEFLATE data
-    /// (RFC 1951) inflates to at most [`MAX_LIST_BYTES`], with a correct Adler-32 checksum, ending exactly where the
-    /// text ends, and holds at least one byte. The inflated bytes are read as entries of 2 bits, least significant
-    /// bits first (draft section 4.1).
+    /// `lst` must be canonical unpadded base64url. What it holds is kept as it is and is not read: the zlib stream
+    /// (RFC 1950) with no preset dictionary, whose DEFLATE data (RFC 1951) inflates to at most [`MAX_LIST_BYTES`], with
+    /// a correct Adler-32 checksum, ending exactly where the text ends and holding at least one byte, is checked by
+    /// [`StatusListToken::inflate`]. The draft verifies the signature before it decompresses (section 8.3), and
+    /// inflating costs time that an unsigned token must not be able to ask for.
     ///
     /// # Errors
     ///
@@ -278,8 +288,8 @@ impl StatusListToken {
     /// structure, the number of signatures, the base64url of the payload, the structure and base64url of each
     /// signature entry, then for each signature in order its protected header, its unprotected header and its length,
     /// then the payload (canonical form, JSON) and its `sig_policy`. The claims are read in the order `sub`, `iat`,
-    /// `exp`, the lifetime, `ttl`, `status_list`, `bits`, `lst`, and then the list.
-    /// All of them are reported as `E_STATUS_TOKEN`.
+    /// `exp`, the lifetime, `ttl`, `status_list`, `bits` and `lst`, and a compact token has its `sig_policy` refused
+    /// after its header and before its claims. All of them are reported as `E_STATUS_TOKEN`.
     pub fn parse(bytes: &[u8]) -> Result<Self, FormatError> {
         if bytes.len() > MAX_TOKEN_BYTES {
             return reject(StatusTokenReason::TooLarge);
@@ -328,16 +338,42 @@ impl StatusListToken {
         self.ttl
     }
 
-    /// The inflated list: the bytes that [`StatusListToken::get`] reads entries from.
+    /// Inflates the list.
+    ///
+    /// Call it only after the signatures of the token have verified. The list is the zlib stream (RFC 1950) with no
+    /// preset dictionary whose DEFLATE data (RFC 1951) inflates to at most [`MAX_LIST_BYTES`], with a correct Adler-32
+    /// checksum, ending exactly where `lst` ends and holding at least one byte. The inflated bytes are read as entries
+    /// of 2 bits, least significant bits first (draft section 4.1).
+    ///
+    /// # Errors
+    ///
+    /// [`FormatError::StatusToken`] with the reason the list is refused: [`StatusTokenReason::ListEmpty`],
+    /// [`ListNotZlib`](StatusTokenReason::ListNotZlib), [`ListDictionary`](StatusTokenReason::ListDictionary),
+    /// [`ListCorrupt`](StatusTokenReason::ListCorrupt), [`ListChecksum`](StatusTokenReason::ListChecksum),
+    /// [`ListTrailing`](StatusTokenReason::ListTrailing) or [`ListTooLarge`](StatusTokenReason::ListTooLarge), all of
+    /// them `E_STATUS_TOKEN`.
+    pub fn inflate(&self) -> Result<StatusList, FormatError> {
+        inflate(&self.compressed).map(|bytes| StatusList { bytes })
+    }
+}
+
+/// The inflated list of a status list token: entries of 2 bits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusList {
+    bytes: Vec<u8>,
+}
+
+impl StatusList {
+    /// The inflated bytes: the bytes that [`StatusList::get`] reads entries from.
     #[must_use]
-    pub fn list(&self) -> &[u8] {
-        &self.list
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
     /// The number of entries in the list.
     #[must_use]
     pub fn entries(&self) -> u64 {
-        u64::try_from(self.list.len()).map_or(u64::MAX, |bytes| bytes << 2)
+        u64::try_from(self.bytes.len()).map_or(u64::MAX, |bytes| bytes << 2)
     }
 
     /// The value of entry `idx`, from 0 to 3, or `None` if the list has no such entry.
@@ -345,7 +381,7 @@ impl StatusListToken {
     /// A verifier must reject a receipt whose index is beyond the list (draft section 8.3).
     #[must_use]
     pub fn get(&self, idx: u64) -> Option<u8> {
-        read_entry(&self.list, BITS, idx)
+        read_entry(&self.bytes, BITS, idx)
     }
 }
 
@@ -407,7 +443,11 @@ fn compact(bytes: &[u8]) -> Result<StatusListToken, FormatError> {
     }
     let header = members(json::parse(&header))?;
     let kid = check_header(&header, Alg::Es256, None)?;
-    let claims = Claims::read(members(json::parse(&payload))?)?;
+    let claims = members(json::parse(&payload))?;
+    if claims.contains_key("sig_policy") {
+        return reject(StatusTokenReason::CompactPolicy);
+    }
+    let claims = Claims::read(claims)?;
     Ok(claims.into_token(
         TokenForm::Compact,
         vec![StatusSignature {
@@ -557,7 +597,7 @@ struct Claims {
     iat: u64,
     exp: u64,
     ttl: Option<u64>,
-    list: Vec<u8>,
+    compressed: Vec<u8>,
 }
 
 impl Claims {
@@ -592,12 +632,14 @@ impl Claims {
         let Some(Value::String(lst)) = status_list.remove("lst") else {
             return reject(StatusTokenReason::Lst);
         };
+        let compressed =
+            base64url::decode(&lst).or_else(|_| reject(StatusTokenReason::ListEncoding))?;
         Ok(Self {
             sub,
             iat,
             exp,
             ttl,
-            list: inflate(&lst)?,
+            compressed,
         })
     }
 
@@ -609,17 +651,16 @@ impl Claims {
             iat: self.iat,
             exp: self.exp,
             ttl: self.ttl,
-            list: self.list,
+            compressed: self.compressed,
         }
     }
 }
 
-fn inflate(lst: &str) -> Result<Vec<u8>, FormatError> {
-    if lst.is_empty() {
+fn inflate(compressed: &[u8]) -> Result<Vec<u8>, FormatError> {
+    if compressed.is_empty() {
         return reject(StatusTokenReason::ListEmpty);
     }
-    let compressed = base64url::decode(lst).or_else(|_| reject(StatusTokenReason::ListEncoding))?;
-    let [cmf, flg, ..] = compressed.as_slice() else {
+    let [cmf, flg, ..] = compressed else {
         return reject(StatusTokenReason::ListNotZlib);
     };
     if cmf & 0x0f != 8
