@@ -209,12 +209,26 @@ fn the_status_list_example_runs_as_written_and_prints_what_the_readme_says() {
         (5, "warn status_freshness W_STATUS_STALE"),
         (6, "skipped status W_STATUS_UNKNOWN"),
         (6, "result: indeterminate"),
-        (7, valid),
+        (
+            7,
+            "state: entry 184635 is valid, as of 2026-11-01T14:00:00Z (1793541600)",
+        ),
+        (7, "list: https://status.glemo.io/receipts/2026-11/07"),
         (7, "pass status_token"),
         (8, "fail status E_STATUS_INVALID"),
+        (
+            8,
+            "state: entry 184635 is invalid, as of 2026-11-01T14:00:00Z (1793541600)",
+        ),
         (9, "pass status_token"),
+        (9, "list: https://status.glemo.io/receipts/2026-11/07"),
+        (
+            9,
+            "state: no entry was read, because no --idx was given: only the token was checked",
+        ),
         (9, "result: valid"),
         (10, "skipped status W_STATUS_UNKNOWN"),
+        (10, "state: entry 184635 was not read"),
         (10, "result: indeterminate"),
     ];
     for (index, claim) in claims {
@@ -236,17 +250,9 @@ fn the_status_list_example_runs_as_written_and_prints_what_the_readme_says() {
         !runs[9]
             .stdout
             .lines()
-            .any(|line| line.starts_with("state:")),
-        "without --idx no entry is read, so no state is printed:\n{}",
+            .any(|line| line.starts_with("state: entry")),
+        "without --idx no entry is read:\n{}",
         runs[9].stdout
-    );
-    assert!(
-        runs[8]
-            .stdout
-            .lines()
-            .any(|line| line.starts_with("state: invalid, as of")),
-        "{}",
-        runs[8].stdout
     );
 }
 
@@ -270,6 +276,7 @@ fn the_status_list_section_says_what_a_list_proves_and_what_it_does_not() {
         "`--require-status`",
         "`--idx`",
         "checks only the token",
+        "`list:` line",
         "a newer list",
         "JWS General",
         "compact",
@@ -377,20 +384,27 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
     }
 }
 
+/// The `#[kani::proof]` attributes of every `kani.rs` under `dir`.
+fn harnesses(dir: &std::path::Path) -> usize {
+    let mut count = 0;
+    for entry in fs::read_dir(dir).expect("a directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            count += harnesses(&path);
+        } else if path.file_name().is_some_and(|name| name == "kani.rs") {
+            count += fs::read_to_string(&path)
+                .expect("a Kani file")
+                .matches("#[kani::proof")
+                .count();
+        }
+    }
+    count
+}
+
 #[test]
 fn the_readme_counts_the_kani_harnesses_that_the_sources_have() {
     let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
-    let mut proofs = 0;
-    for file in [
-        "crates/glemo-formats/src/kani.rs",
-        "crates/glemo-verify-core/src/sig/es256/kani.rs",
-        "crates/glemo-verify-core/src/sig/ed25519/kani.rs",
-    ] {
-        proofs += fs::read_to_string(root().join(file))
-            .expect("a Kani file")
-            .matches("#[kani::proof")
-            .count();
-    }
+    let proofs = harnesses(&root().join("crates"));
     assert_eq!(proofs, 21);
     assert!(
         readme.contains(&format!("has {proofs} harnesses")),

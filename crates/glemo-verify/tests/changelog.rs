@@ -267,8 +267,12 @@ fn the_changelog_replaces_the_lookup_of_a_status_key_by_issuer_and_lists_the_rul
         "`status_key(uri, kid)`",
         "`status_list_key(iss, kid)`",
         "`status_list_issuers[].uri_prefix`",
+        "one canonical spelling",
         "ends in a slash",
-        "query or a fragment",
+        "no query, no fragment and no percent sign",
+        "no empty, `.` or `..` path segment",
+        "a port only if it is not 443 and does not start with a zero",
+        "a host that is a DNS name",
         "a prefix of, or equal to, another",
         "one entry covers a list",
         "both signatures",
@@ -348,4 +352,29 @@ fn contributing_says_how_to_mutate_the_command_line_and_names_seven_fuzz_targets
         );
     }
     assert!(!contributing.contains("six fuzz targets"));
+}
+
+#[test]
+fn the_changelog_says_what_the_standalone_report_names_and_that_the_receipt_flags_need_a_list() {
+    let changelog = unreleased();
+    for needle in [
+        "carries the `status` object whenever its token is authentic",
+        "`uri` is the `sub` of the token",
+        "`idx` is the index that was asked for, or null",
+        "`as_of` is the `iat` of the list only when a state was read",
+        "a `list:` line",
+        "no entry was read",
+        "`--accept-suspended` and `--status-max-age` of `receipt` need `--status-list`",
+        "refuses a vector that holds both `input/status-list.json` and `input/status-list.jwt`",
+        "S-011 to S-023",
+    ] {
+        assert!(
+            changelog.contains(needle),
+            "the CHANGELOG does not say `{needle}`"
+        );
+    }
+    assert!(
+        !changelog.contains("reports the `sub` of the list and does not compare"),
+        "a stale sentence about the sub"
+    );
 }

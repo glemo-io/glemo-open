@@ -3757,7 +3757,16 @@ fn status_without_an_index_checks_only_the_token_and_reads_no_entry() {
         let report = json(&output);
         assert_eq!(report["result"], "valid", "{id}");
         assert_eq!(check_ids(&report), ["trust_bundle", "status_token"], "{id}");
-        assert!(report["status"].is_null(), "{id}: no entry is read");
+        assert_eq!(
+            report["status"],
+            serde_json::json!({
+                "state": "unknown",
+                "as_of": null,
+                "uri": "https://status.glemo.io/receipts/2026-11/07",
+                "idx": null,
+            }),
+            "{id}: the list is named and no entry is read"
+        );
         assert_eq!(
             output.stdout,
             status_core(&case, None, |_| {}).to_json().into_bytes(),
@@ -3814,7 +3823,16 @@ fn status_on_a_stale_list_warns_and_on_an_expired_list_reads_no_state() {
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     let report = json(&output);
     assert_eq!(report["result"], "indeterminate");
-    assert!(report["status"].is_null(), "an expired list gives no state");
+    assert_eq!(
+        report["status"],
+        serde_json::json!({
+            "state": "unknown",
+            "as_of": null,
+            "uri": "https://status.glemo.io/receipts/2026-11/07",
+            "idx": RECEIPT_IDX,
+        }),
+        "an expired list gives no state, and the report still names the list and the entry"
+    );
     assert_eq!(warned(&report), ["W_STATUS_STALE"]);
     assert_eq!(check_of(&report, "status")["code"], "W_STATUS_UNKNOWN");
     assert_eq!(
@@ -3828,7 +3846,12 @@ fn status_on_a_stale_list_warns_and_on_an_expired_list_reads_no_state() {
     assert_eq!(code(&output), 0, "the token alone is still a good token");
     let report = json(&output);
     assert_eq!(warned(&report), ["W_STATUS_STALE"]);
-    assert!(report["status"].is_null());
+    assert_eq!(report["status"]["state"], "unknown");
+    assert_eq!(
+        report["status"]["uri"],
+        "https://status.glemo.io/receipts/2026-11/07"
+    );
+    assert!(report["status"]["idx"].is_null());
 
     let output = run(status_with(&expired, Some(RECEIPT_IDX), &["--historical"]));
     assert_eq!(code(&output), 0, "{}", stderr(&output));
@@ -4228,7 +4251,8 @@ fn status_prints_text_quietly_or_as_an_error_on_a_warning_as_the_receipt_command
         "pass trust_bundle: the trust bundle is current\n\
          pass status_token: the status list token is signed by ES256 and ML-DSA-65 keys of a status list issuer\n\
          pass status: the entry reads VALID in the list issued at 1793541600: the state as of that date, not the state now\n\
-         state: valid, as of 2026-11-01T14:00:00Z (1793541600)\n\
+         list: https://status.glemo.io/receipts/2026-11/07\n\
+         state: entry 184635 is valid, as of 2026-11-01T14:00:00Z (1793541600)\n\
          result: valid\n"
     );
     let output = run(status_with(&case, None, &["--format", "text"]));
@@ -4236,8 +4260,10 @@ fn status_prints_text_quietly_or_as_an_error_on_a_warning_as_the_receipt_command
         stdout(&output),
         "pass trust_bundle: the trust bundle is current\n\
          pass status_token: the status list token is signed by ES256 and ML-DSA-65 keys of a status list issuer\n\
+         list: https://status.glemo.io/receipts/2026-11/07\n\
+         state: no entry was read, because no --idx was given: only the token was checked\n\
          result: valid\n",
-        "no entry was read, so no state is dated"
+        "no entry was read, and the output says so"
     );
     let revoked = Case::status("S-002");
     let output = run(status_with(
@@ -4248,8 +4274,7 @@ fn status_prints_text_quietly_or_as_an_error_on_a_warning_as_the_receipt_command
     assert_eq!(code(&output), 1);
     assert!(
         stdout(&output).ends_with(&format!(
-            "fail status E_STATUS_INVALID: the entry reads INVALID in the list issued at 1793541600\n{}\nresult: invalid\n",
-            state_line("invalid")
+            "fail status E_STATUS_INVALID: the entry reads INVALID in the list issued at 1793541600\nlist: https://status.glemo.io/receipts/2026-11/07\nstate: entry 184635 is invalid, as of {LIST_DATE}\nresult: invalid\n"
         )),
         "{}",
         stdout(&output)
@@ -4438,4 +4463,165 @@ fn the_help_of_receipt_says_that_a_status_list_is_verified_and_what_the_new_flag
         strict.contains("without"),
         "a list removes W_STATUS_UNKNOWN: {strict}"
     );
+}
+
+fn lines_of(output: &Output) -> Vec<String> {
+    stdout(output).lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_text_of_status_names_the_list_and_the_entry_it_read_and_says_when_none_was_read() {
+    let alone = |case: &Case, idx: Option<u64>, extra: &[&str]| {
+        let mut flags = vec!["--format", "text"];
+        flags.extend(extra);
+        run(status_with(case, idx, &flags))
+    };
+    let tail = |output: &Output| -> Vec<String> {
+        let lines = lines_of(output);
+        lines[lines.len() - 3..].to_vec()
+    };
+
+    let other = Case::status("S-008");
+    let output = alone(&other, Some(RECEIPT_IDX), &[]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        tail(&output),
+        [
+            "list: https://status.glemo.io/receipts/2026-11/08".to_owned(),
+            format!("state: entry {RECEIPT_IDX} is valid, as of {LIST_DATE}"),
+            "result: valid".to_owned(),
+        ],
+        "the list of another receipt is named, so it cannot pass for the list of this one"
+    );
+
+    let revoked = Case::status("S-002");
+    let output = alone(&revoked, None, &[]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        tail(&output),
+        [
+            "list: https://status.glemo.io/receipts/2026-11/07".to_owned(),
+            "state: no entry was read, because no --idx was given: only the token was checked"
+                .to_owned(),
+            "result: valid".to_owned(),
+        ],
+        "a list that marks entries INVALID, checked without an index"
+    );
+
+    let expired = Case::status("S-007");
+    let output = alone(&expired, None, &[]);
+    assert_eq!(code(&output), 0);
+    assert_eq!(
+        tail(&output)[1],
+        "state: no entry was read, because no --idx was given: only the token was checked"
+    );
+    let output = alone(&expired, Some(RECEIPT_IDX), &[]);
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(
+        tail(&output),
+        [
+            "list: https://status.glemo.io/receipts/2026-11/07".to_owned(),
+            format!("state: entry {RECEIPT_IDX} was not read"),
+            "result: indeterminate".to_owned(),
+        ]
+    );
+
+    for (id, idx, name) in [
+        ("S-003", RECEIPT_IDX, "suspended"),
+        ("S-005", RECEIPT_IDX, "consumed"),
+        ("S-001", 1, "suspended"),
+    ] {
+        let case = Case::status(id);
+        let output = alone(&case, Some(idx), &[]);
+        assert_eq!(
+            lines_of(&output)[lines_of(&output).len() - 2],
+            format!("state: entry {idx} is {name}, as of {LIST_DATE}"),
+            "{id}"
+        );
+    }
+    let case = Case::status("S-009");
+    let output = alone(&case, Some(RECEIPT_IDX), &[]);
+    assert!(
+        lines_of(&output).contains(&"list: https://status.glemo.io/receipts/2026-11/07".to_owned())
+    );
+
+    let case = Case::status("S-001");
+    let flipped = tampered(&case, "text-flipped", |token| {
+        let signature = token["signatures"][0]["signature"]
+            .as_str()
+            .expect("a signature")
+            .to_owned();
+        let first = if signature.starts_with('A') { 'B' } else { 'A' };
+        token["signatures"][0]["signature"] = format!("{first}{}", &signature[1..]).into();
+    });
+    let mut args = with_list(&case, &flipped);
+    args.extend(["--format", "text"].map(OsString::from));
+    let output = run(&args);
+    assert_eq!(code(&output), 1);
+    let lines = lines_of(&output);
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.starts_with("list:") && !line.starts_with("state:")),
+        "a token that is not authentic names no list and no state: {lines:?}"
+    );
+    assert_eq!(lines.last().map(String::as_str), Some("result: invalid"));
+    assert!(
+        lines.iter().any(|line| line
+            .starts_with("fail status_token E_STATUS_TOKEN: signature 0 (ES256) does not verify")),
+        "{lines:?}"
+    );
+
+    for id in ["S-001", "S-002", "S-006", "S-007", "S-008", "S-009"] {
+        let case = Case::status(id);
+        for idx in [None, Some(RECEIPT_IDX)] {
+            let text = stdout(&alone(&case, idx, &[]));
+            for claim in [
+                "currently",
+                "at present",
+                "still valid",
+                "not revoked",
+                "valid now",
+            ] {
+                assert!(!text.contains(claim), "{id}: `{claim}` in {text}");
+            }
+            assert!(
+                text.lines()
+                    .filter(|line| line.starts_with("list:") || line.starts_with("state:"))
+                    .all(|line| !line.contains("now")),
+                "{id}: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_receipt_flags_that_act_on_a_status_list_need_one() {
+    let case = Case::vector("R-001");
+    for (flag, args) in [
+        ("--accept-suspended", vec!["--accept-suspended"]),
+        ("--status-max-age", vec!["--status-max-age", "60"]),
+        ("both", vec!["--accept-suspended", "--status-max-age", "60"]),
+    ] {
+        let output = run(with(&case, &args));
+        assert_eq!(code(&output), 64, "{flag}: {}", stderr(&output));
+        assert!(output.stdout.is_empty(), "{flag}");
+        assert!(
+            stderr(&output).contains("--status-list"),
+            "{flag}: {}",
+            stderr(&output)
+        );
+    }
+    let listed = Case::status("S-003");
+    for args in [vec!["--accept-suspended"], vec!["--status-max-age", "60"]] {
+        assert_ne!(code(&run(with(&listed, &args))), 64, "{args:?}");
+    }
+    let help = stdout(&run(["receipt", "--help"]));
+    for flag in ["--accept-suspended", "--status-max-age"] {
+        let line = help
+            .lines()
+            .find(|line| line.trim_start().starts_with(flag))
+            .expect("the flag");
+        assert!(line.contains("needs --status-list"), "{line}");
+    }
 }
