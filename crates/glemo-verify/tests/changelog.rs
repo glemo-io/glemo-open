@@ -482,3 +482,21 @@ fn the_changelog_names_every_public_item_of_the_status_list_module() {
         );
     }
 }
+
+#[test]
+fn the_changelog_gives_the_last_mutation_run_without_claiming_more_than_it_covered() {
+    let changelog = unreleased();
+    for needle in [
+        "1,097 mutants in all",
+        "708 in `glemo-formats` and `glemo-verify-core` (540 caught, 168 unviable, 0 missed, 0 timeouts)",
+        "195 in `glemo-verify` (179 caught, 13 unviable, 2 timeouts, 1 missed and now caught by a test)",
+        "194 in `glemo-vectors` (162 caught, 32 unviable, 0 missed)",
+        "not test code, `kani.rs`, `build.rs` or the tables of variants",
+    ] {
+        assert!(
+            changelog.contains(needle),
+            "the CHANGELOG does not say `{needle}`"
+        );
+    }
+    assert!(!changelog.contains("no survivor"));
+}

@@ -617,3 +617,48 @@ fn the_readme_and_the_changelog_say_which_mutation_run_predates_step_9_and_give_
         }
     }
 }
+
+#[test]
+fn the_readme_gives_the_last_mutation_run_and_claims_no_more_than_it_covered() {
+    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let mutation = readme
+        .lines()
+        .find(|line| line.starts_with("- **Mutation testing.**"))
+        .expect("the mutation paragraph");
+    let (formats, cli, emitter) = (708_u64, 195_u64, 194_u64);
+    assert_eq!(formats + cli + emitter, 1097);
+    assert_eq!(540 + 168, formats);
+    assert_eq!(179 + 13 + 2 + 1, cli);
+    assert_eq!(162 + 32, emitter);
+    for needle in [
+        "cargo-mutants 27.1.0",
+        "1,097 mutants in all",
+        "708 in 10 files of `glemo-formats` and `glemo-verify-core`",
+        "(540 caught, 168 unviable, 0 missed, 0 timeouts)",
+        "195 in 7 files of the command line crate `glemo-verify`",
+        "(179 caught, 13 unviable, 2 timeouts and 1 missed, `receipt.rs`: the notice of `--reexecute` under `--quiet`, one survivor, now caught by a test)",
+        "194 in 6 files of the emitter `glemo-vectors` (162 caught, 32 unviable, 0 missed)",
+        "both in the name matcher of `vectors run`",
+        "The 22 mutants listed as equivalent are left out of the run by the configuration and are not among these figures",
+        "did not cover test code, `kani.rs`, `build.rs` or the tables of variants",
+        "The weekly run covers `glemo-formats` and `glemo-verify-core` only",
+        "which change tests, documentation and the text of messages only",
+        "1374 mutants",
+        "391 mutants",
+    ] {
+        assert!(
+            mutation.contains(needle),
+            "the mutation paragraph does not say `{needle}`"
+        );
+    }
+    for stale in [
+        "The command line crate, `glemo-verify`, is not in that run",
+        "every mutant of the workspace",
+        "no survivor",
+    ] {
+        assert!(
+            !mutation.contains(stale),
+            "the paragraph still says `{stale}`"
+        );
+    }
+}
