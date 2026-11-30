@@ -2526,8 +2526,9 @@ fn vectors_run_applies_the_expected_audience_and_nonce_and_still_refuses_unknown
     assert!(shown.ends_with("9 passed, 4 failed\n"), "{shown}");
 }
 
-/// What section 6.6 of the profile and the rules of this corpus give each vector of TV-S: the exit code, the result, the first fatal code, the warning
-/// codes that the report carries besides `W_STATUS_UNKNOWN` and `W_INCLUSION_UNKNOWN`, and the state it reads.
+/// What section 6.6 of the profile and the rules of this corpus give each vector of TV-S: the exit code, the result,
+/// the first fatal code, the warning codes that the report carries besides `W_STATUS_UNKNOWN` and
+/// `W_INCLUSION_UNKNOWN`, and the state it reads.
 type Status<'a> = (
     &'a str,
     i32,
