@@ -12,6 +12,7 @@ mod corpus;
 mod input;
 mod output;
 mod receipt;
+mod status;
 mod trust;
 mod vectors;
 

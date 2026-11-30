@@ -1,8 +1,8 @@
 //! The `receipt` command: reads the files named on the command line and hands them to the verification core.
 
-use crate::cli::{Format, ReceiptArgs};
+use crate::cli::ReceiptArgs;
 use crate::input;
-use crate::output::{self, Failure, INVALID};
+use crate::output::{self, Failure};
 use crate::trust;
 use glemo_formats::envelope::Envelope;
 use glemo_formats::json::{self, Value};
@@ -152,6 +152,8 @@ pub(crate) fn run(args: &ReceiptArgs) -> Result<u8, Failure> {
     options.require_inclusion = args.require_inclusion;
     options.require_witnessed = args.require_witnessed;
     options.require_status = args.require_status;
+    options.accept_suspended = args.accept_suspended;
+    options.status_max_age = args.status_max_age;
     options.expected_aud.clone_from(&args.aud);
     options.expected_nonce.clone_from(&args.nonce);
 
@@ -163,18 +165,5 @@ pub(crate) fn run(args: &ReceiptArgs) -> Result<u8, Failure> {
         );
     }
     let report = verify(&receipt, &bundle, &extras, &options);
-    if !args.quiet {
-        match args.format {
-            Format::Json => output::print(report.to_json().as_bytes())?,
-            Format::Text => output::print(output::text(&report).as_bytes())?,
-        }
-    }
-    let code = report.exit_code();
-    Ok(
-        if code == 0 && args.warnings_as_errors && !report.warnings().is_empty() {
-            INVALID
-        } else {
-            code
-        },
-    )
+    output::finish(&report, args.format, args.quiet, args.warnings_as_errors)
 }
