@@ -1124,6 +1124,43 @@ fn a_misplaced_kb_jwt_is_recorded_beside_a_well_placed_one_and_leaves_it_readabl
 }
 
 #[test]
+fn a_misplaced_kb_jwt_in_any_set_of_places_is_recorded() {
+    const KB_JWT: &str = "\"kb_jwt\":\"k\"";
+    let places = [
+        "top level",
+        "entry 0",
+        "entry 1",
+        "entry 2",
+        "header 1",
+        "header 2",
+    ];
+    for set in 1_u32..(1 << places.len()) {
+        let at = |bit: usize| set & (1 << bit) != 0;
+        let signatures: Vec<Sig> = [es256(), ml_dsa(), es256()]
+            .iter()
+            .enumerate()
+            .map(|(index, protected)| {
+                let mut entry = sig(protected);
+                if at(1 + index) {
+                    entry = entry.with_member(KB_JWT);
+                }
+                if index > 0 && at(3 + index) {
+                    entry = entry.with_header(&format!("{{{KB_JWT}}}"));
+                }
+                entry
+            })
+            .collect();
+        let mut text = envelope_text(CLAIMS, &signatures);
+        if at(0) {
+            text = format!("{},{KB_JWT}}}", text.strip_suffix('}').expect("an object"));
+        }
+        let envelope = parse(&text).unwrap_or_else(|error| panic!("{set:#b}: {error:?}"));
+        assert!(envelope.kb_jwt_misplaced(), "{set:#b}");
+        assert_eq!(envelope.unprotected().kb_jwt(), None, "{set:#b}");
+    }
+}
+
+#[test]
 fn a_kb_jwt_in_a_protected_header_is_ignored() {
     for value in EVERY_TYPE {
         for index in [0, 1] {
