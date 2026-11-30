@@ -16,6 +16,7 @@ use glemo_verify_core::{
     Check, CheckStatus, Inputs, Report, Result3, StatusState, VerifyOptions, verify_receipt,
     verify_status_list_token,
 };
+use miniz_oxide::deflate::compress_to_vec_zlib;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
@@ -1621,4 +1622,77 @@ fn a_receipt_checked_at_the_end_of_the_clock_in_historical_mode_does_not_panic()
         let report = bed.run(&token, &opts);
         assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
     }
+}
+
+#[test]
+fn the_es256_half_of_a_dual_token_presented_as_a_compact_token_is_refused() {
+    let bed = Bed::new();
+    let general = bed.general(&bed.token(VALID));
+    let object: Value = serde_json::from_slice(&general).expect("a token");
+    let rewrapped = format!(
+        "{}.{}.{}",
+        object["signatures"][0]["protected"]
+            .as_str()
+            .expect("protected"),
+        object["payload"].as_str().expect("payload"),
+        object["signatures"][0]["signature"]
+            .as_str()
+            .expect("signature"),
+    )
+    .into_bytes();
+    let report = bed.run(&rewrapped, &options());
+    assert_rejected(&report, "declares a signature policy");
+    assert!(
+        !ids(&report).contains(&"status"),
+        "no state is read from a downgraded token"
+    );
+    let alone = bed.alone(&rewrapped, Some(IDX), &options());
+    assert_rejected_alone(&alone, "declares a signature policy");
+    let genuine = bed.run(&bed.compact(&bed.token(VALID)), &options());
+    assert_eq!(genuine.warnings()[0], Code::StatusClassicalOnly);
+}
+
+#[test]
+fn the_list_is_inflated_only_after_every_signature_has_verified() {
+    let bed = Bed::new();
+    let bomb = b64(&compress_to_vec_zlib(&vec![0_u8; 4 << 20], 9));
+    let token = bed.token(VALID).raw_list(&bomb);
+    let general = bed.general(&token);
+    let compact = bed.compact(&token);
+    for bytes in [&general, &compact] {
+        let report = bed.run(bytes, &options());
+        assert_rejected(&report, "not a well-formed status list");
+        assert!(
+            report
+                .checks
+                .last()
+                .expect("checks")
+                .detail
+                .contains("1 MiB")
+        );
+    }
+    let stranger = Signer::es256("stranger/status");
+    for (bytes, cause) in [
+        (corrupt(&general, 0), NOT_VERIFY_0),
+        (corrupt(&general, 1), NOT_VERIFY_1),
+        (corrupt(&compact, 0), NOT_VERIFY_0),
+        (token.compact(&stranger), NO_KEY),
+    ] {
+        for report in [
+            bed.run(&bytes, &options()),
+            bed.alone(&bytes, Some(IDX), &options()),
+        ] {
+            assert_rejected_alone(&report, cause);
+            let detail = &report.checks.last().expect("checks").detail;
+            assert!(
+                !detail.contains("well-formed status list") && !detail.contains("1 MiB"),
+                "the signature is what fails: {detail}"
+            );
+        }
+    }
+    let revoked = Bed::with_bundle(|payload| {
+        payload["status_list_issuers"][0]["keys"][1]["revoked_at"] = LIST_IAT.into();
+    });
+    let report = revoked.run(&revoked.general(&token), &options());
+    assert_rejected_alone(&report, "signature 1: the key is revoked");
 }

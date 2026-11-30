@@ -18,6 +18,7 @@ pub(crate) struct Token {
     pub(crate) ttl: Option<u64>,
     pub(crate) entries: u64,
     pub(crate) set: Vec<(u64, u8)>,
+    pub(crate) raw_list: Option<String>,
 }
 
 /// A protected header and the key that signs under it: tests forge headers by setting the three independently.
@@ -60,6 +61,7 @@ impl Token {
             ttl: None,
             entries: ENTRIES,
             set: Vec::new(),
+            raw_list: None,
         }
     }
 
@@ -88,6 +90,12 @@ impl Token {
         self
     }
 
+    /// The text of `lst`, as it is, in place of the list that `with` describes.
+    pub(crate) fn raw_list(mut self, lst: &str) -> Self {
+        self.raw_list = Some(lst.to_owned());
+        self
+    }
+
     pub(crate) fn with(mut self, idx: u64, value: u8) -> Self {
         self.set.push((idx, value));
         self
@@ -111,7 +119,7 @@ impl Token {
             "sub": self.sub,
             "iat": self.iat,
             "exp": self.exp,
-            "status_list": {"bits": 2, "lst": self.lst()}
+            "status_list": {"bits": 2, "lst": self.raw_list.clone().unwrap_or_else(|| self.lst())}
         });
         if let Some(ttl) = self.ttl {
             claims["ttl"] = ttl.into();
