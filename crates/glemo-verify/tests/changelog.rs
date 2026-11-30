@@ -376,8 +376,7 @@ fn the_changelog_says_what_the_standalone_report_names_and_that_the_receipt_flag
     for needle in [
         "and the check `status` only when an index is given",
         "S-024 to S-026",
-        "`status/mandates/es256`",
-        "`status/mandates/ml-dsa-65`",
+        "two public key seeds",
         "a second status list issuer",
         "`vectors/keys/seeds.json`",
     ] {
