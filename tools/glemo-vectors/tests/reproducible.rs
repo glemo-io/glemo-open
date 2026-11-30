@@ -2334,7 +2334,10 @@ fn s_020_s_021_differ_from_s_001_in_the_list_and_the_dates_they_name() {
 fn the_readme_of_tv_s_says_which_vector_catches_which_defect() {
     let readme = String::from_utf8_lossy(&generated().files()["TV-S/README.md"]).into_owned();
     for (defect, vectors) in [
-        ("does not verify the ES256 signature of the token", "S-011, S-014"),
+        (
+            "does not verify the ES256 signature of the token",
+            "S-011, S-014",
+        ),
         (
             "does not verify the ML-DSA-65 signature of the token",
             "S-012",
