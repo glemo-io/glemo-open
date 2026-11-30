@@ -456,8 +456,8 @@ pub struct StatusListIssuer {
     pub iss: String,
     /// The URI that every list it issues starts with: an https URI that ends in a slash and has no query or fragment,
     /// and that is not a prefix of, or equal to, the `uri_prefix` of another entry, so that one entry covers a list. It
-    /// is in one spelling: no percent-encoded octet, no empty, `.` or `..` path segment, and no port 443 or port with a
-    /// leading zero.
+    /// is in one spelling: no percent-encoded octet, a host named by a DNS name whose last label does not begin with a
+    /// digit (never an address), no empty, `.` or `..` path segment, and no port 443 or port with a leading zero.
     pub uri_prefix: String,
     /// The keys that sign its status list tokens.
     pub keys: Vec<Key>,
@@ -973,14 +973,25 @@ fn unique(names: &mut BTreeSet<String>, name: &str, at: &str) -> Result<(), Bund
 /// Why a `uri_prefix` that is an https URI is not in its one canonical spelling, if it is not.
 ///
 /// Two spellings of one resource must not both be accepted, or two entries could name the same lists with prefixes
-/// that never overlap as strings: no percent-encoded octet, no empty, `.` or `..` path segment, and a port that is
-/// neither the default 443 nor written with a leading zero.
+/// that never overlap as strings: no percent-encoded octet, a host whose last label does not begin with a digit (URL
+/// parsers read such a host as an IPv4 address, which has many spellings), no empty, `.` or `..` path segment, and a
+/// port that is neither the default 443 nor written with a leading zero.
 fn spelling(prefix: &str) -> Option<&'static str> {
     if prefix.contains('%') {
         return Some("must not contain a percent-encoded octet");
     }
     let rest = prefix.strip_prefix("https://").unwrap_or(prefix);
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host);
+    if host
+        .rsplit('.')
+        .next()
+        .is_some_and(|label| label.starts_with(|first: char| first.is_ascii_digit()))
+    {
+        return Some("must name a host by a DNS name, not by an address");
+    }
     if authority
         .rsplit_once(':')
         .is_some_and(|(_, port)| port == "443" || port.starts_with('0'))

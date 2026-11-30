@@ -33,7 +33,7 @@ by a test of `glemo-vectors`. On the command line, `--test-package` and `--test-
   The accumulator is shifted left by four bits first, so its low four bits are zero and `|` equals `^` for a digit
   below 16.
 
-- `crates/glemo-formats/src/trust_bundle.rs:1002:54: replace == with != in root_keys`
+- `crates/glemo-formats/src/trust_bundle.rs:1086:54: replace == with != in root_keys`
 
   `root_alg` admits only ES256 and ML-DSA-65, so "some key is not ES256" and "some key is not ML-DSA-65" hold together
   exactly when both algorithms are present.

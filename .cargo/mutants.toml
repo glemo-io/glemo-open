@@ -4,7 +4,7 @@ exclude_re = [
     "^crates/glemo-formats/src/header\\.rs:175:36: replace match guard UNDERSTOOD_CRIT\\.contains\\(&name\\.as_str\\(\\)\\) with false in understood$",
     "^crates/glemo-formats/src/json\\.rs:410:21: delete match arm 0xdc00\\.\\.= 0xdfff in Parser<'_>::escape$",
     "^crates/glemo-formats/src/json\\.rs:427:32: replace \\| with \\^ in Parser<'_>::hex4$",
-    "^crates/glemo-formats/src/trust_bundle\\.rs:1002:54: replace == with != in root_keys$",
+    "^crates/glemo-formats/src/trust_bundle\\.rs:1086:54: replace == with != in root_keys$",
     "^crates/glemo-formats/src/claims/ctx\\.rs:63:9: delete match arm Code::Parse \\| Code::Canon in rank$",
     "^crates/glemo-formats/src/claims/ctx\\.rs:64:9: delete match arm Code::ProfileUnsupported in rank$",
     "^crates/glemo-verify-core/src/sig/ed25519\\.rs:98:24: replace \\| with \\^ in sub_raw$",
