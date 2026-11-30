@@ -919,7 +919,7 @@ fn the_seed_script_seeds_the_status_list_target_with_every_token_of_tv_s() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/TV-S");
     let mut compact = 0;
     let mut tokens = BTreeSet::new();
-    for number in 1..=10 {
+    for number in 1..=23 {
         let input = root.join(format!("S-{number:03}/input"));
         let token = fs::read(input.join("status-list.json"))
             .or_else(|_| fs::read(input.join("status-list.jwt")))
@@ -928,23 +928,27 @@ fn the_seed_script_seeds_the_status_list_target_with_every_token_of_tv_s() {
         let parsed = StatusListToken::parse(&token);
         if let Ok(parsed) = &parsed {
             compact += usize::from(parsed.form() == TokenForm::Compact);
-            assert_eq!(parsed.inflate().expect("a list").entries(), 262_144);
+            let entries = if number == 20 { 131_072 } else { 262_144 };
+            assert_eq!(parsed.inflate().expect("a list").entries(), entries);
         }
         tokens.insert(token);
     }
     assert_eq!(
         tokens.len(),
-        7,
-        "S-006 and S-007 reuse the list of S-001 and S-004 the list of S-003"
+        13,
+        "ten vectors reuse the token of another: S-004, S-006, S-007, S-014, S-015, S-016, S-018, S-019, S-022, S-023"
     );
-    assert_eq!(compact, 1, "one compact token parses: S-009");
+    assert_eq!(
+        compact, 1,
+        "one compact token parses: S-009, and S-017 does not"
+    );
     let refused = tokens
         .iter()
         .filter(|token| StatusListToken::parse(token).is_err())
         .count();
     assert_eq!(
-        refused, 1,
-        "S-010 is refused by the parser: its bits are not 2"
+        refused, 2,
+        "S-010 is refused by the parser, its bits are not 2, and so is S-017, a compact token that declares a policy"
     );
 }
 

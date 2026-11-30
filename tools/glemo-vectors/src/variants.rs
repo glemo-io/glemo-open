@@ -2252,3 +2252,208 @@ fn the_compact_token_of_s_009_is_accepted_with_a_warning_and_each_change_to_it_i
     let report = verify_status("S-009", &flipped, |_| {});
     failed_at(&report, "status_token", Code::StatusToken);
 }
+
+#[test]
+fn the_nearest_passing_input_of_s_011_to_s_014_and_s_017_is_s_001_and_each_fails_on_the_one_thing_it_names()
+ {
+    let good = status_list_of(STATUS_ID);
+    for id in ["S-011", "S-012", "S-013", "S-014", "S-017"] {
+        let report = verify_status(id, &good, |_| {});
+        if id == "S-014" {
+            failed_at(&report, "status_token", Code::StatusToken);
+            assert_eq!(status_list_of(id), good, "the token is S-001's");
+            continue;
+        }
+        assert_eq!(report.result, Result3::Valid, "{id}: {:?}", report.checks);
+        let report = verify_status(id, &status_list_of(id), |_| {});
+        failed_at(&report, "status_token", Code::StatusToken);
+        assert!(report.status.is_none(), "{id}");
+    }
+    assert_ne!(
+        status_vector_file("S-014", "input/trust.json"),
+        status_vector_file(STATUS_ID, "input/trust.json"),
+        "the bundle is the one thing that differs"
+    );
+}
+
+#[test]
+fn accept_suspended_accepts_only_a_suspension_and_a_compact_token_with_a_policy_is_never_accepted()
+{
+    for (id, code) in [
+        ("S-015", Code::StatusInvalid),
+        ("S-016", Code::StatusConsumed),
+    ] {
+        let list = status_list_of(id);
+        let report = verify_status(id, &list, |_| {});
+        failed_at(&report, "status", code);
+        let report = verify_status(id, &list, |options| options.accept_suspended = false);
+        failed_at(&report, "status", code);
+        let good = verify_status(id, &status_list_of(STATUS_ID), |_| {});
+        assert_eq!(good.result, Result3::Valid, "{id}");
+    }
+    let list = status_list_of("S-017");
+    let text = String::from_utf8(list).expect("text");
+    let parts: Vec<&str> = text.split('.').collect();
+    let mut claims = status_claims_of(text.as_bytes());
+    claims.as_object_mut().expect("claims").remove("sig_policy");
+    let input = format!("{}.{}", parts[0], b64(&crate::bundle::canonical(&claims)));
+    let signature = Signer::es256("status/es256").sign(input.as_bytes());
+    let without = format!("{input}.{}", b64(&signature)).into_bytes();
+    let report = verify_status("S-017", &without, |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    assert_eq!(
+        warnings(&report),
+        vec![("status_token", Code::StatusClassicalOnly)]
+    );
+}
+
+#[test]
+fn status_max_age_of_s_018_makes_the_list_stale_below_its_age_and_not_at_or_above_it() {
+    let list = status_list_of("S-018");
+    assert_eq!(list, status_list_of(STATUS_ID));
+    let report = verify_status("S-018", &list, |_| {});
+    assert_eq!(
+        warnings(&report),
+        vec![("status_freshness", Code::StatusStale)]
+    );
+    assert_eq!(report.result, Result3::Valid);
+    assert!(report.status.is_some());
+    for (limit, stale) in [
+        (None, false),
+        (Some(1_799), true),
+        (Some(1_800), false),
+        (Some(899), true),
+    ] {
+        let report = verify_status("S-018", &list, |options| options.status_max_age = limit);
+        assert_eq!(warnings(&report).is_empty(), !stale, "{limit:?}");
+    }
+}
+
+#[test]
+fn an_expired_list_that_reads_invalid_fails_in_both_modes_and_one_that_reads_valid_is_read_only_in_historical_mode()
+ {
+    let invalid = status_list_of("S-019");
+    assert_eq!(invalid, status_list_of("S-002"));
+    let report = verify_status("S-019", &invalid, |_| {});
+    failed_at(&report, "status", Code::StatusInvalid);
+    assert!(warnings(&report).contains(&("status_freshness", Code::StatusStale)));
+    let report = verify_status("S-019", &invalid, |options| options.historical = true);
+    failed_at(&report, "status", Code::StatusInvalid);
+    let good = status_list_of(STATUS_ID);
+    let report = verify_status("S-019", &good, |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    assert!(
+        report
+            .status
+            .as_ref()
+            .is_some_and(|status| status.as_of.is_none())
+    );
+    let report = verify_status("S-022", &good, |options| options.historical = false);
+    assert!(
+        report
+            .status
+            .as_ref()
+            .is_some_and(|status| status.as_of.is_none())
+    );
+    let report = verify_status("S-022", &good, |_| {});
+    assert!(
+        report
+            .status
+            .as_ref()
+            .is_some_and(|status| status.as_of == Some(1_793_541_600))
+    );
+    assert_eq!(
+        warnings(&report),
+        vec![("status_freshness", Code::StatusStale)]
+    );
+    let report = verify_status("S-022", &good, |options| options.now = 1_793_628_000 + 300);
+    assert!(
+        warnings(&report).is_empty(),
+        "within the skew of exp the list has not expired"
+    );
+}
+
+#[test]
+fn an_index_is_beyond_the_list_exactly_when_it_is_the_number_of_entries_or_more() {
+    let good = status_list_of(STATUS_ID);
+    assert_eq!(
+        verify_status("S-020", &good, |_| {}).result,
+        Result3::Valid,
+        "the receipt is inside the list of S-001"
+    );
+    let short = verify_status("S-020", &status_list_of("S-020"), |_| {});
+    failed_at(&short, "status_token", Code::StatusToken);
+    for (entries, inside) in [(184_635_usize, false), (184_636, true)] {
+        let lst = b64(&miniz_oxide::deflate::compress_to_vec_zlib(
+            &vec![0_u8; entries.div_ceil(4)],
+            6,
+        ));
+        let token = resigned(&good, |claims| {
+            claims["status_list"]["lst"] = lst.clone().into();
+        });
+        let report = verify_status("S-020", &token, |_| {});
+        if inside {
+            assert_eq!(
+                report.result,
+                Result3::Valid,
+                "{entries}: {:?}",
+                report.checks
+            );
+        } else {
+            failed_at(&report, "status_token", Code::StatusToken);
+        }
+    }
+}
+
+#[test]
+fn a_list_is_older_than_the_receipt_only_beyond_the_skew_and_from_the_future_only_beyond_the_skew()
+{
+    let older = status_list_of("S-021");
+    let report = verify_status("S-021", &older, |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    let status = report
+        .status
+        .as_ref()
+        .expect("the receipt and the list it names");
+    assert_eq!(status.state, glemo_verify_core::StatusState::Unknown);
+    assert_eq!(status.as_of, None);
+    let receipt_iat = IAT;
+    for (iat, read) in [(receipt_iat - 301, false), (receipt_iat - 300, true)] {
+        let token = resigned(&older, |claims| {
+            claims["iat"] = iat.into();
+            claims["exp"] = (iat + 86_400).into();
+        });
+        let report = verify_status("S-021", &token, |_| {});
+        if read {
+            failed_at(&report, "status", Code::StatusInvalid);
+        } else {
+            assert_eq!(report.result, Result3::Valid, "{iat}");
+            assert!(
+                report
+                    .status
+                    .as_ref()
+                    .is_some_and(|status| status.as_of.is_none()),
+                "{iat}"
+            );
+        }
+    }
+    let good = status_list_of(STATUS_ID);
+    let now = status_options("S-023").now;
+    for (iat, accepted) in [(now + 300, true), (now + 301, false)] {
+        let token = resigned(&good, |claims| {
+            claims["iat"] = iat.into();
+            claims["exp"] = (iat + 86_400).into();
+        });
+        let report = verify_status("S-023", &token, |_| {});
+        if accepted {
+            assert_eq!(report.result, Result3::Valid, "{iat}: {:?}", report.checks);
+        } else {
+            failed_at(&report, "status_token", Code::StatusToken);
+        }
+    }
+    failed_at(
+        &verify_status("S-023", &good, |_| {}),
+        "status_token",
+        Code::StatusToken,
+    );
+}

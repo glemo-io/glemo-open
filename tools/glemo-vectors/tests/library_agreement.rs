@@ -624,9 +624,36 @@ fn r_020_is_the_authorization_fixture_without_its_mandate() {
     assert_eq!(claims("R-020"), fixture);
 }
 
-/// Step 10 walked with the status list parser, the key lookup of the trust bundle and the signature backends, collecting
-/// every fatal check; `unknown` is set when no state is read, because the list has expired.
+/// One way in which a verifier written elsewhere can be wrong in step 10, which the walk below can be told to have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Defect {
+    SkipsEs256,
+    SkipsMlDsa65,
+    TakesAnyKeyOfTheBundle,
+    IgnoresRevokedAt,
+    AcceptSuspendedAcceptsEverything,
+    AcceptsAPolicyInACompactToken,
+    IgnoresStatusMaxAge,
+    TakesAnExpiredListForNoInformation,
+    ReadsAnIndexBeyondTheListAsValid,
+    ReadsAListOlderThanTheReceipt,
+    IgnoresHistoricalMode,
+    AcceptsAListFromTheFuture,
+}
+
+/// What the walk finds: the fatal codes, the warnings, and whether no state was read.
+type Outcome = (Vec<String>, BTreeSet<String>, bool);
+
+/// Step 10 walked with the status list parser, the key lookup of the trust bundle and the signature backends,
+/// collecting every fatal check, with `defect` as the one thing the walker gets wrong; `unknown` is set when no state
+/// is read.
 fn status_run(id: &str) -> (Run, bool) {
+    let (run, unknown) = status_walk(id, None);
+    (run, unknown)
+}
+
+#[allow(clippy::too_many_lines)]
+fn status_walk(id: &str, defect: Option<Defect>) -> (Run, bool) {
     use glemo_formats::status_list::{StatusListToken, TokenForm};
     let mut run = Run::default();
     let path = |name: &str| {
@@ -640,6 +667,8 @@ fn status_run(id: &str) -> (Run, bool) {
     let now = options["now"].as_u64().expect("now");
     let skew = options["max_skew"].as_u64().expect("max_skew");
     let accept_suspended = options["accept_suspended"].as_bool().unwrap_or(false);
+    let historical = options["historical"].as_bool().unwrap_or(false)
+        && defect != Some(Defect::IgnoresHistoricalMode);
     let max_age = options["status_max_age"].as_u64();
     let pin: [u8; 32] = decode(std::str::from_utf8(path("pin").expect("a pin")).expect("text"))
         .try_into()
@@ -657,58 +686,120 @@ fn status_run(id: &str) -> (Run, bool) {
     let idx = claims["status"]["status_list"]["idx"]
         .as_u64()
         .expect("an idx");
+    let receipt_iat = claims["iat"].as_u64().expect("an iat");
     let bytes = path("status-list.json")
         .or_else(|| path("status-list.jwt"))
         .expect("a status list token");
 
-    let Ok(token) = StatusListToken::parse(bytes) else {
-        run.fail("E_STATUS_TOKEN");
-        return (run, false);
+    let mut signing_input: Option<Vec<u8>> = None;
+    let token = match StatusListToken::parse(bytes) {
+        Ok(token) => token,
+        Err(_)
+            if defect == Some(Defect::AcceptsAPolicyInACompactToken)
+                && bytes.first() != Some(&b'{') =>
+        {
+            let text = std::str::from_utf8(bytes).expect("text");
+            let parts: Vec<&str> = text.split('.').collect();
+            let mut payload: Value = serde_json::from_slice(&decode(parts[1])).expect("claims");
+            payload
+                .as_object_mut()
+                .expect("an object")
+                .remove("sig_policy");
+            let rewritten = format!(
+                "{}.{}.{}",
+                parts[0],
+                encode(&serde_json::to_vec(&payload).expect("JSON")),
+                parts[2]
+            );
+            signing_input = Some(format!("{}.{}", parts[0], parts[1]).into_bytes());
+            let Ok(token) = StatusListToken::parse(rewritten.as_bytes()) else {
+                run.fail("E_STATUS_TOKEN");
+                return (run, false);
+            };
+            token
+        }
+        Err(_) => {
+            run.fail("E_STATUS_TOKEN");
+            return (run, false);
+        }
     };
     if token.sub() != uri {
         run.fail("E_STATUS_TOKEN");
         return (run, false);
     }
     for signature in token.signatures() {
-        let verified = bundle
-            .status_key(token.sub(), signature.kid())
+        let name = signature.alg().as_str();
+        if (defect == Some(Defect::SkipsEs256) && name == "ES256")
+            || (defect == Some(Defect::SkipsMlDsa65) && name == "ML-DSA-65")
+        {
+            continue;
+        }
+        let trusted = bundle.status_key(token.sub(), signature.kid()).or_else(|| {
+            (defect == Some(Defect::TakesAnyKeyOfTheBundle))
+                .then(|| bundle.issuer_key("https://issuer.glemo.io", signature.kid()))
+                .flatten()
+        });
+        let input = signing_input
+            .as_deref()
+            .unwrap_or_else(|| signature.signing_input());
+        let verified = trusted
             .filter(|trusted| {
-                trusted.entry.revoked_at.is_none()
+                (trusted.entry.revoked_at.is_none() || defect == Some(Defect::IgnoresRevokedAt))
                     && token.iat() >= trusted.entry.nbf
                     && token.iat() <= trusted.entry.exp
             })
             .and_then(|trusted| trusted.key().ok())
-            .zip(backend(signature.alg().as_str()))
+            .zip(backend(name))
             .is_some_and(|(key, backend)| {
-                backend
-                    .verify(key, signature.signing_input(), signature.signature())
-                    .is_ok()
+                backend.verify(key, input, signature.signature()).is_ok()
             });
         if !verified {
             run.fail("E_STATUS_TOKEN");
             return (run, false);
         }
     }
+    if token.iat() > now + skew && defect != Some(Defect::AcceptsAListFromTheFuture) {
+        run.fail("E_STATUS_TOKEN");
+        return (run, false);
+    }
     let Ok(list) = token.inflate() else {
         run.fail("E_STATUS_TOKEN");
         return (run, false);
     };
-    let Some(entry) = list.get(idx) else {
-        run.fail("E_STATUS_TOKEN");
-        return (run, false);
+    let entry = match list.get(idx) {
+        Some(entry) => entry,
+        None if defect == Some(Defect::ReadsAnIndexBeyondTheListAsValid) => 0,
+        None => {
+            run.fail("E_STATUS_TOKEN");
+            return (run, false);
+        }
     };
     if token.form() == TokenForm::Compact {
         run.warn("W_STATUS_CLASSICAL_ONLY");
     }
-    let limit = max_age.or(token.ttl());
+    let limit = if defect == Some(Defect::IgnoresStatusMaxAge) {
+        token.ttl()
+    } else {
+        max_age.or(token.ttl())
+    };
     let expired = now > token.exp() + skew;
-    if limit.is_some_and(|limit| now - token.iat() > limit) || expired {
+    if limit.is_some_and(|limit| now.saturating_sub(token.iat()) > limit) || expired {
         run.warn("W_STATUS_STALE");
     }
-    if expired && entry != 1 && entry != 3 {
+    if token.iat() + skew < receipt_iat && defect != Some(Defect::ReadsAListOlderThanTheReceipt) {
+        return (run, true);
+    }
+    let terminal = entry == 1 || entry == 3;
+    if expired
+        && !historical
+        && (!terminal || defect == Some(Defect::TakesAnExpiredListForNoInformation))
+    {
         return (run, true);
     }
     match entry {
+        1 | 3 if defect == Some(Defect::AcceptSuspendedAcceptsEverything) && accept_suspended => {
+            run.warn("W_STATUS_SUSPENDED");
+        }
         1 => run.fail("E_STATUS_INVALID"),
         2 if accept_suspended => run.warn("W_STATUS_SUSPENDED"),
         2 => run.fail("E_STATUS_SUSPENDED"),
@@ -716,6 +807,73 @@ fn status_run(id: &str) -> (Run, bool) {
         _ => {}
     }
     (run, false)
+}
+
+/// What the manifest and the frozen report of `id` say a verifier must find.
+fn status_expected(id: &str) -> Outcome {
+    let entry = manifest()["vectors"]
+        .as_array()
+        .expect("vectors")
+        .iter()
+        .find(|entry| entry["suite"] == "TV-S" && entry["id"] == id)
+        .expect("a listed vector")
+        .clone();
+    let fatal: Vec<String> = entry["code"]
+        .as_str()
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    let warnings = entry["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .map(|code| code.as_str().expect("a code").to_owned())
+        .collect();
+    let frozen: Value =
+        serde_json::from_slice(&generated().files()[&format!("TV-S/{id}/expected/report.json")])
+            .expect("JSON");
+    (fatal, warnings, frozen["status"]["state"] == "unknown")
+}
+
+fn status_outcome(id: &str, defect: Option<Defect>) -> Outcome {
+    let (run, unknown) = status_walk(id, defect);
+    (run.fatal, run.warnings, unknown)
+}
+
+#[test]
+fn a_verifier_with_one_defect_fails_a_vector_of_the_corpus_that_the_readme_names() {
+    let ids: Vec<String> = (1..=23).map(|n| format!("S-{n:03}")).collect();
+    for id in &ids {
+        assert_eq!(
+            status_outcome(id, None),
+            status_expected(id),
+            "{id}: the walk without a defect"
+        );
+    }
+    for (defect, caught_by) in [
+        (Defect::SkipsEs256, vec!["S-011"]),
+        (Defect::SkipsMlDsa65, vec!["S-012"]),
+        (Defect::TakesAnyKeyOfTheBundle, vec!["S-013"]),
+        (Defect::IgnoresRevokedAt, vec!["S-014"]),
+        (
+            Defect::AcceptSuspendedAcceptsEverything,
+            vec!["S-015", "S-016"],
+        ),
+        (Defect::AcceptsAPolicyInACompactToken, vec!["S-017"]),
+        (Defect::IgnoresStatusMaxAge, vec!["S-018"]),
+        (Defect::TakesAnExpiredListForNoInformation, vec!["S-019"]),
+        (Defect::ReadsAnIndexBeyondTheListAsValid, vec!["S-020"]),
+        (Defect::ReadsAListOlderThanTheReceipt, vec!["S-021"]),
+        (Defect::IgnoresHistoricalMode, vec!["S-022"]),
+        (Defect::AcceptsAListFromTheFuture, vec!["S-023"]),
+    ] {
+        let failing: Vec<&str> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| status_outcome(id, Some(defect)) != status_expected(id))
+            .collect();
+        assert_eq!(failing, caught_by, "{defect:?} fails exactly these vectors");
+    }
 }
 
 #[test]
@@ -749,7 +907,7 @@ fn every_status_vector_fails_exactly_the_check_it_names_in_the_libraries() {
         assert_eq!(entry["result"], result, "{id}");
         checked += 1;
     }
-    assert_eq!(checked, 10);
+    assert_eq!(checked, 23);
 }
 
 fn file_of(id: &str, name: &str) -> Value {
@@ -758,7 +916,7 @@ fn file_of(id: &str, name: &str) -> Value {
 
 #[test]
 fn every_status_vector_passes_steps_1_to_7_in_the_libraries_and_is_read_by_them() {
-    for number in 1..=10 {
+    for number in 1..=23 {
         let id = format!("TV-S/S-{number:03}");
         let found = run(&id);
         assert!(found.fatal.is_empty(), "{id}: {:?}", found.fatal);

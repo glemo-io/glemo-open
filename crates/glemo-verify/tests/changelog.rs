@@ -300,9 +300,9 @@ fn the_changelog_replaces_the_lookup_of_a_status_key_by_issuer_and_lists_the_rul
 fn the_changelog_lists_the_status_vectors_and_the_command_line() {
     let changelog = unreleased();
     for needle in [
-        "S-001 to S-010",
+        "S-001 to S-023",
         "`vectors/TV-S`",
-        "The corpus has 81 vectors",
+        "The corpus has 94 vectors",
         "`glemo-verify status`",
         "`--idx`",
         "`--accept-suspended`",
