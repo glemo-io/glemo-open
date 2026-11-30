@@ -1971,3 +1971,43 @@ fn the_readmes_of_the_corpus_describe_the_status_vectors() {
         assert!(readme.contains("status-list"), "S-{id:03} names its list");
     }
 }
+
+#[test]
+fn the_readme_of_each_status_vector_states_the_outcome_of_the_manifest() {
+    for entry in manifest()["vectors"].as_array().expect("an array") {
+        if entry["suite"] != "TV-S" {
+            continue;
+        }
+        let id = entry["id"].as_str().expect("an id");
+        let readme = String::from_utf8_lossy(status_file(id, "README.md")).into_owned();
+        let exit = entry["exit_code"].as_u64().expect("an exit code");
+        let outcome = match (entry["result"].as_str(), entry["code"].as_str()) {
+            (Some("invalid"), Some(code)) => format!(
+                "The receipt is `invalid` with `{code}` as its first fatal check, and the exit code is {exit}."
+            ),
+            (Some("indeterminate"), None) => format!(
+                "The receipt is `indeterminate` with the warning `W_STATUS_STALE` and no fatal check, and the exit code is {exit}."
+            ),
+            (Some("valid"), None) => {
+                let warnings: Vec<&str> = entry["warnings"]
+                    .as_array()
+                    .expect("warnings")
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                if warnings.is_empty() {
+                    format!(
+                        "The receipt is `valid` with no warning of its own, and the exit code is {exit}."
+                    )
+                } else {
+                    format!(
+                        "The receipt is `valid` with the warning `{}`, and the exit code is {exit}.",
+                        warnings.join("`, `")
+                    )
+                }
+            }
+            other => panic!("{id}: {other:?}"),
+        };
+        assert!(readme.contains(&outcome), "{id}: {outcome}");
+    }
+}

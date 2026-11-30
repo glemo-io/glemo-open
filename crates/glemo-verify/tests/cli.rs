@@ -2523,7 +2523,14 @@ const STATUS_VECTORS: [Status; 10] = [
         &["W_STATUS_STALE"],
         Some("valid"),
     ),
-    ("S-007", 2, "indeterminate", None, &["W_STATUS_STALE"], None),
+    (
+        "S-007",
+        2,
+        "indeterminate",
+        None,
+        &["W_STATUS_STALE"],
+        Some("unknown"),
+    ),
     ("S-008", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
     (
         "S-009",
@@ -2571,6 +2578,11 @@ fn every_status_vector_has_the_exit_code_it_expects_and_the_frozen_report() {
         assert_eq!(warned, warnings, "{id}");
         assert_eq!(report["status"]["state"].as_str(), state, "{id}");
         assert_eq!(report["status"].is_null(), state.is_none(), "{id}");
+        assert_eq!(
+            report["status"]["as_of"].is_null(),
+            state.is_none_or(|state| state == "unknown"),
+            "{id}: as_of is the date of the list whenever a state was read, and null when none was"
+        );
 
         let flagless = case.accept_suspended || case.status_max_age.is_some();
         if flagless {

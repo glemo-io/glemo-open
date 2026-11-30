@@ -932,7 +932,11 @@ fn the_seed_script_seeds_the_status_list_target_with_every_token_of_tv_s() {
         }
         tokens.insert(token);
     }
-    assert_eq!(tokens.len(), 10, "ten different tokens");
+    assert_eq!(
+        tokens.len(),
+        7,
+        "S-006 and S-007 reuse the list of S-001 and S-004 the list of S-003"
+    );
     assert_eq!(compact, 1, "one compact token parses: S-009");
     let refused = tokens
         .iter()

@@ -2182,7 +2182,15 @@ fn a_list_that_has_expired_says_nothing_of_the_state_now_and_is_used_as_a_record
 
     let report = verify_status("S-007", &list, |options| options.require_status = false);
     assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
-    assert!(report.status.is_none(), "no state is claimed");
+    let status = report
+        .status
+        .as_ref()
+        .expect("the receipt and the list it names");
+    assert_eq!(status.state, glemo_verify_core::StatusState::Unknown);
+    assert_eq!(
+        status.as_of, None,
+        "no date is given to a state that was not read"
+    );
     assert!(report.checks.iter().any(
         |check| check.code == Some(Code::StatusUnknown) && check.status == CheckStatus::Skipped
     ));
