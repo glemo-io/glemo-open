@@ -26,10 +26,14 @@ const STATE: &str = "status";
 /// The report holds the check `trust_bundle` (the clock of the bundle), `status_token`, `status_freshness` when the
 /// list is stale or expired and, when `idx` is given, `status`; it has no claims and no transparency. Without a
 /// receipt there is no URI the `sub` of the token must equal, so `sub` is read and reported, not compared; the keys are
-/// still those of the `status_list_issuers` entry whose `uri_prefix` starts it. [`Report::status`] is filled only when
-/// `idx` is given and a state was read, with the `sub` of the token as its URI and the `iat` of the token as the date
-/// the state is as of; a state that is not read, because the list has expired, is `indeterminate`, and so is a call
-/// that reads no state with [`VerifyOptions::require_status`].
+/// still those of the `status_list_issuers` entry whose `uri_prefix` starts it.
+///
+/// [`Report::status`] names the list whenever the token is authentic, that is, whenever the check `status_token` did
+/// not fail: its URI is the `sub` of the token, its `idx` the index that was asked for (`None` without one), its state
+/// the state that was read or `unknown`, and its `as_of` the `iat` of the token only when a state was read. It is
+/// absent when the token is not authentic. A state is read only with an index, and not from a list that has expired
+/// (outside historical mode, unless the entry is final); a call that asks for an index and reads no state is
+/// `indeterminate`, and so is a call that reads no state with [`VerifyOptions::require_status`].
 ///
 /// The checks `status_token`, `status_freshness` and `status` are the ones that step 10 of
 /// [`verify_receipt`](crate::verify_receipt) gives for the same token, index and options (`now`, `max_skew`,
@@ -87,11 +91,19 @@ pub fn verify_status_list_token(
     } else {
         Result3::Valid
     };
-    let status = outcome.read.map(|read| StatusInfo {
-        state: read.state,
-        as_of: Some(read.as_of),
-        uri: read.sub,
-        idx: Some(read.idx),
+    let status = outcome.sub.map(|uri| match outcome.read {
+        Some(read) => StatusInfo {
+            state: read.state,
+            as_of: Some(read.as_of),
+            uri,
+            idx: Some(read.idx),
+        },
+        None => StatusInfo {
+            state: StatusState::Unknown,
+            as_of: None,
+            uri,
+            idx,
+        },
     });
     report(checks, result, status)
 }
@@ -128,13 +140,13 @@ pub(crate) struct Subject<'a> {
 pub(crate) struct Read {
     pub(crate) state: StatusState,
     pub(crate) as_of: u64,
-    pub(crate) sub: String,
     pub(crate) idx: u64,
 }
 
-/// The checks of step 10, in order, and the state they read, if any.
+/// The checks of step 10, in order, the `sub` of the token when it is authentic, and the state they read, if any.
 pub(crate) struct Outcome {
     pub(crate) checks: Vec<Check>,
+    pub(crate) sub: Option<String>,
     pub(crate) read: Option<Read>,
 }
 
@@ -199,9 +211,14 @@ pub(crate) fn evaluate(
                 Some(Code::StatusToken),
                 detail,
             ));
-            return Outcome { checks, read: None };
+            return Outcome {
+                checks,
+                sub: None,
+                read: None,
+            };
         }
     };
+    let sub = accepted.token.sub().to_string();
     let Accepted {
         token,
         clock,
@@ -240,7 +257,11 @@ pub(crate) fn evaluate(
         ));
     }
     let (Some(idx), Some(entry)) = (idx, entry) else {
-        return Outcome { checks, read: None };
+        return Outcome {
+            checks,
+            sub: Some(sub),
+            read: None,
+        };
     };
     let iat = token.iat();
     if subject
@@ -253,7 +274,11 @@ pub(crate) fn evaluate(
             Some(Code::StatusUnknown),
             "the list was issued before the receipt, so it says nothing of the receipt",
         ));
-        return Outcome { checks, read: None };
+        return Outcome {
+            checks,
+            sub: Some(sub),
+            read: None,
+        };
     }
     let state = StatusState::from_entry(entry);
     let terminal = matches!(state, StatusState::Invalid | StatusState::Consumed);
@@ -264,7 +289,11 @@ pub(crate) fn evaluate(
             Some(Code::StatusUnknown),
             "the list has expired, so it says nothing of the state now",
         ));
-        return Outcome { checks, read: None };
+        return Outcome {
+            checks,
+            sub: Some(sub),
+            read: None,
+        };
     }
     checks.push(match state {
         StatusState::Invalid => fail(Code::StatusInvalid, "INVALID", iat),
@@ -286,11 +315,11 @@ pub(crate) fn evaluate(
     let read = Read {
         state,
         as_of: iat,
-        sub: token.sub().to_string(),
         idx,
     };
     Outcome {
         checks,
+        sub: Some(sub),
         read: Some(read),
     }
 }

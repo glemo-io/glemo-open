@@ -20,5 +20,11 @@ pub(crate) fn run(args: &StatusArgs) -> Result<u8, Failure> {
     options.accept_suspended = args.accept_suspended;
 
     let report = verify_status_list_token(&token, &bundle, args.idx, &options);
-    output::finish(&report, args.format, args.quiet, args.warnings_as_errors)
+    output::finish(
+        &report,
+        args.format,
+        args.quiet,
+        args.warnings_as_errors,
+        output::status_text,
+    )
 }

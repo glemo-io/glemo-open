@@ -94,12 +94,12 @@ pub(crate) struct ReceiptArgs {
     #[arg(long)]
     pub(crate) require_status: bool,
     /// Accept a receipt whose entry in the status list is SUSPENDED, with the warning W_STATUS_SUSPENDED; an entry that is
-    /// INVALID or CONSUMED still fails
-    #[arg(long)]
+    /// INVALID or CONSUMED still fails; needs --status-list
+    #[arg(long, requires = "status_list")]
     pub(crate) accept_suspended: bool,
     /// The age in seconds beyond which a status list is stale, in place of its own ttl; a stale list is still read, with
-    /// the warning W_STATUS_STALE
-    #[arg(long, value_name = "SECONDS")]
+    /// the warning W_STATUS_STALE; needs --status-list
+    #[arg(long, value_name = "SECONDS", requires = "status_list")]
     pub(crate) status_max_age: Option<u64>,
     /// The verifier is the audience of the receipt, which excuses a missing key-binding JWT; one that is given is
     /// verified all the same

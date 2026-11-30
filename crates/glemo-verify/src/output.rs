@@ -2,7 +2,7 @@
 
 use crate::cli::Format;
 use core::fmt::Write as _;
-use glemo_verify_core::Report;
+use glemo_verify_core::{Report, StatusInfo};
 use std::io::{self, Write};
 
 pub(crate) const INVALID: u8 = 1;
@@ -40,9 +40,44 @@ impl Failure {
     }
 }
 
-/// The report as text: one line `status id [code]: detail` per check, then, when a state was read, `state: <state>, as of
-/// <date>`, then `result: <result>`.
+/// The report of a receipt as text: one line `status id [code]: detail` per check, then, when a state was read,
+/// `state: <state>, as of <date>`, then `result: <result>`.
 pub(crate) fn text(report: &Report) -> String {
+    render(report, receipt_state)
+}
+
+/// The report of a status list as text: the lines of a receipt report, but with `list: <uri>` and a `state:` line that
+/// names the entry that was read, or says that none was, whenever the token is authentic.
+pub(crate) fn status_text(report: &Report) -> String {
+    render(report, list_state)
+}
+
+fn receipt_state(status: &StatusInfo) -> String {
+    status.as_of.map_or_else(String::new, |as_of| {
+        format!(
+            "state: {}, as of {} ({as_of})\n",
+            status.state.as_str(),
+            utc(as_of)
+        )
+    })
+}
+
+fn list_state(status: &StatusInfo) -> String {
+    let state = match (status.idx, status.as_of) {
+        (Some(idx), Some(as_of)) => format!(
+            "entry {idx} is {}, as of {} ({as_of})",
+            status.state.as_str(),
+            utc(as_of)
+        ),
+        (Some(idx), None) => format!("entry {idx} was not read"),
+        (None, _) => {
+            "no entry was read, because no --idx was given: only the token was checked".to_owned()
+        }
+    };
+    format!("list: {}\nstate: {state}\n", status.uri)
+}
+
+fn render(report: &Report, state: fn(&StatusInfo) -> String) -> String {
     let mut out = String::new();
     for check in &report.checks {
         let _ = write!(out, "{} {}", check.status.as_str(), check.id);
@@ -51,17 +86,8 @@ pub(crate) fn text(report: &Report) -> String {
         }
         let _ = writeln!(out, ": {}", check.detail);
     }
-    if let Some((state, as_of)) = report
-        .status
-        .as_ref()
-        .and_then(|status| status.as_of.map(|as_of| (status.state, as_of)))
-    {
-        let _ = writeln!(
-            out,
-            "state: {}, as of {} ({as_of})",
-            state.as_str(),
-            utc(as_of)
-        );
+    if let Some(status) = &report.status {
+        out.push_str(&state(status));
     }
     let _ = writeln!(out, "result: {}", report.result.as_str());
     out
@@ -95,13 +121,14 @@ fn utc(unix: u64) -> String {
     )
 }
 
-/// Prints the report in `format` unless `quiet`, and returns the exit code of the report; with `warnings_as_errors` a
-/// valid result that carries a warning is 1.
+/// Prints the report in `format` (as `text` writes it, for the text format) unless `quiet`, and returns the exit code of
+/// the report; with `warnings_as_errors` a valid result that carries a warning is 1.
 pub(crate) fn finish(
     report: &Report,
     format: Format,
     quiet: bool,
     warnings_as_errors: bool,
+    text: fn(&Report) -> String,
 ) -> Result<u8, Failure> {
     if !quiet {
         match format {

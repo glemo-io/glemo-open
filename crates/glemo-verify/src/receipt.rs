@@ -165,5 +165,11 @@ pub(crate) fn run(args: &ReceiptArgs) -> Result<u8, Failure> {
         );
     }
     let report = verify(&receipt, &bundle, &extras, &options);
-    output::finish(&report, args.format, args.quiet, args.warnings_as_errors)
+    output::finish(
+        &report,
+        args.format,
+        args.quiet,
+        args.warnings_as_errors,
+        output::text,
+    )
 }
