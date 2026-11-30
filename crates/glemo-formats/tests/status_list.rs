@@ -5,9 +5,12 @@
 //! carry no valid signature: the verification core checks signatures. Lists are compressed with the deflate side of
 //! `miniz_oxide`, which the crate depends on with the `with-alloc` feature, and the lists of the draft are constants.
 
+extern crate alloc;
+
 #[path = "status_list/appendix_c.rs"]
 mod appendix_c;
 
+use alloc::collections::BTreeMap;
 use glemo_formats::header::Alg;
 use glemo_formats::status_list::{
     MAX_LIFETIME, MAX_LIST_BYTES, MAX_TOKEN_BYTES, StatusListToken, StatusTokenReason, TYP,
@@ -16,7 +19,6 @@ use glemo_formats::status_list::{
 use glemo_formats::{Code, FormatError, base64url};
 use miniz_oxide::deflate::{compress_to_vec, compress_to_vec_zlib};
 use miniz_oxide::inflate::decompress_to_vec_zlib;
-use std::collections::BTreeMap;
 
 const SUB: &str = "https://status.example.test/lists/2026-12/01";
 const IAT: u64 = 1_793_534_400;
@@ -303,7 +305,7 @@ fn appendix_list(lst: &str, bits: u32, entries: &[(u64, u8)], len: usize) -> Vec
 }
 
 fn every_entry_is_read(list: &[u8], bits: u8, entries: &[(u64, u8)]) {
-    let count = u64::try_from(list.len()).expect("a length") * 8 / u64::from(bits);
+    let count = (u64::try_from(list.len()).expect("a length") << 3) >> u64::from(bits).ilog2();
     let values = values_of(entries, count);
     for (idx, value) in (0..count).zip(values) {
         assert_eq!(
@@ -1321,7 +1323,7 @@ fn nesting_in_an_ignored_member_is_bounded_by_the_json_limit() {
 #[test]
 fn lst_is_unpadded_base64url() {
     let good = zlib(&LIST);
-    let padded = format!("{good}{}", "=".repeat((4 - good.len() % 4) % 4 + 4));
+    let padded = format!("{good}{}", "=".repeat(5));
     let mut changed = good.clone();
     changed.push('+');
     for lst in [
@@ -1424,7 +1426,7 @@ fn corrupt_or_cut_deflate_data_is_refused() {
         .collect();
     let good = compress_to_vec_zlib(&data, 9);
     accepted(&compact_with(&es_header(), &with_list(&stream(&good))));
-    for cut in [2, 3, good.len() / 2, good.len() - 5, good.len() - 1] {
+    for cut in [2, 3, good.len() >> 1, good.len() - 5, good.len() - 1] {
         list_rejected(&stream(&good[..cut]), StatusTokenReason::ListCorrupt);
     }
     let mut corrupt = good.clone();
@@ -1449,8 +1451,8 @@ fn get_reads_the_last_entry_and_nothing_beyond_it() {
     assert_eq!(token.get(1 << 63), None);
     assert_eq!(token.get((1 << 63) + 6), None);
     assert_eq!(token.get(u64::MAX), None);
-    assert_eq!(token.get(u64::MAX / 2), None);
-    assert_eq!(token.get(u64::MAX / 2 + 1), None);
+    assert_eq!(token.get(u64::MAX >> 1), None);
+    assert_eq!(token.get((u64::MAX >> 1) + 1), None);
 }
 
 #[test]

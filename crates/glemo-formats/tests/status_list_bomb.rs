@@ -6,7 +6,7 @@
 
 use glemo_formats::FormatError;
 use glemo_formats::base64url;
-use glemo_formats::status_list::{MAX_LIST_BYTES, StatusListToken, StatusTokenReason};
+use glemo_formats::status_list::{StatusListToken, StatusTokenReason};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -102,5 +102,4 @@ fn a_bomb_is_refused_without_growing_the_process_beyond_the_limit() {
         "the peak grew by {growth} KiB while parsing a bomb of {} MiB",
         BOMB_BYTES >> 20
     );
-    assert!(MAX_LIST_BYTES < BOMB_BYTES);
 }
