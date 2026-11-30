@@ -12,7 +12,7 @@ The corpus is the only oracle that a verifier written elsewhere has, so each def
 
 | A verifier that | Fails |
 |---|---|
-| does not verify the ES256 signature of the token | S-011 |
+| does not verify the ES256 signature of the token | S-011, S-014 |
 | does not verify the ML-DSA-65 signature of the token | S-012 |
 | takes a key of the issuer of receipts, or of anyone else, for a status key | S-013 |
 | asks only whether the key was valid at the `iat` of the list, and accepts a key that has a `revoked_at` | S-014 |
