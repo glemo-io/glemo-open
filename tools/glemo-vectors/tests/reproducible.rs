@@ -2011,3 +2011,32 @@ fn the_readme_of_each_status_vector_states_the_outcome_of_the_manifest() {
         assert!(readme.contains(&outcome), "{id}: {outcome}");
     }
 }
+
+#[test]
+fn the_readme_of_each_status_vector_names_its_list_and_the_options_it_sets() {
+    for id in STATUS_IDS {
+        let readme = String::from_utf8_lossy(status_file(id, "README.md")).into_owned();
+        let compact = generated()
+            .files()
+            .contains_key(&format!("TV-S/{id}/input/status-list.jwt"));
+        let named = if compact {
+            "`input/status-list.jwt` is the status list token that covers the receipt, as a compact JWT."
+        } else {
+            "`input/status-list.json` is the status list token that covers the receipt, in the JWS General form."
+        };
+        assert!(readme.contains(named), "{id}: {named}");
+        assert!(!readme.contains("previous receipt"), "{id}");
+        let options = status_json(id, "input/options.json");
+        for (key, sentence) in [
+            ("accept_suspended", "`accept_suspended` is set"),
+            ("require_status", "`require_status` is set"),
+            ("status_max_age", "`status_max_age` is"),
+        ] {
+            assert_eq!(
+                readme.contains(sentence),
+                options.get(key).is_some(),
+                "{id}: the README says {key} exactly when options.json sets it"
+            );
+        }
+    }
+}
