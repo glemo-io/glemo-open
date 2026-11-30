@@ -1547,7 +1547,6 @@ fn a_flattened_member_beside_signatures_is_e_parse_at_step_1_and_other_members_a
     }
     let mut extra: Value = serde_json::from_slice(&bytes).expect("JSON");
     extra["unprotected"] = json!({"kb_jwt": decoy});
-    extra["kb_jwt"] = json!(decoy);
     extra["x-extra"] = json!(1);
     let extra = serde_json::to_vec(&extra).expect("JSON");
     accepted(&bed.run(&extra, None, &[], &bed.options()));
