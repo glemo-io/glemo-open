@@ -53,9 +53,9 @@ const ISSUER_SCOPE: [ScopeClaim; 7] = [
 /// is the result: `invalid` when a check failed, `indeterminate` when none failed and an input or a requirement is not
 /// met, and `valid` otherwise. A receipt with `cnf` needs a key-binding JWT, in `signatures[0].header.kb_jwt` or in
 /// [`Inputs::kb_jwt`], unless the verifier is its audience and says so; a key-binding JWT that is given is always
-/// verified, and a failure of step 9 is `E_KB_JWT` or `E_KB_REQUIRED`. A `kb_jwt` member anywhere else than the first unprotected header, at the top level,
-/// directly in a signature entry or in the header of a later signature, is `E_KB_JWT` whatever `cnf` and
-/// [`VerifyOptions::i_am_audience`] say; only one inside a protected header is ignored.
+/// verified, and a failure of step 9 is `E_KB_JWT` or `E_KB_REQUIRED`. A `kb_jwt` member anywhere else than the first
+/// unprotected header, at the top level, directly in a signature entry or in the header of a later signature, is
+/// `E_KB_JWT` whatever `cnf` and [`VerifyOptions::i_am_audience`] say; only one inside a protected header is ignored.
 ///
 /// Step 10 runs when [`Inputs::status_list_token`] is given. The token must be signed by keys of the one
 /// `status_list_issuers` entry of the trust bundle whose `uri_prefix` starts its `sub`, which must be the
