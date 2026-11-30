@@ -26,6 +26,11 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 criteria = "safe-to-run"
 notes = "Fuzz targets: never published and never linked into the verifier, so their dependencies need safe-to-run only."
 
+[[exemptions.adler2]]
+version = "2.0.1"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-30 no imported audit set covers this version."
+
 [[exemptions.arbitrary]]
 version = "1.5.0"
 criteria = "safe-to-run"
@@ -155,6 +160,11 @@ notes = "Dependency of the fuzz targets, which are never published. On 2026-11-2
 version = "0.4.13"
 criteria = "safe-to-run"
 notes = "Dependency of the fuzz targets, which are never published. On 2026-11-28 no imported audit set covers this version."
+
+[[exemptions.miniz_oxide]]
+version = "0.9.1"
+criteria = "safe-to-run"
+notes = "Dependency of the fuzz targets, which are never published. On 2026-11-30 no imported audit set covers this version."
 
 [[exemptions.ml-dsa]]
 version = "0.1.2"
