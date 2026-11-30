@@ -161,6 +161,13 @@ pub(crate) fn from_directory(root: &Path) -> Result<Corpus, Failure> {
                     }
                 }
             }
+            if vector.files.contains_key("input/status-list.json")
+                && vector.files.contains_key("input/status-list.jwt")
+            {
+                return Err(Failure::input(format!(
+                    "{suite}/{name} holds both input/status-list.json and input/status-list.jwt; a vector has one status list token"
+                )));
+            }
             vectors.push(vector);
         }
     }
