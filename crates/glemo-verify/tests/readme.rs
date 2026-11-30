@@ -384,17 +384,19 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
     }
 }
 
-/// The `#[kani::proof]` attributes of every `kani.rs` under `dir`.
+/// The `#[kani::proof]` attributes that stand at the start of a line, which is where `cargo kani` reads a harness, in
+/// every `.rs` file under `dir`: a line that is a comment does not start with the attribute.
 fn harnesses(dir: &std::path::Path) -> usize {
     let mut count = 0;
     for entry in fs::read_dir(dir).expect("a directory") {
         let path = entry.expect("an entry").path();
         if path.is_dir() {
             count += harnesses(&path);
-        } else if path.file_name().is_some_and(|name| name == "kani.rs") {
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
             count += fs::read_to_string(&path)
-                .expect("a Kani file")
-                .matches("#[kani::proof")
+                .expect("a source file")
+                .lines()
+                .filter(|line| line.trim_start().starts_with("#[kani::proof"))
                 .count();
         }
     }
