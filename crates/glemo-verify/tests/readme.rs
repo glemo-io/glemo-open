@@ -518,6 +518,92 @@ fn the_readme_counts_the_kani_harnesses_that_the_sources_have() {
 }
 
 #[test]
+fn the_readme_gives_the_figures_of_the_long_fuzz_and_kani_runs_and_says_what_they_cover() {
+    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let bullet = |start: &str| -> String {
+        readme
+            .lines()
+            .find(|line| line.starts_with(start))
+            .unwrap_or_else(|| panic!("the paragraph {start}"))
+            .to_owned()
+    };
+    let fuzzing = bullet("- **Fuzzing.**");
+    let figures = [
+        ("disclosures", 889_037_u64),
+        ("envelope", 2_195_564),
+        ("json_jcs", 2_916_079),
+        ("kb_jwt", 5_929_511),
+        ("status_list", 324_671),
+        ("trust_bundle", 209_560),
+        ("verify_receipt", 174_652),
+    ];
+    let mut targets: Vec<String> = fs::read_dir(root().join("fuzz/fuzz_targets"))
+        .expect("the fuzz targets")
+        .map(|entry| {
+            let name = entry.expect("an entry").file_name();
+            name.to_string_lossy().trim_end_matches(".rs").to_owned()
+        })
+        .collect();
+    targets.sort();
+    let named: Vec<&str> = figures.iter().map(|(target, _)| *target).collect();
+    assert_eq!(targets, named, "a figure for every target");
+    let thousands = |number: u64| -> String {
+        let digits = number.to_string();
+        let mut text = String::new();
+        for (index, digit) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index) % 3 == 0 {
+                text.push(',');
+            }
+            text.push(digit);
+        }
+        text
+    };
+    for (target, executions) in figures {
+        let stated = if target == "disclosures" {
+            format!("`{target}` made {} executions", thousands(executions))
+        } else {
+            format!("`{target}` {}", thousands(executions))
+        };
+        assert!(
+            fuzzing.contains(&stated),
+            "the fuzzing paragraph does not say `{stated}`"
+        );
+    }
+    let total: u64 = figures.iter().map(|(_, executions)| executions).sum();
+    assert_eq!(total, 12_639_074);
+    for needle in [
+        "Each of the seven targets ran for ten minutes with `cargo-fuzz` on nightly-2026-11-28 and found no crash",
+        "which is 12,639,074 in all",
+        "The `status_list` target cannot exercise the Adler-32 comparison, as explained above",
+        "which change tests, documentation and the text of messages only",
+    ] {
+        assert!(
+            fuzzing.contains(needle),
+            "the fuzzing paragraph does not say `{needle}`"
+        );
+    }
+    let proofs = bullet("- **Bounded proofs.**");
+    assert_eq!(harnesses(&root().join("crates/glemo-formats")), 7);
+    assert_eq!(harnesses(&root().join("crates/glemo-verify-core")), 14);
+    for needle in [
+        "A full run of Kani 0.68.0 verified all 21, 7 in `glemo-formats` and 14 in `glemo-verify-core`, with no failure",
+        "which change tests, documentation and the text of messages only",
+    ] {
+        assert!(
+            proofs.contains(needle),
+            "the paragraph of bounded proofs does not say `{needle}`"
+        );
+    }
+    for stale in [
+        "on the code of this version",
+        "on this version of the code",
+        "no crash on any",
+    ] {
+        assert!(!readme.contains(stale), "README.md still says `{stale}`");
+    }
+}
+
+#[test]
 fn the_readme_and_the_changelog_say_which_mutation_run_predates_step_9_and_give_the_run_over_step_9()
  {
     for file in ["README.md", "CHANGELOG.md"] {
