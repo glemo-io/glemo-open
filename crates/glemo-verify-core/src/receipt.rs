@@ -55,8 +55,8 @@ const ISSUER_SCOPE: [ScopeClaim; 7] = [
 /// directly in a signature entry or in the header of a later signature, is `E_KB_JWT` whatever `cnf` and
 /// [`VerifyOptions::i_am_audience`] say; only one inside a protected header is ignored.
 ///
-/// Step 10 runs when [`Inputs::status_list_token`] is given. The token must be signed by keys of a `status_list_issuers`
-/// entry of the trust bundle whose `uri_prefix` starts its `sub`, which must be the `status.status_list.uri` of the
+/// Step 10 runs when [`Inputs::status_list_token`] is given. The token must be signed by keys of the one
+/// `status_list_issuers` entry of the trust bundle whose `uri_prefix` starts its `sub`, which must be the `status.status_list.uri` of the
 /// receipt; the state at `status.status_list.idx` is then read as of the `iat` of the list, which the report names in
 /// [`StatusInfo::as_of`](crate::StatusInfo::as_of), and is never the state now. A list that is older than the receipt
 /// says nothing of it, and a list that has expired says nothing of the state now unless the mode is historical or the

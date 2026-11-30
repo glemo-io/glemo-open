@@ -451,7 +451,8 @@ pub struct AttestorKey {
 pub struct StatusListIssuer {
     /// The issuer URL of the status list tokens.
     pub iss: String,
-    /// The URI that every list it issues starts with.
+    /// The URI that every list it issues starts with: an https URI that ends in a slash and has no query or fragment,
+    /// and that is not a prefix of, or equal to, the `uri_prefix` of another entry, so that one entry covers a list.
     pub uri_prefix: String,
     /// The keys that sign its status list tokens.
     pub keys: Vec<Key>,
@@ -704,6 +705,7 @@ impl BundleClaims {
         )?;
         let witness_policy = witness_policy(required(members, "witness_policy", "")?, &witnesses)?;
         let attestors = attestors(required(members, "attestors", "")?, &mut state)?;
+        let mut prefixes: Vec<String> = Vec::new();
         let status_list_issuers = list(
             required(members, "status_list_issuers", "")?,
             "/status_list_issuers",
@@ -715,9 +717,28 @@ impl BundleClaims {
                     required(members, "uri_prefix", at)?,
                     &format!("{at}/uri_prefix"),
                 )?;
+                let prefix_at = format!("{at}/uri_prefix");
                 if !is_https_uri(uri_prefix) {
-                    return schema(&format!("{at}/uri_prefix"), "must be an https URI");
+                    return schema(&prefix_at, "must be an https URI");
                 }
+                if uri_prefix.contains(['?', '#']) {
+                    return schema(&prefix_at, "must have no query and no fragment");
+                }
+                if !uri_prefix.ends_with('/') {
+                    return schema(
+                        &prefix_at,
+                        "must end in a slash, so that it names whole path segments",
+                    );
+                }
+                if prefixes.iter().any(|other| {
+                    other.starts_with(uri_prefix) || uri_prefix.starts_with(other.as_str())
+                }) {
+                    return schema(
+                        &prefix_at,
+                        "overlaps the uri_prefix of another status_list_issuers entry: one is a prefix of the other or they are equal",
+                    );
+                }
+                prefixes.push(uri_prefix.into());
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),

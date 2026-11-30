@@ -2,8 +2,10 @@
 //! 5.5).
 //!
 //! [`StatusListToken::parse`] reads the two forms a status list is served in and applies every rule that needs no key:
-//! the form, the header, the claims, the lifetime and the compressed list. It verifies no signature and compares no
-//! claim to a receipt or a clock, which the verification core does with the keys of the trust bundle.
+//! the form, the header and the claims, the lifetime and that `lst` is canonical base64url. It keeps the list
+//! compressed: [`StatusListToken::inflate`] reads it, once the signatures have been verified. `parse` verifies no
+//! signature and compares no claim to a receipt or a clock, which the verification core does with the keys of the
+//! trust bundle.
 //!
 //! The standard defines the compact JWT. The profile adds a JWS JSON General form with two signatures, `ES256` and
 //! then `ML-DSA-65`, whose payload is canonical and carries a `sig_policy` that names them, and limits the life of a

@@ -2,9 +2,10 @@
 //! draft-ietf-oauth-status-list-21 section 8.3).
 //!
 //! A status list token is evidence of the state of a receipt as of its own `iat` and of nothing later. The check
-//! trusts a token only when every signature it carries verifies with a key that a `status_list_issuers` entry of the
-//! trust bundle lists under a `uri_prefix` that starts its `sub`, and never with a key that has a `revoked_at` or that
-//! was not valid at the `iat` of the token. [`verify_status_list_token`] runs the same check without a receipt.
+//! trusts a token only when every signature it carries verifies with a key of the one `status_list_issuers` entry of
+//! the trust bundle whose `uri_prefix` starts its `sub` (the bundle refuses prefixes that overlap, so no other entry
+//! can speak for the list), and never with a key that has a `revoked_at` or that was not valid at the `iat` of the
+//! token. [`verify_status_list_token`] runs the same check without a receipt.
 
 use crate::options::VerifyOptions;
 use crate::receipt::{PROFILE, verify};
@@ -25,14 +26,18 @@ const STATE: &str = "status";
 /// The report holds the check `trust_bundle` (the clock of the bundle), `status_token`, `status_freshness` when the
 /// list is stale or expired and, when `idx` is given, `status`; it has no claims and no transparency. Without a
 /// receipt there is no URI the `sub` of the token must equal, so `sub` is read and reported, not compared; the keys are
-/// still those of the `status_list_issuers` entries whose `uri_prefix` starts it. [`Report::status`] is filled only when
+/// still those of the `status_list_issuers` entry whose `uri_prefix` starts it. [`Report::status`] is filled only when
 /// `idx` is given and a state was read, with the `sub` of the token as its URI and the `iat` of the token as the date
 /// the state is as of; a state that is not read, because the list has expired, is `indeterminate`, and so is a call that
 /// reads no state with [`VerifyOptions::require_status`].
 ///
-/// The verdict on the token, the freshness and the state is the one that step 10 of
-/// [`verify_receipt`](crate::verify_receipt) gives, with the options `now`, `max_skew`, `historical`, `status_max_age`,
-/// `accept_suspended` and `require_status`. The function does no I/O and never panics.
+/// The checks `status_token`, `status_freshness` and `status` are the ones that step 10 of
+/// [`verify_receipt`](crate::verify_receipt) gives for the same token, index and options (`now`, `max_skew`,
+/// `historical`, `status_max_age`, `accept_suspended` and `require_status`), apart from the comparison of `sub` with a
+/// receipt and the rule on a list older than the receipt, which need a receipt. The result is not always the same:
+/// whoever asks for an index asks for the state, so an index with no state read (an expired list in operational mode)
+/// is `indeterminate` here, while step 10 reports `valid` with `W_STATUS_UNKNOWN` unless `require_status` is set. The
+/// function does no I/O and never panics.
 #[must_use]
 pub fn verify_status_list_token(
     token: &[u8],
@@ -302,8 +307,8 @@ fn fail(code: Code, name: &str, iat: u64) -> Check {
 /// Parses the token and decides whether to trust it, and returns the reason it is not trusted.
 ///
 /// The rules run in this order: the form; `sub` equal to the URI of the receipt, when there is one; every signature,
-/// in order, by a key that a `status_list_issuers` entry whose `uri_prefix` starts `sub` lists, of the algorithm of the
-/// signature, not revoked and valid at the `iat` of the token; `iat` not after `now` plus the skew; the list inflated,
+/// in order, by a key of the `status_list_issuers` entry whose `uri_prefix` starts `sub` (the same entry for every
+/// signature), of the algorithm of the signature, not revoked and valid at the `iat` of the token; `iat` not after `now` plus the skew; the list inflated,
 /// which waits until every signature has verified because an unsigned token must not be able to ask for the work; and
 /// the index within the list.
 fn authentic(
@@ -323,7 +328,7 @@ fn authentic(
         let name = alg.as_str();
         let Some(trusted) = bundle.status_key(token.sub(), signature.kid()) else {
             return Err(format!(
-                "signature {index} ({name}): the kid {} is not a key of a status list issuer whose uri_prefix starts the sub",
+                "signature {index} ({name}): the kid {} is not a key of the status list issuer that covers the sub",
                 signature.kid()
             ));
         };
