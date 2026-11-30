@@ -341,6 +341,7 @@ dependencies = [
  "base64ct",
  "fips204",
  "glemo-formats",
+ "miniz_oxide",
  "ml-dsa",
  "p256",
  "proptest",

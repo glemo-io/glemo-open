@@ -20,6 +20,7 @@ mod options;
 mod receipt;
 mod report;
 pub mod sig;
+mod status;
 pub mod trust;
 
 pub use options::{AgentIdentity, Disclosure, Inputs, SmtProof, VerifyOptions};

@@ -107,8 +107,8 @@ No assertion can fail on these mutants: the test that reaches them never returns
 
 ## Not compiled by the tests
 
-- `crates/glemo-verify-core/src/lib.rs:50:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), true))`
-- `crates/glemo-verify-core/src/lib.rs:50:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), false))`
+- `crates/glemo-verify-core/src/lib.rs:51:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), true))`
+- `crates/glemo-verify-core/src/lib.rs:51:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), false))`
 
   The `fuzzing` module exists only under `--cfg fuzzing`, which `cargo fuzz` sets for the disclosure target, so no test
   build contains the mutated function.

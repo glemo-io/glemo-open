@@ -594,7 +594,6 @@ fn inputs_of_later_slices_are_passed_to_the_core_and_never_ignored() {
         fs::write(&path, contents).expect("write");
         path
     };
-    let tsl = file("status.bin", b"a status list token");
     let checkpoint = file("checkpoint.json", b"{\"checkpoint\":1}");
     let inclusion = file("inclusion.cose", b"an inclusion receipt");
     let attestation_a = file("a.cose", b"first attestation");
@@ -612,13 +611,6 @@ fn inputs_of_later_slices_are_passed_to_the_core_and_never_ignored() {
     let argument = |path: &Path| path.to_string_lossy().into_owned();
 
     let attempts: Vec<(&str, Vec<String>, Report)> = vec![
-        (
-            "--status-list",
-            vec!["--status-list".into(), argument(&tsl)],
-            case.core(&bundle, None, |inputs, _| {
-                inputs.status_list_token = Some(b"a status list token");
-            }),
-        ),
         (
             "--checkpoint",
             vec!["--checkpoint".into(), argument(&checkpoint)],
@@ -692,6 +684,32 @@ fn inputs_of_later_slices_are_passed_to_the_core_and_never_ignored() {
             "{flag}: the core says that the input is not verified"
         );
     }
+}
+
+#[test]
+fn a_status_list_that_is_given_is_verified_and_a_file_that_is_not_one_is_invalid() {
+    let case = Case::vector("R-001");
+    let dir = scratch("status-list-flag");
+    let tsl = dir.join("status.bin");
+    fs::write(&tsl, b"a status list token").expect("write");
+    let bundle = case.bundle();
+    let expected = case.core(&bundle, None, |inputs, _| {
+        inputs.status_list_token = Some(b"a status list token");
+    });
+    let mut args = case.args();
+    args.extend([OsString::from("--status-list"), tsl.into_os_string()]);
+    let output = run(&args);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(stdout(&output), expected.to_json());
+    assert_eq!(expected.result, Result3::Invalid);
+    assert_eq!(expected.code(), Some(Code::StatusToken));
+    assert!(
+        expected
+            .checks
+            .iter()
+            .all(|check| check.status != CheckStatus::Unsupported),
+        "the core verifies a status list that is given"
+    );
 }
 
 #[test]

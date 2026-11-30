@@ -21,7 +21,7 @@ exclude_re = [
     "^crates/glemo-verify-core/src/sig/ed25519\\.rs:76:5: replace split -> \\(u64, u64\\) with \\(0, 1\\)$",
     "^crates/glemo-verify-core/src/sig/ed25519\\.rs:76:5: replace split -> \\(u64, u64\\) with \\(1, 1\\)$",
     "^crates/glemo-verify-core/src/sig/ed25519\\.rs:105:17: replace != with == in fold$",
-    "^crates/glemo-verify-core/src/lib\\.rs:50:9: replace fuzzing::apply_disclosures -> Result<\\(Value, bool\\), Code> with Ok\\(\\(Default::default\\(\\), true\\)\\)$",
-    "^crates/glemo-verify-core/src/lib\\.rs:50:9: replace fuzzing::apply_disclosures -> Result<\\(Value, bool\\), Code> with Ok\\(\\(Default::default\\(\\), false\\)\\)$",
+    "^crates/glemo-verify-core/src/lib\\.rs:51:9: replace fuzzing::apply_disclosures -> Result<\\(Value, bool\\), Code> with Ok\\(\\(Default::default\\(\\), true\\)\\)$",
+    "^crates/glemo-verify-core/src/lib\\.rs:51:9: replace fuzzing::apply_disclosures -> Result<\\(Value, bool\\), Code> with Ok\\(\\(Default::default\\(\\), false\\)\\)$",
 ]
 test_package = ["glemo-formats", "glemo-verify-core", "glemo-vectors"]
