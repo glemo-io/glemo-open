@@ -74,18 +74,26 @@ fn ml_dsa() -> Header {
 struct Sig {
     protected: String,
     header: Option<String>,
+    beside: Option<String>,
 }
 
 fn sig(protected: &Header) -> Sig {
     Sig {
         protected: b64(protected.json().as_bytes()),
         header: None,
+        beside: None,
     }
 }
 
 impl Sig {
     fn with_header(mut self, raw_json: &str) -> Self {
         self.header = Some(raw_json.into());
+        self
+    }
+
+    /// Raw members (`"name":value`) directly in the signature entry, beside `protected` and `signature`.
+    fn with_member(mut self, raw_members: &str) -> Self {
+        self.beside = Some(raw_members.into());
         self
     }
 }
@@ -99,8 +107,13 @@ fn envelope_text(payload: &str, signatures: &[Sig]) -> String {
                 .as_ref()
                 .map(|raw| format!(",\"header\":{raw}"))
                 .unwrap_or_default();
+            let beside = sig
+                .beside
+                .as_ref()
+                .map(|raw| format!(",{raw}"))
+                .unwrap_or_default();
             format!(
-                "{{\"protected\":\"{}\"{header},\"signature\":\"{}\"}}",
+                "{{\"protected\":\"{}\"{header}{beside},\"signature\":\"{}\"}}",
                 sig.protected,
                 b64(&[0xAA; 64])
             )
@@ -668,7 +681,7 @@ fn protected_header_parses_on_its_own() {
 #[test]
 fn unprotected_members_read_only_from_index_0() {
     let at_0 = "{\"disclosures\":[\"d0\"],\"kb_jwt\":\"k0\",\"receipts\":[\"r0\"]}";
-    let at_1 = "{\"disclosures\":[\"d1\"],\"kb_jwt\":\"k1\",\"receipts\":[\"r1\"]}";
+    let at_1 = "{\"kb_jwt\":\"k1\",\"receipts\":[\"r1\"]}";
     let both = parse(&envelope_text(
         CLAIMS,
         &[
@@ -681,6 +694,7 @@ fn unprotected_members_read_only_from_index_0() {
     assert_eq!(unprotected.disclosures(), Some(&["d0".to_string()][..]));
     assert_eq!(unprotected.kb_jwt(), Some("k0"));
     assert_eq!(unprotected.receipts(), Some(&["r0".to_string()][..]));
+    assert!(both.kb_jwt_misplaced());
 
     let only_at_1 = parse(&envelope_text(
         CLAIMS,
@@ -691,6 +705,7 @@ fn unprotected_members_read_only_from_index_0() {
     assert_eq!(unprotected.disclosures(), None);
     assert_eq!(unprotected.kb_jwt(), None);
     assert_eq!(unprotected.receipts(), None);
+    assert!(only_at_1.kb_jwt_misplaced());
 
     let partial = parse(&envelope_text(
         CLAIMS,
@@ -703,22 +718,88 @@ fn unprotected_members_read_only_from_index_0() {
     assert_eq!(partial.unprotected().kb_jwt(), Some("k0"));
     assert_eq!(partial.unprotected().disclosures(), None);
     assert_eq!(partial.unprotected().receipts(), None);
+    assert!(partial.kb_jwt_misplaced());
+
+    let none_later = parse(&envelope_text(
+        CLAIMS,
+        &[
+            sig(&es256()).with_header("{\"kb_jwt\":\"k0\"}"),
+            sig(&ml_dsa()).with_header("{\"receipts\":[\"r1\"]}"),
+        ],
+    ))
+    .expect("a well-formed envelope");
+    assert!(!none_later.kb_jwt_misplaced());
+    let no_headers = parse(&envelope_text(CLAIMS, &[sig(&es256()), sig(&ml_dsa())]))
+        .expect("a well-formed envelope");
+    assert!(!no_headers.kb_jwt_misplaced());
+}
+
+fn three_with_header_at(index: usize, raw_json: &str) -> Vec<Sig> {
+    [es256(), ml_dsa(), es256()]
+        .iter()
+        .enumerate()
+        .map(|(position, header)| {
+            let entry = sig(header);
+            if position == index {
+                entry.with_header(raw_json)
+            } else {
+                entry
+            }
+        })
+        .collect()
 }
 
 #[test]
-fn copies_of_the_unprotected_members_at_other_indexes_are_ignored_even_when_misshapen() {
+fn a_misshapen_receipts_member_at_other_indexes_is_ignored() {
     let envelope = parse(&envelope_text(
         CLAIMS,
         &[
             sig(&es256()),
-            sig(&ml_dsa()).with_header("{\"disclosures\":7,\"kb_jwt\":[],\"receipts\":{\"a\":1}}"),
-            sig(&es256()).with_header("{\"disclosures\":null}"),
+            sig(&ml_dsa()).with_header("{\"receipts\":{\"a\":1}}"),
+            sig(&es256()).with_header("{\"receipts\":null}"),
         ],
     ))
-    .expect("copies at other indexes are not read");
-    assert_eq!(envelope.unprotected().disclosures(), None);
-    assert_eq!(envelope.unprotected().kb_jwt(), None);
+    .expect("copies of receipts at other indexes are not read");
     assert_eq!(envelope.unprotected().receipts(), None);
+    assert!(!envelope.kb_jwt_misplaced());
+}
+
+#[test]
+fn a_kb_jwt_in_a_later_header_is_recorded_whatever_its_type_and_wherever_it_is() {
+    for value in ["\"k1\"", "1", "null", "[]", "{}", "true", "\"\""] {
+        let header = format!("{{\"kb_jwt\":{value}}}");
+        for position in [1, 2] {
+            let signatures = three_with_header_at(position, &header);
+            let envelope = parse(&envelope_text(CLAIMS, &signatures))
+                .unwrap_or_else(|error| panic!("{header} at {position}: {error:?}"));
+            assert!(envelope.kb_jwt_misplaced(), "{header} at {position}");
+            assert_eq!(envelope.unprotected().kb_jwt(), None, "{header}");
+        }
+    }
+}
+
+#[test]
+fn disclosures_in_a_later_header_are_e_parse_whatever_their_type_and_wherever_they_are() {
+    for value in ["[\"d1\"]", "[]", "7", "null", "\"x\"", "{}", "[1]"] {
+        let header = format!("{{\"disclosures\":{value}}}");
+        for position in [1, 2] {
+            let signatures = three_with_header_at(position, &header);
+            assert_eq!(
+                rejection(&envelope_text(CLAIMS, &signatures)),
+                Code::Parse,
+                "{header} at {position}"
+            );
+        }
+        let both = [
+            sig(&es256()).with_header("{\"disclosures\":[\"d0\"]}"),
+            sig(&ml_dsa()).with_header(&header),
+        ];
+        assert_eq!(
+            rejection(&envelope_text(CLAIMS, &both)),
+            Code::Parse,
+            "{header}"
+        );
+    }
 }
 
 #[test]
@@ -780,18 +861,7 @@ fn nesting_beyond_the_json_limit_is_e_parse_in_a_small_stack() {
 }
 
 fn rejection_of_unprotected(index: usize, raw_json: &str) -> Code {
-    let signatures: Vec<Sig> = [es256(), ml_dsa(), es256()]
-        .iter()
-        .enumerate()
-        .map(|(position, header)| {
-            let entry = sig(header);
-            if position == index {
-                entry.with_header(raw_json)
-            } else {
-                entry
-            }
-        })
-        .collect();
+    let signatures = three_with_header_at(index, raw_json);
     rejection(&envelope_text(CLAIMS, &signatures))
 }
 
@@ -906,15 +976,251 @@ fn step_1_still_runs_over_every_signature_before_any_unprotected_header_is_judge
 }
 
 #[test]
-fn the_three_unprotected_members_stay_unvalidated_in_content_at_indexes_above_0() {
+fn receipts_stays_unvalidated_in_content_at_indexes_above_0() {
     let envelope = parse(&envelope_text(
         CLAIMS,
         &[
             sig(&es256()),
-            sig(&ml_dsa()).with_header("{\"disclosures\":7,\"kb_jwt\":[],\"receipts\":{}}"),
+            sig(&ml_dsa()).with_header("{\"receipts\":{}}"),
         ],
     ));
     assert!(envelope.is_ok(), "{envelope:?}");
+}
+
+#[test]
+fn step_1_reports_disclosures_in_a_later_header_before_any_header_error() {
+    let text = format!(
+        "{{\"payload\":\"{}\",\"signatures\":[{{\"protected\":\"{}\",\"header\":{{\"x5c\":[]}},\
+         \"signature\":\"AA\"}},{{\"protected\":\"{}\",\"header\":{{\"disclosures\":[]}},\"signature\":\"AA\"}}]}}",
+        b64(CLAIMS.as_bytes()),
+        b64(es256().json().as_bytes()),
+        b64(ml_dsa().json().as_bytes())
+    );
+    assert_eq!(rejection(&text), Code::Parse);
+}
+
+fn with_top_level(member: &str) -> String {
+    let text = valid_text();
+    let body = text.strip_suffix('}').expect("an object");
+    format!("{body},{member}}}")
+}
+
+#[test]
+fn a_flattened_member_beside_signatures_is_e_parse_whatever_it_holds_and_wherever_it_is() {
+    let protected = b64(es256().json().as_bytes());
+    for member in [
+        format!("\"protected\":\"{protected}\""),
+        "\"protected\":1".to_owned(),
+        "\"protected\":null".to_owned(),
+        "\"header\":{}".to_owned(),
+        "\"header\":{\"kb_jwt\":\"k\",\"disclosures\":[\"d\"]}".to_owned(),
+        "\"header\":[]".to_owned(),
+        "\"header\":null".to_owned(),
+        "\"signature\":\"AA\"".to_owned(),
+        "\"signature\":7".to_owned(),
+    ] {
+        assert_eq!(rejection(&with_top_level(&member)), Code::Parse, "{member}");
+        let first = valid_text().replacen('{', &format!("{{{member},"), 1);
+        assert_eq!(rejection(&first), Code::Parse, "{member} first");
+    }
+    let all = with_top_level(&format!(
+        "\"protected\":\"{protected}\",\"header\":{{}},\"signature\":\"AA\""
+    ));
+    assert_eq!(rejection(&all), Code::Parse);
+}
+
+#[test]
+fn a_flattened_member_is_reported_at_step_1_before_any_header_error() {
+    let text = envelope_text(CLAIMS, &[sig(&es256().set("alg", "\"ES384\""))]);
+    assert_eq!(
+        rejection_of_header(&es256().set("alg", "\"ES384\"")),
+        Code::AlgNotAllowed
+    );
+    let body = text.strip_suffix('}').expect("an object");
+    assert_eq!(rejection(&format!("{body},\"header\":{{}}}}")), Code::Parse);
+}
+
+#[test]
+fn other_members_at_the_top_level_and_in_a_signature_entry_are_still_ignored() {
+    let text =
+        with_top_level("\"unprotected\":{\"kb_jwt\":\"u\"},\"receipts\":[\"t\"],\"x-extra\":[1,2]");
+    let envelope = parse(&text).expect("members the profile does not define are ignored");
+    let unprotected = envelope.unprotected();
+    assert_eq!(unprotected.kb_jwt(), None);
+    assert_eq!(unprotected.disclosures(), None);
+    assert_eq!(unprotected.receipts(), None);
+    assert!(!envelope.kb_jwt_misplaced());
+    assert_eq!(envelope.signatures().len(), 2);
+
+    let entries = parse(&envelope_text(
+        CLAIMS,
+        &[
+            sig(&es256()).with_member("\"receipts\":[\"e\"],\"unprotected\":{\"kb_jwt\":\"u\"}"),
+            sig(&ml_dsa()).with_member("\"x-extra\":null,\"receipts\":{}"),
+        ],
+    ))
+    .expect("members the profile does not define are ignored");
+    assert_eq!(entries.unprotected().receipts(), None);
+    assert_eq!(entries.unprotected().kb_jwt(), None);
+    assert!(!entries.kb_jwt_misplaced());
+}
+
+const EVERY_TYPE: [&str; 8] = ["\"k\"", "1", "null", "[]", "{}", "true", "\"\"", "[\"k\"]"];
+
+const PLACES: [Option<usize>; 4] = [None, Some(0), Some(1), Some(2)];
+
+/// The envelope with `member` at the top level, or directly in signature entry `index` of three.
+fn with_member_at(place: Option<usize>, member: &str) -> String {
+    let Some(index) = place else {
+        return with_top_level(member);
+    };
+    let signatures: Vec<Sig> = [es256(), ml_dsa(), es256()]
+        .iter()
+        .enumerate()
+        .map(|(position, header)| {
+            let entry = sig(header);
+            if position == index {
+                entry.with_member(member)
+            } else {
+                entry
+            }
+        })
+        .collect();
+    envelope_text(CLAIMS, &signatures)
+}
+
+#[test]
+fn a_kb_jwt_at_the_top_level_or_in_a_signature_entry_is_recorded_whatever_its_type() {
+    for value in EVERY_TYPE {
+        for place in PLACES {
+            let text = with_member_at(place, &format!("\"kb_jwt\":{value}"));
+            let envelope =
+                parse(&text).unwrap_or_else(|error| panic!("{value} {place:?}: {error:?}"));
+            assert!(envelope.kb_jwt_misplaced(), "{value} {place:?}");
+            assert_eq!(envelope.unprotected().kb_jwt(), None, "{value} {place:?}");
+        }
+    }
+}
+
+#[test]
+fn a_misplaced_kb_jwt_is_recorded_beside_a_well_placed_one_and_leaves_it_readable() {
+    for value in EVERY_TYPE {
+        let member = format!("\"kb_jwt\":{value}");
+        let mut signatures = three_with_header_at(0, "{\"kb_jwt\":\"k0\"}");
+        signatures[1] = sig(&ml_dsa()).with_member(&member);
+        let beside = parse(&envelope_text(CLAIMS, &signatures)).expect("a well-formed envelope");
+        assert!(beside.kb_jwt_misplaced(), "{value}");
+        assert_eq!(beside.unprotected().kb_jwt(), Some("k0"), "{value}");
+
+        let top = with_top_level(&member).replacen(
+            "\"signature\"",
+            "\"header\":{\"kb_jwt\":\"k0\"},\"signature\"",
+            1,
+        );
+        let top = parse(&top).expect("a well-formed envelope");
+        assert!(top.kb_jwt_misplaced(), "{value}");
+        assert_eq!(top.unprotected().kb_jwt(), Some("k0"), "{value}");
+    }
+}
+
+#[test]
+fn a_misplaced_kb_jwt_in_any_set_of_places_is_recorded() {
+    const KB_JWT: &str = "\"kb_jwt\":\"k\"";
+    let places = [
+        "top level",
+        "entry 0",
+        "entry 1",
+        "entry 2",
+        "header 1",
+        "header 2",
+    ];
+    for set in 1_u32..(1 << places.len()) {
+        let at = |bit: usize| set & (1 << bit) != 0;
+        let signatures: Vec<Sig> = [es256(), ml_dsa(), es256()]
+            .iter()
+            .enumerate()
+            .map(|(index, protected)| {
+                let mut entry = sig(protected);
+                if at(1 + index) {
+                    entry = entry.with_member(KB_JWT);
+                }
+                if index > 0 && at(3 + index) {
+                    entry = entry.with_header(&format!("{{{KB_JWT}}}"));
+                }
+                entry
+            })
+            .collect();
+        let mut text = envelope_text(CLAIMS, &signatures);
+        if at(0) {
+            text = format!("{},{KB_JWT}}}", text.strip_suffix('}').expect("an object"));
+        }
+        let envelope = parse(&text).unwrap_or_else(|error| panic!("{set:#b}: {error:?}"));
+        assert!(envelope.kb_jwt_misplaced(), "{set:#b}");
+        assert_eq!(envelope.unprotected().kb_jwt(), None, "{set:#b}");
+    }
+}
+
+#[test]
+fn a_kb_jwt_in_a_protected_header_is_ignored() {
+    for value in EVERY_TYPE {
+        for index in [0, 1] {
+            let mut protected = [es256(), ml_dsa()];
+            protected[index] = protected[index].clone().set("kb_jwt", value);
+            let envelope = parse(&envelope_text(
+                CLAIMS,
+                &[sig(&protected[0]), sig(&protected[1])],
+            ))
+            .unwrap_or_else(|error| panic!("{value} at {index}: {error:?}"));
+            assert!(!envelope.kb_jwt_misplaced(), "{value} at {index}");
+            assert_eq!(envelope.unprotected().kb_jwt(), None, "{value} at {index}");
+        }
+    }
+    let envelope = parse(&envelope_text(
+        CLAIMS,
+        &[
+            sig(&es256()).with_header("{\"kb_jwt\":\"k0\"}"),
+            sig(&ml_dsa().set("kb_jwt", "\"p1\"")),
+        ],
+    ))
+    .expect("a well-formed envelope");
+    assert!(!envelope.kb_jwt_misplaced());
+    assert_eq!(envelope.unprotected().kb_jwt(), Some("k0"));
+}
+
+#[test]
+fn disclosures_at_the_top_level_or_in_a_signature_entry_are_e_parse_whatever_their_type() {
+    for value in ["[\"d\"]", "[]", "7", "null", "\"x\"", "{}", "[1]", "true"] {
+        for place in PLACES {
+            let text = with_member_at(place, &format!("\"disclosures\":{value}"));
+            assert_eq!(rejection(&text), Code::Parse, "{value} {place:?}");
+        }
+        let first = envelope_text(
+            CLAIMS,
+            &[sig(&es256())
+                .with_header("{\"disclosures\":[\"d0\"],\"kb_jwt\":\"k0\"}")
+                .with_member(&format!("\"disclosures\":{value}"))],
+        );
+        assert_eq!(rejection(&first), Code::Parse, "{value} beside a header");
+    }
+}
+
+#[test]
+fn step_1_reports_a_misplaced_disclosures_member_before_any_header_error() {
+    let wrong = es256().set("alg", "\"ES384\"");
+    let text = envelope_text(CLAIMS, &[sig(&wrong).with_header("{\"x5c\":[]}")]);
+    assert_eq!(rejection(&text), Code::AlgNotAllowed);
+    let body = text.strip_suffix('}').expect("an object");
+    assert_eq!(
+        rejection(&format!("{body},\"disclosures\":[]}}")),
+        Code::Parse
+    );
+    let entry = envelope_text(
+        CLAIMS,
+        &[sig(&wrong)
+            .with_header("{\"x5c\":[]}")
+            .with_member("\"disclosures\":[]")],
+    );
+    assert_eq!(rejection(&entry), Code::Parse);
 }
 
 proptest! {

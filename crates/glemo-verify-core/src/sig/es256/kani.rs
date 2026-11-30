@@ -24,7 +24,7 @@ const ZERO: [u8; 32] = [0; 32];
 /// For every 64 bytes the decoding accepts exactly the `r || s` with both halves in `[1, n - 1]` and `s` at most
 /// `n / 2`, answers `Invalid` for a half out of range and `HighS` for a high `s` of a signature otherwise in range,
 /// and never panics. Unwind 70: the 64 bytes that `Signature::from_slice` copies into its fixed-size arrays. Proof time:
-/// 187 s.
+/// 165 s.
 #[kani::proof]
 #[kani::unwind(70)]
 fn a_64_byte_signature_is_accepted_exactly_when_its_scalars_are_in_range_and_s_is_low() {

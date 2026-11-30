@@ -104,18 +104,19 @@ fn matches(pattern: &str, name: &str) -> bool {
     while n < name.len() {
         match pattern.get(p) {
             Some('*') => {
-                resume = Some((p, n));
                 p += 1;
+                resume = Some((p, n));
             }
             Some(&c) if c == '?' || c == name[n] => {
                 p += 1;
                 n += 1;
             }
             _ => match resume {
-                Some((star, from)) => {
-                    resume = Some((star, from + 1));
-                    p = star + 1;
-                    n = from + 1;
+                Some((after, from)) => {
+                    let next = from + 1;
+                    resume = Some((after, next));
+                    p = after;
+                    n = next;
                 }
                 None => return false,
             },
@@ -232,6 +233,14 @@ impl Options {
             None => Ok(false),
             Some(Value::Bool(flag)) => Ok(*flag),
             Some(_) => Err(format!("option {name} is not true or false")),
+        }
+    }
+
+    fn text(&self, name: &str) -> Result<Option<String>, String> {
+        match member(&self.0, name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(format!("option {name} is not text")),
         }
     }
 
@@ -375,6 +384,8 @@ fn receipt(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
             "require_witnessed",
             "require_status",
             "i_am_audience",
+            "expected_aud",
+            "expected_nonce",
         ],
     )?;
     let mut verify_options = VerifyOptions::new(options.now()?);
@@ -388,6 +399,8 @@ fn receipt(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
     verify_options.require_witnessed = options.flag("require_witnessed")?;
     verify_options.require_status = options.flag("require_status")?;
     verify_options.i_am_audience = options.flag("i_am_audience")?;
+    verify_options.expected_aud = options.text("expected_aud")?;
+    verify_options.expected_nonce = options.text("expected_nonce")?;
     let expected_exit = expected_exit(vector, listed, vector.kind == Kind::Receipt)?;
     let bundle = TrustBundle::from_anchor(file(vector, "input/trust.json")?, &pin(vector)?)
         .map_err(|error| format!("the trust bundle is not accepted: {error}"))?;

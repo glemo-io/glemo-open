@@ -90,7 +90,8 @@ pub(crate) struct ReceiptArgs {
     /// Require a status list, or the result is indeterminate
     #[arg(long)]
     pub(crate) require_status: bool,
-    /// The verifier is the audience of the receipt, which excuses a missing key-binding JWT
+    /// The verifier is the audience of the receipt, which excuses a missing key-binding JWT; one that is given is
+    /// verified all the same
     #[arg(long)]
     pub(crate) i_am_audience: bool,
     /// Print no report; the exit code is the only output
@@ -104,17 +105,25 @@ pub(crate) struct ReceiptArgs {
     /// The previous receipt that the receipt names in `prev`
     #[arg(long, value_name = "FILE")]
     pub(crate) prev: Option<PathBuf>,
-    /// The disclosures: a JSON array of base64url strings, or a receipt that carries them
+    /// The disclosures: a JSON array of base64url strings, or a receipt that carries them. A receipt is read as the
+    /// verifier reads one, and when steps 1 or 2 refuse it the file is an input error (exit 3) whose message names the
+    /// code that the same object would get as a receipt, such as E_PARSE or E_TYP
     #[arg(long, value_name = "FILE")]
     pub(crate) disclosures: Option<PathBuf>,
-    /// The key-binding JWT of a presentation, as text (not verified in this version)
+    /// The key-binding JWT of a presentation, as text: step 9 verifies it with the holder key of the receipt's `cnf`
+    /// and needs --aud and --nonce; a receipt may carry it in `signatures[0].header.kb_jwt` instead, and when both are
+    /// given they must be the same text (whitespace around the token in the file is ignored). A `kb_jwt` anywhere else
+    /// in the receipt (at the top level, directly in a signature entry or in the header of a later signature) is
+    /// E_KB_JWT, and only one inside a protected header is ignored
     #[arg(long, value_name = "FILE", requires_all = ["aud", "nonce"])]
     pub(crate) kb_jwt: Option<PathBuf>,
-    /// The audience the key-binding JWT must name
-    #[arg(long, value_name = "AUD", requires = "kb_jwt")]
+    /// The audience the key-binding JWT must name, whether it is given with --kb-jwt or carried in the header of the
+    /// receipt; needs --nonce
+    #[arg(long, value_name = "AUD", requires = "nonce")]
     pub(crate) aud: Option<String>,
-    /// The nonce the key-binding JWT must carry
-    #[arg(long, value_name = "NONCE", requires = "kb_jwt")]
+    /// The nonce the key-binding JWT must carry, whether it is given with --kb-jwt or carried in the header of the
+    /// receipt; needs --aud
+    #[arg(long, value_name = "NONCE", requires = "aud")]
     pub(crate) nonce: Option<String>,
     /// A status list token (not verified in this version)
     #[arg(long, value_name = "FILE")]

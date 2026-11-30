@@ -4,6 +4,7 @@ use crate::cli::{Format, ReceiptArgs};
 use crate::input;
 use crate::output::{self, Failure, INVALID};
 use crate::trust;
+use glemo_formats::envelope::Envelope;
 use glemo_formats::json::{self, Value};
 use glemo_verify_core::trust::TrustBundle;
 use glemo_verify_core::{Disclosure, Inputs, Report, SmtProof, VerifyOptions, verify_receipt};
@@ -75,40 +76,35 @@ fn unreadable(path: &Path, what: &str, reason: &str) -> Failure {
     Failure::input(format!("cannot read {what} {}: {reason}", path.display()))
 }
 
-/// The disclosures of a file: a JSON array of base64url strings or a receipt whose first signature carries them in
-/// `header.disclosures` (profile section 6.5).
+/// The disclosures of a file: a JSON array of base64url strings, or a receipt whose first signature carries them in
+/// `header.disclosures` (profile section 6.5). A receipt is read as the verifier reads one, so a malformed or
+/// misplaced member gets the error it would get at step 1 or 2.
 fn disclosures(bytes: &[u8]) -> Result<Vec<Disclosure>, String> {
     let value =
         json::parse(bytes).map_err(|error| format!("not JSON: {} ({error})", error.code()))?;
-    let list = match &value {
-        Value::Array(_) => Some(&value),
-        Value::Object(members) => {
-            let Some(Value::Array(signatures)) = members.get("signatures") else {
-                return Err("neither a list of disclosures nor a receipt".to_owned());
-            };
-            let Some(Value::Object(first)) = signatures.first() else {
-                return Err("neither a list of disclosures nor a receipt".to_owned());
-            };
-            match first.get("header") {
-                Some(Value::Object(header)) => header.get("disclosures"),
-                None => None,
-                Some(_) => {
-                    return Err("the header of the first signature is not an object".to_owned());
-                }
-            }
+    let items = match value {
+        Value::Array(items) => items,
+        Value::Object(_) => {
+            let envelope = Envelope::parse(bytes).map_err(|error| {
+                format!(
+                    "an object that is refused as a receipt: {} ({error})",
+                    error.code()
+                )
+            })?;
+            return Ok(envelope
+                .unprotected()
+                .disclosures()
+                .unwrap_or_default()
+                .iter()
+                .map(|text| Disclosure::new(text.clone()))
+                .collect());
         }
         _ => return Err("neither a list of disclosures nor a receipt".to_owned()),
     };
-    let Some(list) = list else {
-        return Ok(Vec::new());
-    };
-    let Value::Array(items) = list else {
-        return Err("the disclosures are not a list".to_owned());
-    };
     items
-        .iter()
+        .into_iter()
         .map(|item| match item {
-            Value::String(text) => Ok(Disclosure::new(text.clone())),
+            Value::String(text) => Ok(Disclosure::new(text)),
             _ => Err("a disclosure is not a string".to_owned()),
         })
         .collect()

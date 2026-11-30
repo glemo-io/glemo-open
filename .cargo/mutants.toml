@@ -8,6 +8,8 @@ exclude_re = [
     "^crates/glemo-formats/src/claims/ctx\\.rs:63:9: delete match arm Code::Parse \\| Code::Canon in rank$",
     "^crates/glemo-formats/src/claims/ctx\\.rs:64:9: delete match arm Code::ProfileUnsupported in rank$",
     "^crates/glemo-verify-core/src/sig/ed25519\\.rs:98:24: replace \\| with \\^ in sub_raw$",
+    "^tools/glemo-vectors/src/receipt\\.rs:298:29: replace \\| with \\^ in pseudonym::text$",
+    "^tools/glemo-vectors/src/receipt\\.rs:302:29: replace \\| with \\^ in pseudonym::long$",
     "^crates/glemo-formats/src/json\\.rs:194:22: replace \\+= with \\*= in Parser<'_>::skip_whitespace$",
     "^crates/glemo-formats/src/json\\.rs:303:22: replace \\+= with \\*= in Parser<'_>::digits$",
     "^crates/glemo-formats/src/json\\.rs:366:26: replace \\+= with \\*= in Parser<'_>::string$",
@@ -18,7 +20,7 @@ exclude_re = [
     "^crates/glemo-verify-core/src/sig/ed25519\\.rs:76:5: replace split -> \\(u64, u64\\) with \\(0, 1\\)$",
     "^crates/glemo-verify-core/src/sig/ed25519\\.rs:76:5: replace split -> \\(u64, u64\\) with \\(1, 1\\)$",
     "^crates/glemo-verify-core/src/sig/ed25519\\.rs:105:17: replace != with == in fold$",
-    "^crates/glemo-verify-core/src/lib\\.rs:48:9: replace fuzzing::apply_disclosures -> Result<\\(Value, bool\\), Code> with Ok\\(\\(Default::default\\(\\), true\\)\\)$",
-    "^crates/glemo-verify-core/src/lib\\.rs:48:9: replace fuzzing::apply_disclosures -> Result<\\(Value, bool\\), Code> with Ok\\(\\(Default::default\\(\\), false\\)\\)$",
+    "^crates/glemo-verify-core/src/lib\\.rs:50:9: replace fuzzing::apply_disclosures -> Result<\\(Value, bool\\), Code> with Ok\\(\\(Default::default\\(\\), true\\)\\)$",
+    "^crates/glemo-verify-core/src/lib\\.rs:50:9: replace fuzzing::apply_disclosures -> Result<\\(Value, bool\\), Code> with Ok\\(\\(Default::default\\(\\), false\\)\\)$",
 ]
 test_package = ["glemo-formats", "glemo-verify-core", "glemo-vectors"]

@@ -63,15 +63,8 @@ fn a_receipt_bound_to_a_holder_key_needs_a_key_binding_unless_the_verifier_is_th
     assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
 
     let report = verify(&vector, |inputs| inputs.kb_jwt = Some("a.b.c"));
-    assert_eq!(report.result, Result3::Indeterminate);
-    assert_eq!(
-        report
-            .checks
-            .iter()
-            .find(|c| c.id == "key_binding")
-            .map(|c| c.status),
-        Some(CheckStatus::Unsupported)
-    );
+    assert_eq!(report.result, Result3::Invalid);
+    assert_eq!(failure(&report), Some(("key_binding", Code::KbJwt)));
 }
 
 fn verify_with(vector: &Vector, edit: impl FnOnce(&mut VerifyOptions)) -> Report {
@@ -1567,4 +1560,232 @@ fn the_signers_are_the_classical_algorithm_and_then_ml_dsa_65_with_nothing_betwe
         "{}",
         detail_of_failure(&report)
     );
+}
+
+fn generated_corpus() -> &'static crate::Corpus {
+    static CORPUS: std::sync::LazyLock<crate::Corpus> = std::sync::LazyLock::new(crate::corpus);
+    &CORPUS
+}
+
+fn presentation_file(id: &str, name: &str) -> Vec<u8> {
+    let path = format!("TV-P/{id}/{name}");
+    generated_corpus()
+        .files()
+        .get(&path)
+        .unwrap_or_else(|| panic!("{path} is generated"))
+        .clone()
+}
+
+fn presentation_receipt(id: &str) -> Value {
+    serde_json::from_slice(&presentation_file(id, "input/receipt.json")).expect("a receipt")
+}
+
+fn verify_presentation(id: &str, receipt: &Value) -> Report {
+    verify_presentation_as(id, receipt, |_| {})
+}
+
+fn verify_presentation_as(
+    id: &str,
+    receipt: &Value,
+    edit: impl FnOnce(&mut VerifyOptions),
+) -> Report {
+    let pin: [u8; 32] = <base64ct::Base64UrlUnpadded as base64ct::Encoding>::decode_vec(
+        String::from_utf8_lossy(&presentation_file(id, "input/pin")).trim(),
+    )
+    .expect("a pin")
+    .try_into()
+    .expect("32 bytes");
+    let bundle = glemo_verify_core::trust::TrustBundle::from_anchor(
+        &presentation_file(id, "input/trust.json"),
+        &pin,
+    )
+    .expect("the pinned bundle");
+    let options: Value =
+        serde_json::from_slice(&presentation_file(id, "input/options.json")).expect("options");
+    let mut verify = VerifyOptions::new(options["now"].as_u64().expect("now"));
+    verify.expected_aud = options["expected_aud"].as_str().map(str::to_owned);
+    verify.expected_nonce = options["expected_nonce"].as_str().map(str::to_owned);
+    edit(&mut verify);
+    verify_receipt(
+        &serde_json::to_vec(receipt).expect("JSON"),
+        &Inputs::new(&bundle),
+        &verify,
+    )
+}
+
+fn token_of(receipt: &Value) -> (Value, Value) {
+    let text = receipt["signatures"][0]["header"]["kb_jwt"]
+        .as_str()
+        .expect("a kb_jwt");
+    let parts: Vec<&str> = text.split('.').collect();
+    let decode = |part: &str| -> Value {
+        serde_json::from_slice(
+            &<base64ct::Base64UrlUnpadded as base64ct::Encoding>::decode_vec(part).expect("b64"),
+        )
+        .expect("JSON")
+    };
+    (decode(parts[0]), decode(parts[1]))
+}
+
+/// A compact JWS that `signer` signs for real over `header` and `claims`.
+fn mint(signer: &Signer, header: &Value, claims: &Value) -> String {
+    let input = format!(
+        "{}.{}",
+        b64(&crate::bundle::canonical(header)),
+        b64(&crate::bundle::canonical(claims))
+    );
+    format!("{input}.{}", b64(&signer.sign(input.as_bytes())))
+}
+
+fn public_jwk(signer: &Signer) -> Value {
+    let mut jwk = signer.jwk.clone();
+    jwk.as_object_mut().expect("an object").remove("alg");
+    jwk
+}
+
+#[test]
+fn the_key_binding_jwt_of_p_007_verifies_and_each_single_change_to_it_is_e_kb_jwt() {
+    let receipt = presentation_receipt("P-007");
+    let report = verify_presentation("P-007", &receipt);
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.id == "key_binding")
+        .expect("a key binding check");
+    assert_eq!(check.status, CheckStatus::Pass);
+
+    let kb_failure = |receipt: &Value, cause: &str| {
+        let report = verify_presentation("P-007", receipt);
+        assert_eq!(report.result, Result3::Invalid, "{:?}", report.checks);
+        assert!(
+            detail_of_failure(&report).contains(cause),
+            "{cause}: {}",
+            detail_of_failure(&report)
+        );
+        failure(&report).map(|(id, code)| (id.to_owned(), code))
+    };
+    let expected = Some(("key_binding".to_owned(), Code::KbJwt));
+    let (header, claims) = token_of(&receipt);
+
+    let stranger = Signer::es256("holder/stranger");
+    let mut other_key = receipt.clone();
+    let mut other_header = header.clone();
+    other_header["jwk"] = public_jwk(&stranger);
+    other_key["signatures"][0]["header"]["kb_jwt"] = mint(&stranger, &other_header, &claims).into();
+    assert_eq!(
+        kb_failure(&other_key, "does not have the thumbprint cnf.jkt"),
+        expected,
+        "another holder key, named in the header"
+    );
+
+    let mut impostor = receipt.clone();
+    impostor["signatures"][0]["header"]["kb_jwt"] = mint(&stranger, &header, &claims).into();
+    assert_eq!(
+        kb_failure(&impostor, "signature does not verify with the holder key"),
+        expected,
+        "another key signs, the holder key is named"
+    );
+
+    let mut moved = receipt.clone();
+    let text = moved["signatures"][0]["header"]["kb_jwt"].take();
+    moved["signatures"][0]["header"]
+        .as_object_mut()
+        .expect("a header")
+        .remove("kb_jwt");
+    moved["signatures"][1]["header"] = json!({"kb_jwt": text});
+    assert_eq!(
+        kb_failure(&moved, "signature other than the first"),
+        expected,
+        "the second signature's header"
+    );
+
+    let mut fewer = receipt.clone();
+    let list = fewer["signatures"][0]["header"]["disclosures"]
+        .as_array_mut()
+        .expect("disclosures");
+    assert!(list.len() >= 2);
+    list.pop();
+    assert_eq!(
+        kb_failure(&fewer, "sd_hash is not the digest of the presentation"),
+        expected,
+        "one disclosure removed from the header"
+    );
+
+    let mut reordered = receipt.clone();
+    reordered["signatures"][0]["header"]["disclosures"]
+        .as_array_mut()
+        .expect("disclosures")
+        .reverse();
+    assert_eq!(
+        kb_failure(&reordered, "sd_hash is not the digest of the presentation"),
+        expected,
+        "the disclosures in another order"
+    );
+}
+
+#[test]
+fn the_receipt_of_p_007_without_its_key_binding_jwt_is_e_kb_required_unless_the_verifier_is_the_audience()
+ {
+    let mut receipt = presentation_receipt("P-007");
+    receipt["signatures"][0]["header"]
+        .as_object_mut()
+        .expect("a header")
+        .remove("kb_jwt");
+    let report = verify_presentation("P-007", &receipt);
+    assert_eq!(failure(&report), Some(("key_binding", Code::KbRequired)));
+    assert_eq!(report.result, Result3::Invalid);
+
+    let report = verify_presentation_as("P-007", &receipt, |options| options.i_am_audience = true);
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.id == "key_binding")
+        .expect("a key binding check");
+    assert_eq!(check.status, CheckStatus::Skipped);
+}
+
+fn pseudonym_from_bytes(cbor: &[u8]) -> String {
+    format!("urn:glemo:sub:{}", b64(&Sha256::digest(cbor)))
+}
+
+#[test]
+fn the_pseudonym_is_the_hash_of_the_deterministic_cbor_array_of_section_2_4() {
+    let salt = Sha256::digest(b"glemo-test-salt-256/label");
+    let mut expected = vec![0x84, 0x6c];
+    expected.extend_from_slice(b"glemo/sub/v1");
+    expected.push(0x68);
+    expected.extend_from_slice(b"acme-pay");
+    expected.push(0x6a);
+    expected.extend_from_slice(b"customer-1");
+    expected.extend_from_slice(&[0x58, 0x20]);
+    expected.extend_from_slice(&salt);
+    assert_eq!(
+        crate::receipt::pseudonym("acme-pay", "customer-1", "label"),
+        pseudonym_from_bytes(&expected)
+    );
+}
+
+#[test]
+fn the_pseudonym_puts_the_length_of_a_text_of_23_bytes_in_the_head_and_of_one_of_24_bytes_in_the_next_byte()
+ {
+    let salt = Sha256::digest(b"glemo-test-salt-256/label");
+    let (short, long) = ("t".repeat(23), "t".repeat(24));
+    for (tenant, head) in [(&short, vec![0x77]), (&long, vec![0x78, 0x18])] {
+        let mut expected = vec![0x84, 0x6c];
+        expected.extend_from_slice(b"glemo/sub/v1");
+        expected.extend_from_slice(&head);
+        expected.extend_from_slice(tenant.as_bytes());
+        expected.push(0x6a);
+        expected.extend_from_slice(b"customer-1");
+        expected.extend_from_slice(&[0x58, 0x20]);
+        expected.extend_from_slice(&salt);
+        assert_eq!(
+            crate::receipt::pseudonym(tenant, "customer-1", "label"),
+            pseudonym_from_bytes(&expected),
+            "a tenant of {} bytes",
+            tenant.len()
+        );
+    }
 }

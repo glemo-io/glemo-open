@@ -71,6 +71,70 @@ impl<'k> SigPlan<'k> {
     }
 }
 
+/// Which order of the disclosures the `sd_hash` of a key binding JWT covers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SdHashOrder {
+    /// The order of `header.disclosures`, which is what the profile says.
+    AsPresented,
+    /// The disclosures in the opposite order.
+    Reversed,
+}
+
+/// The key binding JWT that a holder adds to a presentation (profile section 3.4): signed with ES256 by `holder`, which
+/// puts its public key in the header, and naming the verifier, the occasion and the presentation.
+pub(crate) struct KeyBinding<'k> {
+    pub(crate) holder: &'k Signer,
+    pub(crate) iat: u64,
+    pub(crate) aud: String,
+    pub(crate) nonce: String,
+    pub(crate) order: SdHashOrder,
+}
+
+impl KeyBinding<'_> {
+    /// The compact JWS over the presentation of the first signature and `disclosures`.
+    fn compact(
+        &self,
+        protected_0: &str,
+        payload: &str,
+        signature_0: &str,
+        disclosures: &[String],
+    ) -> String {
+        assert_eq!(self.holder.alg, "ES256", "a key binding JWT is ES256");
+        let mut jwk = self.holder.jwk.clone();
+        jwk.as_object_mut().expect("an object").remove("alg");
+        let mut hashed: Vec<&str> = disclosures.iter().map(String::as_str).collect();
+        if self.order == SdHashOrder::Reversed {
+            hashed.reverse();
+        }
+        let header = json!({"alg": "ES256", "jwk": jwk, "typ": "kb+jwt"});
+        let claims = json!({
+            "aud": self.aud,
+            "iat": self.iat,
+            "nonce": self.nonce,
+            "sd_hash": sd_hash(protected_0, payload, signature_0, &hashed),
+        });
+        let input = format!("{}.{}", b64(&jcs(&header)), b64(&jcs(&claims)));
+        let signature = self.holder.sign(input.as_bytes());
+        format!("{input}.{}", b64(&signature))
+    }
+}
+
+/// The `sd_hash` of RFC 9901 section 4.3 for this profile: the digest of the SD-JWT serialization that is rebuilt from
+/// the first signature and the disclosures, each followed by `~`.
+pub(crate) fn sd_hash(
+    protected_0: &str,
+    payload: &str,
+    signature_0: &str,
+    disclosures: &[&str],
+) -> String {
+    let mut text = format!("{protected_0}.{payload}.{signature_0}~");
+    for disclosure in disclosures {
+        text.push_str(disclosure);
+        text.push('~');
+    }
+    hash_b64(text.as_bytes())
+}
+
 /// A receipt that is not sealed yet.
 pub(crate) struct Receipt<'k> {
     pub(crate) claims: Value,
@@ -81,6 +145,8 @@ pub(crate) struct Receipt<'k> {
     pub(crate) decision_signature: DecisionSignature,
     pub(crate) signatures: Vec<SigPlan<'k>>,
     pub(crate) padding: usize,
+    /// The key binding JWT that goes in `signatures[0].header.kb_jwt`.
+    pub(crate) key_binding: Option<KeyBinding<'k>>,
 }
 
 /// `JCS(value)`.
@@ -136,6 +202,12 @@ impl Receipt<'_> {
         }
     }
 
+    /// Binds the receipt to `holder`: `cnf.jkt` is the RFC 7638 thumbprint of its key, which is its `kid`.
+    pub(crate) fn bound_to(mut self, holder: &Signer) -> Self {
+        self.claims["cnf"] = json!({"jkt": holder.kid});
+        self
+    }
+
     /// The JSON bytes of the receipt: the payload is the JCS form of the claims and every signature is made now.
     pub(crate) fn seal(mut self) -> Vec<u8> {
         self.sign_decision();
@@ -152,11 +224,17 @@ impl Receipt<'_> {
             if plan.bytes == Bytes::HighS {
                 signature = with_high_s(&signature);
             }
-            let mut entry = json!({"protected": protected, "signature": b64(&signature)});
+            let signature = b64(&signature);
+            let mut entry = json!({"protected": protected, "signature": signature});
             if index == 0 {
                 let mut header = Map::new();
                 if !self.disclosures.is_empty() {
                     header.insert("disclosures".into(), self.disclosures.clone().into());
+                }
+                if let Some(key_binding) = &self.key_binding {
+                    let token =
+                        key_binding.compact(&protected, &payload, &signature, &self.disclosures);
+                    header.insert("kb_jwt".into(), token.into());
                 }
                 if self.padding > 0 {
                     header.insert("padding".into(), "A".repeat(self.padding).into());
@@ -169,6 +247,14 @@ impl Receipt<'_> {
         }
         serde_json::to_vec(&json!({"payload": payload, "signatures": entries}))
             .expect("serializable")
+    }
+}
+
+impl<'k> Receipt<'k> {
+    /// Presents the receipt with `key_binding`, which is signed when the receipt is sealed.
+    pub(crate) fn presented_with(mut self, key_binding: KeyBinding<'k>) -> Self {
+        self.key_binding = Some(key_binding);
+        self
     }
 }
 

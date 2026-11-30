@@ -133,6 +133,7 @@ jobs:
           - json_jcs
           - trust_bundle
           - disclosures
+          - kb_jwt
           - verify_receipt
     env:
       FUZZ_TOOLCHAIN: nightly-2026-11-28
@@ -154,6 +155,8 @@ jobs:
         run: cargo install --locked --version "$CARGO_FUZZ_VERSION" cargo-fuzz
       - name: Check that the lockfile of the fuzz targets is current
         run: cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+      - name: Test the fixed inputs of the fuzz targets
+        run: cargo "+$FUZZ_TOOLCHAIN" test --locked --manifest-path fuzz/Cargo.toml --lib
       - name: Seed the corpus from the conformance vectors
         run: fuzz/seed.sh
       - name: Fuzz the target for one minute
@@ -229,6 +232,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           if [ "$EVENT" != "pull_request" ]; then
             echo "Not a pull request: nothing to check."
@@ -237,9 +241,12 @@ jobs:
           status=0
           for sha in $(git rev-list --no-merges "$BASE..$HEAD"); do
             author="$(git show --no-patch --format='%an <%ae>' "$sha")"
-            case "$author" in
-              "dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>") continue ;;
-            esac
+            committer="$(git show --no-patch --format='%cn <%ce>' "$sha")"
+            if [ "$PR_AUTHOR" = "dependabot[bot]" ] \
+              && [ "$author" = "dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>" ] \
+              && [ "$committer" = "GitHub <noreply@github.com>" ]; then
+              continue
+            fi
             if ! git show --no-patch --format=%B "$sha" | grep -Fxq "Signed-off-by: $author"; then
               echo "::error::Commit $sha has no 'Signed-off-by: $author' line"
               status=1

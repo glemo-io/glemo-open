@@ -19,7 +19,7 @@ generate  writes the conformance vectors into <dir>, a path where nothing exists
           inside it. If <dir> already exists, as a directory, a file or a symbolic link, live
           or dangling, it fails and writes nothing. It never replaces files in place.
 check     builds the vectors in memory and compares them byte for byte with what the emitter
-          owns in <dir>: README.md, MANIFEST.json, TV-C, TV-K, TV-R, fixtures and keys. It
+          owns in <dir>: README.md, MANIFEST.json, TV-C, TV-K, TV-R, TV-P, fixtures and keys. It
           reports the first difference, ignores everything else, such as LICENSE, and writes
           nothing.
 
@@ -29,7 +29,7 @@ of the repository, where target/vectors-new does not exist:
   cargo run -p glemo-vectors -- generate --out target/vectors-new
   diff -r vectors target/vectors-new
   rm -r vectors/README.md vectors/MANIFEST.json vectors/TV-C vectors/TV-K vectors/TV-R \\
-        vectors/fixtures vectors/keys
+        vectors/TV-P vectors/fixtures vectors/keys
   mv target/vectors-new/* vectors/
   rmdir target/vectors-new
   cargo run -p glemo-vectors -- check --against vectors

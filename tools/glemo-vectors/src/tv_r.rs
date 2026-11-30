@@ -24,11 +24,16 @@ pub(crate) const KEY_NBF: u64 = IAT - 30 * 86_400;
 pub(crate) const KEY_EXP: u64 = IAT + 365 * 86_400;
 
 /// The inputs of a verification besides the receipt and the trust bundle.
+#[derive(Clone)]
 pub(crate) struct Options {
     pub(crate) now: u64,
     pub(crate) historical: bool,
     pub(crate) strict_revocation: bool,
     pub(crate) i_am_audience: bool,
+    /// The audience a key binding JWT must name, which the verifier is asked for.
+    pub(crate) expected_aud: Option<String>,
+    /// The nonce a key binding JWT must carry, which the verifier is asked for.
+    pub(crate) expected_nonce: Option<String>,
 }
 
 impl Options {
@@ -38,7 +43,16 @@ impl Options {
             historical: false,
             strict_revocation: false,
             i_am_audience: false,
+            expected_aud: None,
+            expected_nonce: None,
         }
+    }
+
+    /// The same clock, asking for a key binding JWT made for `aud` and `nonce`.
+    pub(crate) fn expecting(mut self, aud: &str, nonce: &str) -> Self {
+        self.expected_aud = Some(aud.to_owned());
+        self.expected_nonce = Some(nonce.to_owned());
+        self
     }
 
     pub(crate) fn render(&self) -> String {
@@ -47,9 +61,21 @@ impl Options {
         } else {
             ""
         };
+        let expected = |name: &str, value: &Option<String>| {
+            value.as_ref().map_or_else(String::new, |text| {
+                format!(
+                    "\"{name}\":{},",
+                    serde_json::to_string(text).expect("a string")
+                )
+            })
+        };
         format!(
-            "{{\"historical\":{},{audience}\"max_skew\":300,\"now\":{},\"strict_revocation\":{}}}\n",
-            self.historical, self.now, self.strict_revocation
+            "{{{}{}\"historical\":{},{audience}\"max_skew\":300,\"now\":{},\"strict_revocation\":{}}}\n",
+            expected("expected_aud", &self.expected_aud),
+            expected("expected_nonce", &self.expected_nonce),
+            self.historical,
+            self.now,
+            self.strict_revocation
         )
     }
 }
@@ -66,6 +92,8 @@ impl Options {
         options.historical = self.historical;
         options.strict_revocation = self.strict_revocation;
         options.i_am_audience = self.i_am_audience;
+        options.expected_aud.clone_from(&self.expected_aud);
+        options.expected_nonce.clone_from(&self.expected_nonce);
         options
     }
 }
@@ -420,10 +448,8 @@ fn all(keys: &Keys) -> Vec<Vector> {
             cx.valid().warns(&["W_EXPIRED"]),
         )
         .at(Options {
-            now: EXP + 301,
             historical: true,
-            strict_revocation: false,
-            i_am_audience: false,
+            ..Options::at(EXP + 301)
         }),
     );
 
@@ -549,10 +575,8 @@ fn all(keys: &Keys) -> Vec<Vector> {
         )
         .with_bundle(revoked_after())
         .at(Options {
-            now: IAT + 90_100,
-            historical: false,
             strict_revocation: true,
-            i_am_audience: false,
+            ..Options::at(IAT + 90_100)
         }),
     );
 
@@ -783,7 +807,7 @@ fn all(keys: &Keys) -> Vec<Vector> {
     v
 }
 
-const README: &str = "# TV-R: receipt vectors\n\nVectors R-001 to R-047 of the receipt profile, except two that this version of the verifier does not yet cover: R-030 needs a log inclusion receipt, which the transparency log provides, and R-035 belongs to the mandate profile. They are listed in `../MANIFEST.json` as deferred. The vectors here exercise steps 1 to 7 and step 15 of the verification algorithm of section 3.2.\n\nEach vector has `expected/exit_code` (the exit code of the manifest), `expected/report.json` (the report of the verifier, frozen byte for byte) and `input/receipt.json` (the receipt), `input/trust.json` (the trust bundle), `input/pin` (the unpadded base64url SHA-256 of the payload of the trust bundle, the anchor the bundle is accepted against), `input/options.json` (the clock `now` in Unix seconds, `max_skew`, `historical` and `strict_revocation`) and, when the vector needs it, `input/prev.json` (the previous receipt). Its `README.md` says what makes the receipt differ from a valid one.\n\nEvery negative vector fails the one check that it names and is otherwise well-formed: signatures that are meant to be valid are made for real, with ES256 (RFC 6979, low `s`) and ML-DSA-65 (the deterministic variant) from the public seeds in `../keys`. The expected result, first fatal code, warnings and exit code of each vector are in `../MANIFEST.json`. The expected report of a vector, `expected/report.json`, is what the verifier of this repository reports for the vector, written by the emitter so that one command reproduces the corpus. It is checked against the manifest, not the other way round: where the two differ the manifest, which was written from the profile text, decides. A valid report lists the warnings `W_STATUS_UNKNOWN` and `W_INCLUSION_UNKNOWN` that the absence of a status list and of an inclusion receipt produces (section 3.8); the manifest leaves those two out of `warnings`, and an invalid report stops at its first failing step and does not reach them.\n\nThe issuer keys are valid from 2026-10-02 to 2027-11-01 and every receipt is issued at 2026-11-01 12:00:00 UTC; the clock of a vector is in its `input/options.json`.\n\nRegenerating gives the same bytes; `../README.md` says how to check the directory and how to regenerate it.\n\nLicence: CC0-1.0.\n";
+const README: &str = "# TV-R: receipt vectors\n\nVectors R-001 to R-047 of the receipt profile, except two that this version of the verifier does not yet cover: R-030 needs a log inclusion receipt, which the transparency log provides, and R-035 belongs to the mandate profile. They are listed in `../MANIFEST.json` as deferred. The vectors here exercise steps 1 to 7 and step 15 of the verification algorithm of section 3.2. A receipt that gets past step 7 also goes through step 8, which verifies and applies its disclosures, but no vector here is built to fail step 8: the vectors of `../TV-P` show its rules and those of step 9.\n\nEach vector has `expected/exit_code` (the exit code of the manifest), `expected/report.json` (the report of the verifier, frozen byte for byte) and `input/receipt.json` (the receipt), `input/trust.json` (the trust bundle), `input/pin` (the unpadded base64url SHA-256 of the payload of the trust bundle, the anchor the bundle is accepted against), `input/options.json` (the clock `now` in Unix seconds, `max_skew`, `historical` and `strict_revocation`) and, when the vector needs it, `input/prev.json` (the previous receipt). Its `README.md` says what makes the receipt differ from a valid one.\n\nEvery negative vector fails the one check that it names and is otherwise well-formed: signatures that are meant to be valid are made for real, with ES256 (RFC 6979, low `s`) and ML-DSA-65 (the deterministic variant) from the public seeds in `../keys`. The expected result, first fatal code, warnings and exit code of each vector are in `../MANIFEST.json`. The expected report of a vector, `expected/report.json`, is what the verifier of this repository reports for the vector, written by the emitter so that one command reproduces the corpus. It is checked against the manifest, not the other way round: where the two differ the manifest, which was written from the profile text, decides. A valid report lists the warnings `W_STATUS_UNKNOWN` and `W_INCLUSION_UNKNOWN` that the absence of a status list and of an inclusion receipt produces (section 3.8); the manifest leaves those two out of `warnings`, and an invalid report stops at its first failing step and does not reach them.\n\nThe issuer keys are valid from 2026-10-02 to 2027-11-01 and every receipt is issued at 2026-11-01 12:00:00 UTC; the clock of a vector is in its `input/options.json`.\n\nRegenerating gives the same bytes; `../README.md` says how to check the directory and how to regenerate it.\n\nLicence: CC0-1.0.\n";
 
 pub(crate) fn trust_bundle(vector: &Vector) -> TrustBundle {
     let pin: [u8; 32] = Base64UrlUnpadded::decode_vec(&vector.bundle.pin)
@@ -830,6 +854,15 @@ fn readme(vector: &Vector) -> String {
     if vector.options.strict_revocation {
         options.push("`strict_revocation` is set".to_owned());
     }
+    if vector.options.i_am_audience {
+        options.push("`i_am_audience` is set".to_owned());
+    }
+    if let (Some(aud), Some(nonce)) = (&vector.options.expected_aud, &vector.options.expected_nonce)
+    {
+        options.push(format!(
+            "the verifier asks for the audience `{aud}` (`expected_aud`) and the nonce `{nonce}` (`expected_nonce`)"
+        ));
+    }
     let expectation = &vector.expectation;
     let outcome = match expectation.code {
         Some(code) => format!(
@@ -862,55 +895,63 @@ fn readme(vector: &Vector) -> String {
     )
 }
 
+/// Writes `vector` under `suite` and lists it in the manifest.
+pub(crate) fn add_vector(
+    corpus: &mut Corpus,
+    entries: &mut Vec<Entry>,
+    suite: &'static str,
+    vector: Vector,
+) {
+    let id = vector.id;
+    corpus.insert(format!("{suite}/{id}/README.md"), readme(&vector));
+    corpus.insert(
+        format!("{suite}/{id}/input/receipt.json"),
+        vector.receipt.clone(),
+    );
+    corpus.insert(
+        format!("{suite}/{id}/input/trust.json"),
+        vector.bundle.bytes.clone(),
+    );
+    corpus.insert(format!("{suite}/{id}/input/pin"), vector.bundle.pin.clone());
+    corpus.insert(
+        format!("{suite}/{id}/input/options.json"),
+        vector.options.render(),
+    );
+    corpus.insert(
+        format!("{suite}/{id}/expected/exit_code"),
+        format!(
+            "{}\n",
+            vector
+                .expectation
+                .exit_code
+                .expect("a receipt has an exit code")
+        ),
+    );
+    for (name, bytes) in &vector.extra {
+        corpus.insert(format!("{suite}/{id}/input/{name}"), bytes.clone());
+    }
+    corpus.insert(
+        format!("{suite}/{id}/expected/report.json"),
+        report(&vector).into_bytes(),
+    );
+    entries.push(Entry {
+        id: id.to_owned(),
+        suite,
+        title: vector.title.to_owned(),
+        section: vector.section.to_owned(),
+        command: Some("receipt"),
+        expectation: Some(vector.expectation),
+        deferred: None,
+    });
+}
+
 pub(crate) fn add(corpus: &mut Corpus, entries: &mut Vec<Entry>) {
     let keys = Keys::new();
     corpus.insert("TV-R/README.md", README);
     for vector in all(&keys) {
-        let id = vector.id;
-        corpus.insert(format!("TV-R/{id}/README.md"), readme(&vector));
-        corpus.insert(
-            format!("TV-R/{id}/input/receipt.json"),
-            vector.receipt.clone(),
-        );
-        corpus.insert(
-            format!("TV-R/{id}/input/trust.json"),
-            vector.bundle.bytes.clone(),
-        );
-        corpus.insert(format!("TV-R/{id}/input/pin"), vector.bundle.pin.clone());
-        corpus.insert(
-            format!("TV-R/{id}/input/options.json"),
-            vector.options.render(),
-        );
-        corpus.insert(
-            format!("TV-R/{id}/expected/exit_code"),
-            format!(
-                "{}\n",
-                vector
-                    .expectation
-                    .exit_code
-                    .expect("a receipt has an exit code")
-            ),
-        );
-        for (name, bytes) in &vector.extra {
-            corpus.insert(format!("TV-R/{id}/input/{name}"), bytes.clone());
-        }
-        corpus.insert(
-            format!("TV-R/{id}/expected/report.json"),
-            report(&vector).into_bytes(),
-        );
-        entries.push(Entry {
-            id: id.to_owned(),
-            suite: "TV-R",
-            title: vector.title.to_owned(),
-            section: vector.section.to_owned(),
-            command: Some("receipt"),
-            expectation: Some(vector.expectation),
-            deferred: None,
-        });
+        add_vector(corpus, entries, "TV-R", vector);
     }
     add_authorization_fixture(corpus, &keys);
-    add_disclosure_fixtures(corpus, &keys);
-    add_holder_bound_fixtures(corpus, &keys);
     entries.push(Entry {
         id: "R-030".to_owned(),
         suite: "TV-R",
@@ -961,134 +1002,6 @@ pub(crate) fn disclosed<'k>(keys: &'k Keys, n: u64, extra: &[&Disclosure]) -> Re
         r.disclosures.push(disclosure.encoded.clone());
     }
     r
-}
-
-const DISCLOSURE_FIXTURES: [(&str, &str); 4] = [
-    (
-        "disclosure-digest-not-in-payload",
-        "A disclosure that the receipt carries and that no digest of the payload matches. Step 8 of section 3.2 rejects it with `E_DISCLOSURE_DIGEST`.",
-    ),
-    (
-        "disclosure-repeated",
-        "A disclosure that the receipt carries twice. Each disclosure appears once, so step 8 rejects the receipt with `E_DISCLOSURE_DIGEST`.",
-    ),
-    (
-        "disclosure-name-collision",
-        "A disclosure that names `aud`, a claim that is in the clear in the payload. Step 8 rejects it with `E_DISCLOSURE_COLLISION`.",
-    ),
-    (
-        "disclosure-short-salt",
-        "A disclosure of `posture` with a salt of 64 bits. The receipt is valid and carries the warning `W_SALT_SHORT`.",
-    ),
-];
-
-/// The receipts of the fixtures that show the disclosure rules of step 8, which no vector of the profile's list covers.
-fn disclosure_fixture_receipts(keys: &Keys) -> Vec<Vec<u8>> {
-    let posture = |bytes: usize| {
-        custom_disclosure(&json!([
-            salt(bytes),
-            "posture",
-            {"risk_state": "normal", "signals_hash": opaque("signals")}
-        ]))
-    };
-    let stray = custom_disclosure(
-        &json!([salt(16), "posture", {"risk_state": "normal", "signals_hash": opaque("other")}]),
-    );
-    let mut repeated = decision_receipt(keys, &Spec::new(201));
-    let first = repeated.disclosures[0].clone();
-    repeated.disclosures.push(first);
-    let on_aud = custom_disclosure(&json!([salt(16), "aud", "urn:glemo:tenant:other"]));
-    vec![
-        {
-            let mut r = decision_receipt(keys, &Spec::new(200));
-            r.disclosures.push(stray.encoded);
-            r.seal()
-        },
-        repeated.seal(),
-        disclosed(keys, 202, &[&on_aud]).seal(),
-        disclosed(keys, 203, &[&posture(8)]).seal(),
-    ]
-}
-
-fn add_disclosure_fixtures(corpus: &mut Corpus, keys: &Keys) {
-    let bundle = bundle(keys);
-    for ((name, description), receipt) in DISCLOSURE_FIXTURES
-        .iter()
-        .zip(disclosure_fixture_receipts(keys))
-    {
-        let dir = format!("fixtures/{name}");
-        corpus.insert(
-            format!("{dir}/README.md"),
-            format!(
-                "# {name}\n\nA fixture of the disclosure rules of step 8 of the receipt verification, not a vector of the profile's list.\n\n{description}\n\n`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds the clock. `expected/report.json` is the report of the verifier.\n\nThe keys are derived from public seeds and are not production keys.\n\nLicence: CC0-1.0.\n"
-            ),
-        );
-        let vector = fixture_vector(&receipt, &bundle);
-        corpus.insert(format!("{dir}/input/receipt.json"), receipt);
-        corpus.insert(format!("{dir}/input/trust.json"), bundle.bytes.clone());
-        corpus.insert(format!("{dir}/input/pin"), bundle.pin.clone());
-        corpus.insert(
-            format!("{dir}/input/options.json"),
-            Options::at(NOW).render(),
-        );
-        corpus.insert(
-            format!("{dir}/expected/report.json"),
-            report(&vector).into_bytes(),
-        );
-    }
-}
-
-const HOLDER_BOUND_FIXTURES: [(&str, bool, &str); 2] = [
-    (
-        "holder-bound-receipt-without-key-binding",
-        false,
-        "The receipt carries `cnf`, a binding to a holder key, and no key-binding JWT is given. Step 9 of section 3.2 rejects it with `E_KB_REQUIRED` and the exit code is 1.",
-    ),
-    (
-        "holder-bound-receipt-as-audience",
-        true,
-        "The same receipt, verified by the party that is its audience (`i_am_audience` in `input/options.json`, `--i-am-audience` on the command line), which needs no key binding. The receipt is valid and the exit code is 0.",
-    ),
-];
-
-/// A valid receipt that carries `cnf`, verified with and without the verifier being its audience.
-fn add_holder_bound_fixtures(corpus: &mut Corpus, keys: &Keys) {
-    let bundle = bundle(keys);
-    let mut receipt = decision_receipt(keys, &Spec::new(204));
-    set(
-        &mut receipt.claims,
-        "/cnf",
-        json!({"jkt": opaque("holder key")}),
-    );
-    let receipt = receipt.seal();
-    for (name, audience, description) in HOLDER_BOUND_FIXTURES {
-        let dir = format!("fixtures/{name}");
-        let mut options = Options::at(NOW);
-        options.i_am_audience = audience;
-        let held = if audience {
-            "the clock and `i_am_audience`"
-        } else {
-            "the clock"
-        };
-        let mut vector = fixture_vector(&receipt, &bundle);
-        vector.options = options;
-        let report = report(&vector);
-        corpus.insert(
-            format!("{dir}/README.md"),
-            format!(
-                "# {name}\n\nA fixture of the key binding rule of step 9 of the receipt verification, not a vector of the profile's list.\n\n{description}\n\n`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds {held}. `expected/report.json` is the report of the verifier and `expected/exit_code` its exit code.\n\nThe keys are derived from public seeds and are not production keys.\n\nLicence: CC0-1.0.\n"
-            ),
-        );
-        corpus.insert(
-            format!("{dir}/expected/exit_code"),
-            format!("{}\n", verify(&vector, |_| {}).exit_code()),
-        );
-        corpus.insert(format!("{dir}/expected/report.json"), report.into_bytes());
-        corpus.insert(format!("{dir}/input/receipt.json"), receipt.clone());
-        corpus.insert(format!("{dir}/input/trust.json"), bundle.bytes.clone());
-        corpus.insert(format!("{dir}/input/pin"), bundle.pin.clone());
-        corpus.insert(format!("{dir}/input/options.json"), vector.options.render());
-    }
 }
 
 const FIXTURE_README: &str = "# Authorization receipt with its mandate\n\nA `kind: authorization` receipt of the shape of the profile example of section 9.7.4, with the `mandate` object that R-020 leaves out. It is not a vector of the profile's list: it is the positive control of R-020, and the tests of this repository check that R-020 is this receipt minus its mandate and that this receipt passes steps 1 to 7 and has no schema finding.\n\nIn an authorization receipt `decision` has no `mode`, no signer and no signature, because the authorization service decides and the issuer is its only signer. The mandate chain, the status evidence and the facts it names are not yet covered by this version of the verifier.\n\n`input/receipt.json` is the receipt and `input/trust.json` is the trust bundle, anchored by `input/pin`; `input/options.json` holds the clock and `expected/report.json` is the report of the verifier.\n\nThe keys are derived from public seeds and are not production keys.\n\nLicence: CC0-1.0.\n";

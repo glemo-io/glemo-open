@@ -82,7 +82,7 @@ cargo test --locked --workspace --all-features
 # test-release
 cargo test --locked --release --workspace
 # kani: the bounded proofs, below
-# fuzz-smoke: one minute of each of the five fuzz targets, below
+# fuzz-smoke: one minute of each of the six fuzz targets, below
 # no-std: on the pinned toolchain, and again with cargo +1.87.0
 rustup target add wasm32-unknown-unknown thumbv7em-none-eabi
 cargo build --locked --release -p glemo-formats -p glemo-verify-core --target wasm32-unknown-unknown --no-default-features
@@ -115,6 +115,8 @@ RUSTFLAGS="--cfg miri" cargo kani -p glemo-verify-core -j 4 --output-format=ters
 cargo install --locked --version 27.1.0 cargo-mutants
 cargo mutants --package glemo-formats --package glemo-verify-core --jobs 8 --output /var/tmp/mutants
 ```
+
+`fuzz/seed.sh` deletes only in a seed directory that it created, marked by a `.fuzz-seed` file, and refuses any other non-empty one. A `fuzz/seeds` directory written by an earlier version of the script has no marker, so the first run refuses it and says so: delete `fuzz/seeds` once (it holds only generated seeds, and `fuzz/corpus`, where libFuzzer keeps what it found, is not touched) and run the script again.
 
 A crash found by a fuzz target is fixed with a regression test and its reproducer committed. A mutant that survives in the signature backends, receipt verification, disclosures, trust bundles or claims validation needs a test that fails on it; one that cannot be killed is named in `mutants-equivalent.md` with the reason no test can kill it, and left out by a pattern in `exclude_re` of `.cargo/mutants.toml` that matches that name alone; `tools/glemo-vectors/tests/repository.rs` fails when the two files disagree. Large builds go to a disk, not to a RAM-backed `/tmp`: set `CARGO_TARGET_DIR` and `TMPDIR`.
 

@@ -2,11 +2,19 @@
 
 `cargo mutants` over `glemo-formats` and `glemo-verify-core` (`.cargo/mutants.toml`) leaves out every mutant in a file
 that matches `**/kani.rs`, through `exclude_globs`, because those files hold the Kani harnesses, which `cargo test` does
-not run, and apart from those exactly the mutants named here, each with the reason no test can kill it. Every bullet that starts with a mutant name, written as
-`cargo mutants --list` prints it, has a pattern in `exclude_re` that matches that name and nothing else, and every
-pattern there has its bullet here; a test in `tools/glemo-vectors/tests/repository.rs` keeps the two lists the same. A
-mutant that a test can distinguish is not listed: it has a test that fails on it. When the code moves, the line and
-column of a name change with it, and the moved mutant shows up in the weekly run until both files are updated.
+not run, and apart from those exactly the mutants named here, each with the reason no test can kill it. Every bullet
+that starts with a mutant name, written as `cargo mutants --list` prints it, has a pattern in `exclude_re` that matches
+that name and nothing else, and every pattern there has its bullet here; a test in
+`tools/glemo-vectors/tests/repository.rs` keeps the two lists the same. A mutant that a test can distinguish is not
+listed: it has a test that fails on it. When the code moves, the line and column of a name change with it, and the moved
+mutant shows up in the weekly run until both files are updated. The two entries under `tools/glemo-vectors` apply when
+the emitter is mutated, which the weekly run (over `glemo-formats` and `glemo-verify-core`) does not do.
+
+`test_package` in `.cargo/mutants.toml` is an option of cargo-mutants 27.1.0 (`test_package` in `src/config.rs:82` of
+that release, described under "Workspaces" in its book): the packages it names are tested for the baseline and for every
+mutant, not only the package that holds the mutant, so a mutant in `glemo-formats` or `glemo-verify-core` can be killed
+by a test of `glemo-vectors`. On the command line, `--test-package` and `--test-workspace=true` override it
+(`src/options.rs`); `--test-workspace=false` does not.
 
 ## Equivalent: the mutant behaves exactly as the code
 
@@ -44,6 +52,12 @@ column of a name change with it, and the moved mutant shows up in the weekly run
 
   The two borrows are never both set: when `a[i] < b[i]` the wrapped difference is at least 1, so subtracting the
   incoming borrow cannot wrap again.
+
+- `tools/glemo-vectors/src/receipt.rs:298:29: replace | with ^ in pseudonym::text`
+- `tools/glemo-vectors/src/receipt.rs:302:29: replace | with ^ in pseudonym::long`
+
+  The major type is shifted left by five bits first, so its low five bits are zero, and the length (below 24, which
+  `text` asserts) or the constant 24 is below 32, so `|` equals `^` for every input that can reach the line.
 
 ## Non-terminating: the mutant never ends, so a run can stop it only by its timeout
 
@@ -88,8 +102,8 @@ No assertion can fail on these mutants: the test that reaches them never returns
 
 ## Not compiled by the tests
 
-- `crates/glemo-verify-core/src/lib.rs:48:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), true))`
-- `crates/glemo-verify-core/src/lib.rs:48:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), false))`
+- `crates/glemo-verify-core/src/lib.rs:50:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), true))`
+- `crates/glemo-verify-core/src/lib.rs:50:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), false))`
 
   The `fuzzing` module exists only under `--cfg fuzzing`, which `cargo fuzz` sets for the disclosure target, so no test
   build contains the mutated function.

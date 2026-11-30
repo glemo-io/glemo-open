@@ -28,6 +28,8 @@ pub(crate) struct Keys {
     pub(crate) attestor_k: Signer,
     pub(crate) attestor_t: Signer,
     pub(crate) es384: Signer,
+    /// The key of a holder that a receipt is bound to.
+    pub(crate) holder: Signer,
 }
 
 impl Keys {
@@ -43,6 +45,7 @@ impl Keys {
             attestor_k: Signer::es256("attestor/k"),
             attestor_t: Signer::es256("attestor/t"),
             es384: Signer::es384("other/es384"),
+            holder: Signer::es256("holder/key-binding"),
         }
     }
 }
@@ -282,6 +285,7 @@ pub(crate) fn decision_receipt<'k>(keys: &'k Keys, spec: &Spec) -> Receipt<'k> {
         decision_signature: DecisionSignature::Honest,
         signatures: issuer_signatures(keys),
         padding: 0,
+        key_binding: None,
     }
 }
 
@@ -465,5 +469,6 @@ pub(crate) fn authorization_receipt(keys: &Keys, n: u64) -> Receipt<'_> {
         decision_signature: DecisionSignature::Absent,
         signatures: issuer_signatures(keys),
         padding: 0,
+        key_binding: None,
     }
 }

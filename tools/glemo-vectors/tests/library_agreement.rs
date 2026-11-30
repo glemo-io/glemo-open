@@ -454,6 +454,26 @@ fn the_receipts_of_the_valid_vectors_are_valid_receipts_in_every_part_the_librar
     }
 }
 
+#[test]
+fn every_presentation_vector_passes_steps_1_to_7_in_the_libraries_and_is_read_by_them() {
+    let mut checked = 0;
+    for entry in manifest()["vectors"].as_array().expect("vectors") {
+        if entry["suite"] != "TV-P" {
+            continue;
+        }
+        let id = format!("TV-P/{}", entry["id"].as_str().expect("an id"));
+        let found = run(&id);
+        assert!(found.fatal.is_empty(), "{id}: {:?}", found.fatal);
+        let receipt = file(&id, "receipt.json").expect("a receipt");
+        let envelope = Envelope::parse(receipt).unwrap_or_else(|error| panic!("{id}: {error}"));
+        let parsed = jcs::parse_canonical(envelope.payload())
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+        Claims::from_value(&parsed).unwrap_or_else(|findings| panic!("{id}: {findings:?}"));
+        checked += 1;
+    }
+    assert_eq!(checked, 13);
+}
+
 /// The signature of the first entry of R-025 and R-008, which the profile rejects although the mathematics accepts it.
 fn first_signature(id: &str) -> (Vec<u8>, Vec<u8>) {
     let object: Value =
@@ -536,9 +556,9 @@ fn digests(value: &Value, out: &mut Vec<String>) {
 #[test]
 fn every_disclosure_of_every_receipt_hashes_to_one_digest_of_its_payload() {
     for (path, bytes) in generated().files() {
-        let defective = ["disclosure-digest-not-in-payload", "disclosure-repeated"]
+        let defective = ["P-003", "P-004"]
             .iter()
-            .any(|name| path.starts_with(&format!("fixtures/{name}/")));
+            .any(|id| path.starts_with(&format!("TV-P/{id}/")));
         if !path.ends_with("/input/receipt.json") || defective {
             continue;
         }

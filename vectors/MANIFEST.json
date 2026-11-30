@@ -157,6 +157,182 @@
       "code": null,
       "command": "receipt",
       "exit_code": 0,
+      "id": "P-001",
+      "path": "TV-P/P-001",
+      "result": "valid",
+      "section": "3.2 step 8",
+      "suite": "TV-P",
+      "title": "Every disclosure presented: the claims in full",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "P-002",
+      "path": "TV-P/P-002",
+      "result": "valid",
+      "section": "3.2 step 8",
+      "suite": "TV-P",
+      "title": "A subset of the disclosures presented: the claims in part",
+      "warnings": []
+    },
+    {
+      "code": "E_DISCLOSURE_DIGEST",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "P-003",
+      "path": "TV-P/P-003",
+      "result": "invalid",
+      "section": "3.2 step 8",
+      "suite": "TV-P",
+      "title": "A disclosure whose digest is not in the payload",
+      "warnings": []
+    },
+    {
+      "code": "E_DISCLOSURE_DIGEST",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "P-004",
+      "path": "TV-P/P-004",
+      "result": "invalid",
+      "section": "3.2 step 8",
+      "suite": "TV-P",
+      "title": "A disclosure presented twice",
+      "warnings": []
+    },
+    {
+      "code": "E_DISCLOSURE_COLLISION",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "P-005",
+      "path": "TV-P/P-005",
+      "result": "invalid",
+      "section": "3.2 step 8",
+      "suite": "TV-P",
+      "title": "A disclosure that names a claim in the clear",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "P-006",
+      "path": "TV-P/P-006",
+      "result": "valid",
+      "section": "3.2 step 8",
+      "suite": "TV-P",
+      "title": "A disclosure with a salt of 64 bits",
+      "warnings": [
+        "W_SALT_SHORT"
+      ]
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "P-007",
+      "path": "TV-P/P-007",
+      "result": "valid",
+      "section": "3.2 step 9, 3.4",
+      "suite": "TV-P",
+      "title": "A key binding JWT that binds the presentation to the holder, the verifier and the occasion",
+      "warnings": []
+    },
+    {
+      "code": "E_KB_JWT",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "P-008",
+      "path": "TV-P/P-008",
+      "result": "invalid",
+      "section": "3.2 step 9, 3.4",
+      "suite": "TV-P",
+      "title": "A key binding JWT for another nonce than the verifier asks for",
+      "warnings": []
+    },
+    {
+      "code": "E_KB_JWT",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "P-009",
+      "path": "TV-P/P-009",
+      "result": "invalid",
+      "section": "3.2 step 9, 3.4",
+      "suite": "TV-P",
+      "title": "A key binding JWT for another audience than the verifier asks for",
+      "warnings": []
+    },
+    {
+      "code": "E_KB_JWT",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "P-010",
+      "path": "TV-P/P-010",
+      "result": "invalid",
+      "section": "3.2 step 9, 3.4",
+      "suite": "TV-P",
+      "title": "A key binding JWT whose sd_hash covers the disclosures in another order",
+      "warnings": []
+    },
+    {
+      "code": "E_KB_REQUIRED",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "P-011",
+      "path": "TV-P/P-011",
+      "result": "invalid",
+      "section": "3.2 step 9, 3.4",
+      "suite": "TV-P",
+      "title": "A receipt bound to a holder key and presented without a key binding JWT",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "P-012",
+      "path": "TV-P/P-012",
+      "result": "valid",
+      "section": "3.2 step 9, 3.4",
+      "suite": "TV-P",
+      "title": "The same receipt verified by its audience",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
+      "id": "P-013",
+      "path": "TV-P/P-013",
+      "result": "valid",
+      "section": "3.2 step 8",
+      "suite": "TV-P",
+      "title": "Decoy digests present",
+      "warnings": []
+    },
+    {
+      "asserted_by": {
+        "decision": "9SUfSHl9mXPPtoRqgjoZlxOHsoZYoJBQeXX_ivkKxxM"
+      },
+      "code": null,
+      "command": "receipt",
+      "exit_code": 0,
       "id": "R-001",
       "path": "TV-R/R-001",
       "result": "valid",

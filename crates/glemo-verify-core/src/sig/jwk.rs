@@ -71,11 +71,42 @@ impl PublicKey {
             return Err(SigError::KeyMalformed);
         };
         let key = match string(members, "kty")? {
-            "EC" => ec(members)?,
+            "EC" => ec(members, true)?,
             "AKP" => akp(members)?,
             _ => return Err(SigError::KeyUnsupported),
         };
         check_declared(members, &key.thumbprint)?;
+        Ok(key)
+    }
+
+    /// Reads the public key of a holder from a JWK object: the `cnf.jwk` of a receipt or the `jwk` of the header of a
+    /// Key Binding JWT (RFC 9901 section 4.1.2, RFC 7800).
+    ///
+    /// The key must be `kty: "EC"` with `crv: "P-256"`, the key type of a Key Binding JWT signed with `ES256`. Unlike
+    /// [`from_jwk`](Self::from_jwk), `alg` is optional, since RFC 7517 makes it so and the examples of RFC 9901 have
+    /// none, but a present `alg` must be `ES256`; and a `kid` is only a label, so it is not compared with the
+    /// thumbprint. Coordinates must be canonical unpadded base64url of 32 bytes and the point must be on the curve; `use`
+    /// must be `sig` and `key_ops` must contain `verify` and no value twice, when present. Other members are ignored.
+    ///
+    /// Use [`from_jwk`](Self::from_jwk) for the keys of trust bundles and issuers: this reader is for the holder only.
+    ///
+    /// # Errors
+    ///
+    /// - [`SigError::KeyMalformed`] for a missing or mistyped member, a bad encoding, a wrong length, a point off the
+    ///   curve or a repeated `key_ops` value.
+    /// - [`SigError::KeyUnsupported`] for a key type other than `EC` or a curve other than `P-256`.
+    /// - [`SigError::KeyPrivate`] if `d` is present, whatever its value.
+    /// - [`SigError::KeyUse`] if `use` or `key_ops` excludes verification.
+    /// - [`SigError::AlgMismatch`] if `alg` is present and is not `ES256`.
+    pub fn from_holder_jwk(jwk: &Value) -> Result<Self, SigError> {
+        let Value::Object(members) = jwk else {
+            return Err(SigError::KeyMalformed);
+        };
+        if string(members, "kty")? != "EC" {
+            return Err(SigError::KeyUnsupported);
+        }
+        let key = ec(members, false)?;
+        check_use(members)?;
         Ok(key)
     }
 
@@ -113,7 +144,7 @@ pub fn thumbprint(key: &PublicKey) -> [u8; 32] {
     key.thumbprint
 }
 
-fn ec(members: &BTreeMap<String, Value>) -> Result<PublicKey, SigError> {
+fn ec(members: &BTreeMap<String, Value>, require_alg: bool) -> Result<PublicKey, SigError> {
     reject_private(members, "d")?;
     if string(members, "crv")? != "P-256" {
         return Err(SigError::KeyUnsupported);
@@ -121,6 +152,7 @@ fn ec(members: &BTreeMap<String, Value>) -> Result<PublicKey, SigError> {
     match members.get("alg") {
         Some(Value::String(alg)) if alg == "ES256" => {}
         Some(Value::String(_)) => return Err(SigError::AlgMismatch),
+        None if !require_alg => {}
         _ => return Err(SigError::KeyMalformed),
     }
     let (x_text, x) = coordinate(members, "x")?;

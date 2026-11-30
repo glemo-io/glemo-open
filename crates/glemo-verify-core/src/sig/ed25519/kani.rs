@@ -43,7 +43,7 @@ fn fold_never_panics() {
     let _ = fold(limbs, carry);
 }
 
-/// `add` never panics. Unwind 6. Proof time: 3 s.
+/// `add` never panics. Unwind 6. Proof time: 2 s.
 #[kani::proof]
 #[kani::unwind(6)]
 fn addition_never_panics() {
@@ -52,7 +52,7 @@ fn addition_never_panics() {
     let _ = add(&a, &b);
 }
 
-/// `sub` never panics. Unwind 6. Proof time: 5 s.
+/// `sub` never panics. Unwind 6. Proof time: 4 s.
 #[kani::proof]
 #[kani::unwind(6)]
 fn subtraction_never_panics() {
@@ -71,7 +71,7 @@ fn multiplication_never_panics() {
 }
 
 /// An encoding whose `y`, with the sign bit cleared, is at or above `2^255 - 19` is refused. Unwind 34: the 32 bytes.
-/// Proof time: 157 s.
+/// Proof time: 136 s.
 #[kani::proof]
 #[kani::unwind(34)]
 fn an_encoding_with_y_at_or_above_the_prime_is_refused() {
@@ -98,7 +98,7 @@ fn encoding_of(y: &Fe, sign: bool) -> [u8; 32] {
     encoding
 }
 
-/// The encoding of `y` equal to 0, the point of order 4, is refused, whatever the sign bit. Unwind 34. Proof time: 161
+/// The encoding of `y` equal to 0, the point of order 4, is refused, whatever the sign bit. Unwind 34. Proof time: 141
 /// s.
 #[kani::proof]
 #[kani::unwind(34)]
@@ -107,7 +107,7 @@ fn the_point_of_order_4_is_refused() {
     assert!(large_order_candidate(&encoding_of(&[0; 4], sign)).is_none());
 }
 
-/// The encoding of `y` equal to 1, the identity, is refused, whatever the sign bit. Unwind 34. Proof time: 155 s.
+/// The encoding of `y` equal to 1, the identity, is refused, whatever the sign bit. Unwind 34. Proof time: 128 s.
 #[kani::proof]
 #[kani::unwind(34)]
 fn the_point_of_order_1_is_refused() {
@@ -116,7 +116,7 @@ fn the_point_of_order_1_is_refused() {
 }
 
 /// The encoding of `y` equal to `p - 1`, the point of order 2, is refused, whatever the sign bit. Unwind 34. Proof
-/// time: 164 s.
+/// time: 161 s.
 #[kani::proof]
 #[kani::unwind(34)]
 fn the_point_of_order_2_is_refused() {
@@ -124,7 +124,7 @@ fn the_point_of_order_2_is_refused() {
     assert!(large_order_candidate(&encoding_of(&sub_raw(&P, &ONE), sign)).is_none());
 }
 
-/// The encoding of the first `y` of the points of order 8 is refused, whatever the sign bit. Unwind 34. Proof time: 161
+/// The encoding of the first `y` of the points of order 8 is refused, whatever the sign bit. Unwind 34. Proof time: 153
 /// s.
 #[kani::proof]
 #[kani::unwind(34)]
@@ -134,7 +134,7 @@ fn the_first_point_of_order_8_is_refused() {
 }
 
 /// The encoding of the second `y` of the points of order 8, `p` minus the first, is refused, whatever the sign bit.
-/// Unwind 34. Proof time: 167 s.
+/// Unwind 34. Proof time: 141 s.
 #[kani::proof]
 #[kani::unwind(34)]
 fn the_second_point_of_order_8_is_refused() {

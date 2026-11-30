@@ -4,7 +4,8 @@
 //! serializes with a fixed key order. [`sig`] holds the signature backends of section 3.1.2 (`ES256` and `ML-DSA-65`) and
 //! the JWK handling that resolves the key of a signature (section 3.2, steps 5 and 6). [`trust`] holds the trust bundle
 //! that those keys come from (section 3.3.2): how the first bundle is accepted against a pin and how each later one
-//! chains from the one held.
+//! chains from the one held. [`key_binding`] holds the digest and the time rules of the key-binding JWT of a
+//! presentation (section 3.4).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -14,6 +15,7 @@ extern crate alloc;
 extern crate std;
 
 mod disclosure;
+pub mod key_binding;
 mod options;
 mod receipt;
 mod report;
