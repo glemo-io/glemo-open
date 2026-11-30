@@ -176,8 +176,8 @@ pub(crate) struct StatusArgs {
     /// The status list token, in the JWS General form of the profile or as the compact JWT of the standard: a file that
     /// cannot be read is an input error (exit 3), and one that is not a valid token is E_STATUS_TOKEN (exit 1)
     pub(crate) list: PathBuf,
-    /// The index of the entry to read; its state is reported as of the date of the list. The check is of the token and
-    /// of that entry, and without it only the token is checked and no entry is read
+    /// The index of the entry to read, whose state is reported as of the date of the list; without it only the token is
+    /// checked and no entry is read
     #[arg(long, value_name = "INDEX")]
     pub(crate) idx: Option<u64>,
     /// The trust bundle, a JSON file: not well-formed JSON is an input error (exit 3), JSON that is not accepted as a
