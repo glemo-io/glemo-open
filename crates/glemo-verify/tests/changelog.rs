@@ -53,6 +53,26 @@ fn the_changelog_lists_what_step_9_verifies_and_what_it_refuses() {
 }
 
 #[test]
+fn the_changelog_gives_the_skew_of_iat_exp_and_nbf() {
+    let changelog = unreleased();
+    for needle in [
+        "`iat` is within `max_skew` seconds of the clock in either direction",
+        "`exp` may be at most `max_skew` seconds in the past and `nbf` at most `max_skew` seconds ahead",
+    ] {
+        assert!(
+            changelog.contains(needle),
+            "the CHANGELOG does not say `{needle}`"
+        );
+    }
+    for stale in ["`exp` has not passed and `nbf` is not ahead"] {
+        assert!(
+            !changelog.contains(stale),
+            "the CHANGELOG still says `{stale}`"
+        );
+    }
+}
+
+#[test]
 fn the_changelog_does_not_say_that_the_key_binding_is_unsupported_or_not_called() {
     let changelog = unreleased();
     for stale in [
