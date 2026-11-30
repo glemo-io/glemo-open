@@ -7,6 +7,17 @@ use p256::ecdsa::signature::Verifier;
 ///
 /// Profile section 3.2 step 6 applies on top of RFC 7518: `r` and `s` must be in `[1, n - 1]`, and `s` must be in low
 /// form, at most `(n - 1) / 2`. A DER signature is rejected by its length.
+///
+/// The one lenient form, which also accepts a high `s`, is reserved to the Key Binding JWT of a holder and is not part
+/// of the public API:
+///
+/// ```compile_fail,E0624
+/// use glemo_verify_core::sig::{Es256, PublicKey};
+///
+/// fn lenient(key: &PublicKey) {
+///     let _ = Es256.verify_allowing_high_s(key, b"message", &[0; 64]);
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Es256;
 
@@ -68,3 +79,6 @@ pub(super) fn decode(signature: &[u8]) -> Result<Signature, SigError> {
 
 #[cfg(kani)]
 mod kani;
+
+#[cfg(test)]
+mod tests;

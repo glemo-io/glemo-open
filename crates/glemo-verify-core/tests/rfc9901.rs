@@ -1,5 +1,6 @@
-//! The Key Binding JWT of RFC 9901 as an independent check of step 9: the `sd_hash` and the signatures of the examples
-//! the RFC prints, which come from another implementation than this one.
+//! The Key Binding JWT of RFC 9901 as an independent check of step 9: the `sd_hash` of the examples the RFC prints, which
+//! come from another implementation than this one. Their signatures are checked in `src/sig/es256/tests.rs`, which can
+//! reach the lenient verifier of the holder path.
 //!
 //! The constants are the bytes of RFC 9901 sections 5.2, 8.2 and 8.3, unwrapped from the lines of the text. Nothing in
 //! the tests is derived from the verifier: a value that does not reproduce is a defect of the verifier, never a reason
@@ -11,7 +12,7 @@ use common::{b64_decode, to_value};
 use glemo_formats::json::{self, Value};
 use glemo_formats::kb_jwt::KbJwt;
 use glemo_verify_core::key_binding::sd_hash;
-use glemo_verify_core::sig::{Es256, PublicKey, SigError, SignatureBackend, thumbprint};
+use glemo_verify_core::sig::{PublicKey, SigError, thumbprint};
 
 /// The issuer-signed JWT of the presentation of section 5.2, in its three parts.
 const S52_PROTECTED: &str = "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImV4YW1wbGUrc2Qtand0In0";
@@ -72,10 +73,6 @@ fn holder_jwk_of(payload: &str) -> Value {
         panic!("the payload has cnf");
     };
     cnf.remove("jwk").expect("cnf.jwk")
-}
-
-fn holder_key(payload: &str) -> PublicKey {
-    PublicKey::from_holder_jwk(&holder_jwk_of(payload)).expect("the holder key of the RFC")
 }
 
 #[test]
@@ -172,54 +169,15 @@ fn the_digest_covers_every_part_and_their_order() {
     );
 }
 
-#[track_caller]
-fn verifies(payload: &str, kb_jwt: &str) {
-    let key = holder_key(payload);
-    let token = KbJwt::parse(kb_jwt).expect("a Key Binding JWT");
-    assert_eq!(
-        Es256.verify_allowing_high_s(&key, token.signing_input(), token.signature()),
-        Ok(())
-    );
-}
-
 #[test]
-fn verifies_the_signatures_of_the_key_binding_jwts_of_the_rfc_with_the_key_of_cnf() {
-    verifies(S52_PAYLOAD, S52_KB_JWT);
-    verifies(S83_PAYLOAD, S83_KB_JWT);
-    verifies(S82_PAYLOAD, S82_KB_JWT);
-}
-
-#[test]
-fn the_signatures_of_sections_5_2_and_8_2_have_a_high_s_and_the_issuer_path_still_rejects_them() {
-    for (payload, kb_jwt) in [(S52_PAYLOAD, S52_KB_JWT), (S82_PAYLOAD, S82_KB_JWT)] {
-        let key = holder_key(payload);
-        let token = KbJwt::parse(kb_jwt).expect("a Key Binding JWT");
-        assert_eq!(
-            Es256.verify(&key, token.signing_input(), token.signature()),
-            Err(SigError::HighS)
+fn the_in_crate_signature_tests_use_the_bytes_of_this_file() {
+    let in_crate = include_str!("../src/sig/es256/tests.rs");
+    for constant in [S52_KB_JWT, S83_KB_JWT, S82_KB_JWT, HOLDER_X, HOLDER_Y] {
+        assert!(
+            in_crate.contains(&format!("\"{constant}\"")),
+            "src/sig/es256/tests.rs lacks {constant}"
         );
     }
-}
-
-#[test]
-fn the_signature_of_section_8_3_has_a_low_s_and_both_paths_accept_it() {
-    let key = holder_key(S83_PAYLOAD);
-    let token = KbJwt::parse(S83_KB_JWT).expect("a Key Binding JWT");
-    assert_eq!(
-        Es256.verify(&key, token.signing_input(), token.signature()),
-        Ok(())
-    );
-}
-
-#[test]
-fn a_signature_of_the_rfc_does_not_verify_over_another_token() {
-    let key = holder_key(S52_PAYLOAD);
-    let token = KbJwt::parse(S52_KB_JWT).expect("a Key Binding JWT");
-    let other = KbJwt::parse(S83_KB_JWT).expect("a Key Binding JWT");
-    assert_eq!(
-        Es256.verify_allowing_high_s(&key, other.signing_input(), token.signature()),
-        Err(SigError::Invalid)
-    );
 }
 
 #[test]

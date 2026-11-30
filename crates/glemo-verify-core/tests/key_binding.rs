@@ -11,7 +11,7 @@ use common::bundle::{Signer, canonical};
 use common::{b64, join, order_minus, rs};
 use glemo_formats::Code;
 use glemo_verify_core::key_binding::sd_hash;
-use glemo_verify_core::sig::{Es256, PublicKey, SigError, SignatureBackend, thumbprint};
+use glemo_verify_core::sig::{PublicKey, SigError, thumbprint};
 use glemo_verify_core::trust::TrustBundle;
 use glemo_verify_core::{
     CheckStatus, Disclosure, Inputs, Report, Result3, VerifyOptions, verify_receipt,
@@ -470,41 +470,6 @@ fn accepts_a_high_s_signature_of_the_key_binding_jwt() {
     let bed = Bed::new();
     accepted(&with_key(&bed, |token| token.shape(Shape::High)));
     accepted(&with_thumbprint(&bed, |token| token.shape(Shape::High)));
-}
-
-#[test]
-fn the_issuer_path_still_rejects_the_high_s_that_the_key_binding_path_accepts() {
-    let bed = Bed::new();
-    let key = PublicKey::from_holder_jwk(&common::to_value(&bed.holder.jwk)).expect("a key");
-    let message = b"the signing input";
-    let signature = bed.holder.sign(message);
-    let (r, s) = rs(&signature);
-    let high = join(&r, &order_minus(&s));
-    assert_eq!(Es256.verify(&key, message, &signature), Ok(()));
-    assert_eq!(Es256.verify(&key, message, &high), Err(SigError::HighS));
-    assert_eq!(
-        Es256.verify_allowing_high_s(&key, message, &signature),
-        Ok(())
-    );
-    assert_eq!(Es256.verify_allowing_high_s(&key, message, &high), Ok(()));
-    let mut flipped = high.clone();
-    flipped[63] ^= 1;
-    assert_eq!(
-        Es256.verify_allowing_high_s(&key, message, &flipped),
-        Err(SigError::Invalid)
-    );
-    assert_eq!(
-        Es256.verify_allowing_high_s(&key, b"another input", &high),
-        Err(SigError::Invalid)
-    );
-    assert_eq!(
-        Es256.verify_allowing_high_s(&key, message, &high[..63]),
-        Err(SigError::Invalid)
-    );
-    assert_eq!(
-        Es256.verify_allowing_high_s(&key, message, &[0u8; 64]),
-        Err(SigError::Invalid)
-    );
 }
 
 #[test]
