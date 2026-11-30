@@ -769,7 +769,7 @@ impl Run {
             state: StatusState::Unknown,
             as_of: None,
             uri: claims.status.uri.clone(),
-            idx: claims.status.idx,
+            idx: Some(claims.status.idx),
         });
         let Some(token) = inputs.status_list_token else {
             self.incomplete |= opts.require_status;
@@ -802,7 +802,7 @@ impl Run {
                     state: read.state,
                     as_of: Some(read.as_of),
                     uri: claims.status.uri.clone(),
-                    idx: claims.status.idx,
+                    idx: Some(claims.status.idx),
                 });
                 self.state_failed = fatal;
             }

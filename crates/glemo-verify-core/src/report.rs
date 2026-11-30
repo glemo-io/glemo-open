@@ -149,8 +149,9 @@ pub struct StatusInfo {
     pub as_of: Option<u64>,
     /// The URI of the status list.
     pub uri: String,
-    /// The index of the receipt in it.
-    pub idx: u64,
+    /// The index of the entry that was asked for: the one of the receipt, or the one given to
+    /// [`verify_status_list_token`](crate::verify_status_list_token), and `None` when that call gave none.
+    pub idx: Option<u64>,
 }
 
 /// What the report says about the log.
@@ -287,7 +288,9 @@ impl Report {
                 number(&mut out, status.as_of);
                 out.push_str(",\"uri\":");
                 string(&mut out, &status.uri);
-                let _ = write!(out, ",\"idx\":{}}}", status.idx);
+                out.push_str(",\"idx\":");
+                number(&mut out, status.idx);
+                out.push('}');
             }
             None => out.push_str("null"),
         }

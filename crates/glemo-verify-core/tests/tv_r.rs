@@ -583,7 +583,7 @@ fn steps_8_to_14_report_skipped_without_inputs() {
     );
     let info = report.status.as_ref().expect("status info");
     assert_eq!(info.as_of, None);
-    assert_eq!(info.idx, 184_234);
+    assert_eq!(info.idx, Some(184_234));
     assert_eq!(info.uri, "https://status.glemo.io/receipts/2026-11/07");
     assert_eq!(info.state.as_str(), "unknown");
     let transparency = report.transparency.as_ref().expect("transparency info");

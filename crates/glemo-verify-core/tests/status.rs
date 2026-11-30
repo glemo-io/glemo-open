@@ -252,7 +252,7 @@ fn assert_status(report: &Report, state: StatusState, as_of: Option<u64>) {
     assert_eq!(status.state, state);
     assert_eq!(status.as_of, as_of);
     assert_eq!(status.uri, URI);
-    assert_eq!(status.idx, IDX);
+    assert_eq!(status.idx, Some(IDX));
 }
 
 fn assert_rejected(report: &Report, needle: &str) {
@@ -414,7 +414,7 @@ fn every_state_is_read_from_its_own_two_bits() {
         let report = bed.run_with(&bed.receipt(idx), Some(&token), &accepting);
         let status = report.status.as_ref().expect("a status object");
         assert_eq!(status.state, state, "index {idx}");
-        assert_eq!(status.idx, idx);
+        assert_eq!(status.idx, Some(idx));
         assert_eq!(status.as_of, Some(LIST_IAT));
     }
 }
@@ -1532,7 +1532,7 @@ fn the_standalone_check_with_an_index_reports_the_state_and_the_sub_it_found() {
     let status = report.status.as_ref().expect("a status object");
     assert_eq!(
         (status.state, status.as_of, status.uri.as_str(), status.idx),
-        (StatusState::Consumed, Some(LIST_IAT), other, IDX)
+        (StatusState::Consumed, Some(LIST_IAT), other, Some(IDX))
     );
     assert!(report.claims.is_none() && report.transparency.is_none());
     let valid = bed.alone(

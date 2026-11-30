@@ -91,7 +91,7 @@ pub fn verify_status_list_token(
         state: read.state,
         as_of: Some(read.as_of),
         uri: read.sub,
-        idx: read.idx,
+        idx: Some(read.idx),
     });
     report(checks, result, status)
 }
