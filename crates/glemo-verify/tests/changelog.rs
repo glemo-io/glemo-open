@@ -373,8 +373,26 @@ fn the_changelog_says_what_the_standalone_report_names_and_that_the_receipt_flag
             "the CHANGELOG does not say `{needle}`"
         );
     }
-    assert!(
-        !changelog.contains("reports the `sub` of the list and does not compare"),
-        "a stale sentence about the sub"
-    );
+    for needle in [
+        "and the check `status` only when an index is given",
+        "S-024 to S-026",
+        "`status/mandates/es256`",
+        "`status/mandates/ml-dsa-65`",
+        "a second status list issuer",
+        "`vectors/keys/seeds.json`",
+    ] {
+        assert!(
+            changelog.contains(needle),
+            "the CHANGELOG does not say `{needle}`"
+        );
+    }
+    for stale in [
+        "reports the `sub` of the list and does not compare",
+        "and `status` only when a state was read",
+    ] {
+        assert!(
+            !changelog.contains(stale),
+            "the CHANGELOG still says `{stale}`"
+        );
+    }
 }

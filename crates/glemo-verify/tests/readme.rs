@@ -402,6 +402,44 @@ fn harnesses(dir: &std::path::Path) -> usize {
 }
 
 #[test]
+fn the_kani_count_takes_attribute_lines_of_any_rs_file_and_no_comment() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kani-count");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("a")).expect("a directory");
+    fs::create_dir_all(dir.join("b/c")).expect("a directory");
+    let attribute = "#[kani::proof]";
+    fs::write(
+        dir.join("a/kani.rs"),
+        format!("// {attribute} disabled\n    //{attribute}\n/// {attribute}\nfn off() {{}}\n"),
+    )
+    .expect("write");
+    assert_eq!(harnesses(&dir), 0, "a commented attribute is no harness");
+    fs::write(
+        dir.join("b/c/proofs.rs"),
+        format!(
+            "fn x() {{}}\n    {attribute}\n    fn proof() {{}}\n\t{attribute}\nfn other() {{}}\n"
+        ),
+    )
+    .expect("write");
+    assert_eq!(
+        harnesses(&dir),
+        2,
+        "a harness in a file that is not kani.rs"
+    );
+    fs::write(dir.join("b/notes.txt"), format!("{attribute}\n")).expect("write");
+    fs::write(
+        dir.join("a/kani.rs"),
+        format!("{attribute}\nfn on() {{}}\n"),
+    )
+    .expect("write");
+    assert_eq!(
+        harnesses(&dir),
+        3,
+        "only .rs files, and a real attribute in kani.rs"
+    );
+}
+
+#[test]
 fn the_readme_counts_the_kani_harnesses_that_the_sources_have() {
     let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
     let proofs = harnesses(&root().join("crates"));
