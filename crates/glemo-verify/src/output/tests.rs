@@ -1,9 +1,7 @@
-#![allow(clippy::integer_division_remainder_used)]
-
 use super::utc;
 
 fn is_leap(year: u64) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0)
 }
 
 #[test]
