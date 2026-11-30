@@ -93,3 +93,46 @@ fn a_forbidden_header_member_is_named_without_saying_which_header() {
         "a header lists an unsupported critical parameter"
     );
 }
+
+/// A compact status list token whose `lst` is the base64url of `stream`.
+fn status_token_with_stream(stream: &[u8]) -> String {
+    let es_kid = Base64UrlUnpadded::encode_string(&[0x11; 32]);
+    let header = format!(r#"{{"alg":"ES256","kid":"{es_kid}","typ":"statuslist+jwt"}}"#);
+    let payload = format!(
+        r#"{{"exp":1793620800,"iat":1793534400,"status_list":{{"bits":2,"lst":"{}"}},"sub":"https://status.example.test/l"}}"#,
+        Base64UrlUnpadded::encode_string(stream)
+    );
+    format!(
+        "{}.{}.{}",
+        Base64UrlUnpadded::encode_string(header.as_bytes()),
+        Base64UrlUnpadded::encode_string(payload.as_bytes()),
+        Base64UrlUnpadded::encode_string(&[7; 64])
+    )
+}
+
+#[test]
+fn a_zlib_header_with_a_right_check_value_but_another_method_or_window_is_not_zlib() {
+    use glemo_formats::status_list::{StatusListToken, StatusTokenReason};
+    let with_check_value = |cmf: u8| {
+        let rest = (u16::from(cmf) * 256).rem_euclid(31);
+        [
+            cmf,
+            u8::try_from((31 - rest).rem_euclid(31)).expect("a byte"),
+        ]
+    };
+    let rest = [0x03, 0x00, 0x00, 0x00, 0x00, 0x01];
+    for (cmf, why) in [
+        (0x79, "method 9 with a window of 32 KiB"),
+        (0x80, "method 0 with a window of 64 KiB"),
+        (0x88, "method 8 with a window of 64 KiB"),
+        (0x8f, "method 15 with a window of 64 KiB"),
+    ] {
+        let mut stream = with_check_value(cmf).to_vec();
+        stream.extend_from_slice(&rest);
+        assert_eq!(
+            StatusListToken::parse(status_token_with_stream(&stream).as_bytes()),
+            Err(FormatError::StatusToken(StatusTokenReason::ListNotZlib)),
+            "{why}"
+        );
+    }
+}
