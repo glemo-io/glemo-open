@@ -1469,13 +1469,7 @@ fn the_standalone_check_gives_the_verdict_that_step_10_gives_on_the_token() {
             status_checks(&by_step),
             "scenario {index}"
         );
-        assert_eq!(
-            alone.status,
-            by_step
-                .status
-                .filter(|status| status.state != StatusState::Unknown),
-            "scenario {index}"
-        );
+        assert_eq!(alone.status, by_step.status, "scenario {index}");
     }
 }
 
@@ -1486,7 +1480,19 @@ fn the_standalone_check_without_an_index_checks_the_token_only() {
     assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
     assert_eq!(ids(&report), ["trust_bundle", "status_token"]);
     assert_eq!(check(&report, "status_token").status, CheckStatus::Pass);
-    assert!(report.status.is_none());
+    let status = report.status.as_ref().expect("the list is named");
+    assert_eq!(
+        (status.state, status.as_of, status.uri.as_str(), status.idx),
+        (StatusState::Unknown, None, URI, None),
+        "the list is named, no entry is read, so a list that marks the entry INVALID gives no state"
+    );
+    assert!(
+        report.to_json().contains(&format!(
+            "\"status\":{{\"state\":\"unknown\",\"as_of\":null,\"uri\":\"{URI}\",\"idx\":null}}"
+        )),
+        "{}",
+        report.to_json()
+    );
     assert!(
         report.claims.is_none() && report.asserted_by.is_none() && report.transparency.is_none()
     );
@@ -1503,8 +1509,17 @@ fn the_standalone_check_without_an_index_checks_the_token_only() {
         ["trust_bundle", "status_token", "status_freshness"]
     );
     assert_eq!(expired.warnings(), [Code::StatusStale]);
+    let status = expired.status.as_ref().expect("the list is named");
+    assert_eq!(
+        (status.state, status.as_of, status.uri.as_str(), status.idx),
+        (StatusState::Unknown, None, URI, None)
+    );
     let compact = bed.alone(&bed.compact(&bed.token(VALID)), None, &options());
     assert_eq!(compact.warnings(), [Code::StatusClassicalOnly]);
+    assert_eq!(
+        compact.status.as_ref().map(|status| status.uri.as_str()),
+        Some(URI)
+    );
     let broken = bed.alone(
         &corrupt(&bed.general(&bed.token(VALID)), 1),
         None,
@@ -1518,6 +1533,13 @@ fn the_standalone_check_without_an_index_checks_the_token_only() {
     let report = bed.alone(&bed.general(&bed.token(VALID)), None, &required);
     assert_eq!(report.result, Result3::Indeterminate);
     assert_eq!(report.exit_code(), 2);
+    assert_eq!(
+        report
+            .status
+            .as_ref()
+            .map(|status| (status.state, status.idx)),
+        Some((StatusState::Unknown, None))
+    );
 }
 
 #[test]
@@ -1563,7 +1585,12 @@ fn the_standalone_check_with_an_index_reports_the_state_and_the_sub_it_found() {
     );
     assert_eq!(unknown.result, Result3::Indeterminate);
     assert_eq!(unknown.exit_code(), 2);
-    assert!(unknown.status.is_none());
+    let status = unknown.status.as_ref().expect("the list is named");
+    assert_eq!(
+        (status.state, status.as_of, status.uri.as_str(), status.idx),
+        (StatusState::Unknown, None, URI, Some(IDX)),
+        "the list and the index are named although no state was read"
+    );
     assert_eq!(check(&unknown, "status").code, Some(Code::StatusUnknown));
 }
 
@@ -1678,7 +1705,14 @@ fn the_extremes_of_the_clock_and_of_the_claims_do_not_panic_and_follow_the_arith
                             "{note}"
                         );
                         let read = expected.expired && !historical;
-                        assert_eq!(report.status.is_some(), !read, "{note}");
+                        let status = report.status.as_ref().expect("the list is named");
+                        assert_eq!(status.state == StatusState::Unknown, read, "{note}");
+                        assert_eq!(status.as_of.is_none(), read, "{note}");
+                        assert_eq!(
+                            (status.uri.as_str(), status.idx),
+                            (URI, Some(IDX)),
+                            "{note}"
+                        );
                         assert_eq!(
                             report.result,
                             if read {
