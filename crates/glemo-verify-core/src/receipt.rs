@@ -3,11 +3,12 @@
 //!
 //! Step 8 verifies the disclosures that the receipt carries and the ones the caller supplies, and applies them. Step 9
 //! verifies the key-binding JWT of a presentation ([`key_binding`](crate::key_binding)). Step 10 verifies the status
-//! list token that the caller supplies and reads the state of the receipt in it ([`status`](crate::verify_status_list_token)),
-//! as of the date of the list. Steps 11 to 14 need inputs that this version does not verify (the checkpoint and
-//! inclusion receipts, the attestations, the policy document and the nullifier proofs). Without those inputs they
-//! report `skipped`, and an input that is given, or an inclusion receipt attached to the receipt, gets a check with the
-//! status `unsupported` and a result that is never `valid`.
+//! list token that the caller supplies and reads the state of the receipt in it (the same check as
+//! [`verify_status_list_token`](crate::verify_status_list_token)), as of the date of the list. Steps 11 to 14 need
+//! inputs that this version does not verify (the checkpoint and inclusion receipts, the attestations, the policy
+//! document and the nullifier proofs). Without those inputs they report `skipped`, and an input that is given, or an
+//! inclusion receipt attached to the receipt, gets a check with the status `unsupported` and a result that is never
+//! `valid`.
 
 use crate::disclosure;
 use crate::key_binding;
@@ -56,14 +57,15 @@ const ISSUER_SCOPE: [ScopeClaim; 7] = [
 /// [`VerifyOptions::i_am_audience`] say; only one inside a protected header is ignored.
 ///
 /// Step 10 runs when [`Inputs::status_list_token`] is given. The token must be signed by keys of the one
-/// `status_list_issuers` entry of the trust bundle whose `uri_prefix` starts its `sub`, which must be the `status.status_list.uri` of the
-/// receipt; the state at `status.status_list.idx` is then read as of the `iat` of the list, which the report names in
-/// [`StatusInfo::as_of`](crate::StatusInfo::as_of), and is never the state now. A list that is older than the receipt
-/// says nothing of it, and a list that has expired says nothing of the state now unless the mode is historical or the
-/// entry is `INVALID` or `CONSUMED`; both leave the state `unknown`, as does a missing list, which makes the result
-/// `indeterminate` with [`VerifyOptions::require_status`]. A failure of step 10 is the last check of the report. Steps
-/// 11 to 14 are not part of this version: without their inputs they are reported `skipped`, and an input for one of
-/// them makes the result `indeterminate` through a check with the status `unsupported`.
+/// `status_list_issuers` entry of the trust bundle whose `uri_prefix` starts its `sub`, which must be the
+/// `status.status_list.uri` of the receipt; the state at `status.status_list.idx` is then read as of the `iat` of the
+/// list, which the report names in [`StatusInfo::as_of`](crate::StatusInfo::as_of), and is never the state now. A list
+/// that is older than the receipt says nothing of it, and a list that has expired says nothing of the state now unless
+/// the mode is historical or the entry is `INVALID` or `CONSUMED`; both leave the state `unknown`, as does a missing
+/// list, which makes the result `indeterminate` with [`VerifyOptions::require_status`]. A failure of step 10 is the
+/// last check of the report. Steps 11 to 14 are not part of this version: without their inputs they are reported
+/// `skipped`, and an input for one of them makes the result `indeterminate` through a check with the status
+/// `unsupported`.
 #[must_use]
 pub fn verify_receipt(receipt: &[u8], inputs: &Inputs<'_>, opts: &VerifyOptions) -> Report {
     let mut run = Run::default();

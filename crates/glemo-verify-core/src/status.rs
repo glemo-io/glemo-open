@@ -28,8 +28,8 @@ const STATE: &str = "status";
 /// receipt there is no URI the `sub` of the token must equal, so `sub` is read and reported, not compared; the keys are
 /// still those of the `status_list_issuers` entry whose `uri_prefix` starts it. [`Report::status`] is filled only when
 /// `idx` is given and a state was read, with the `sub` of the token as its URI and the `iat` of the token as the date
-/// the state is as of; a state that is not read, because the list has expired, is `indeterminate`, and so is a call that
-/// reads no state with [`VerifyOptions::require_status`].
+/// the state is as of; a state that is not read, because the list has expired, is `indeterminate`, and so is a call
+/// that reads no state with [`VerifyOptions::require_status`].
 ///
 /// The checks `status_token`, `status_freshness` and `status` are the ones that step 10 of
 /// [`verify_receipt`](crate::verify_receipt) gives for the same token, index and options (`now`, `max_skew`,
@@ -308,9 +308,9 @@ fn fail(code: Code, name: &str, iat: u64) -> Check {
 ///
 /// The rules run in this order: the form; `sub` equal to the URI of the receipt, when there is one; every signature,
 /// in order, by a key of the `status_list_issuers` entry whose `uri_prefix` starts `sub` (the same entry for every
-/// signature), of the algorithm of the signature, not revoked and valid at the `iat` of the token; `iat` not after `now` plus the skew; the list inflated,
-/// which waits until every signature has verified because an unsigned token must not be able to ask for the work; and
-/// the index within the list.
+/// signature), of the algorithm of the signature, not revoked and valid at the `iat` of the token; `iat` not after
+/// `now` plus the skew; the list inflated, which waits until every signature has verified because an unsigned token
+/// must not be able to ask for the work; and the index within the list.
 fn authentic(
     bytes: &[u8],
     bundle: &TrustBundle,
