@@ -623,3 +623,149 @@ fn r_020_is_the_authorization_fixture_without_its_mandate() {
         .expect("a mandate");
     assert_eq!(claims("R-020"), fixture);
 }
+
+/// Step 10 walked with the status list parser, the key lookup of the trust bundle and the signature backends, collecting
+/// every fatal check; `unknown` is set when no state is read, because the list has expired.
+fn status_run(id: &str) -> (Run, bool) {
+    use glemo_formats::status_list::{StatusListToken, TokenForm};
+    let mut run = Run::default();
+    let path = |name: &str| {
+        generated()
+            .files()
+            .get(&format!("TV-S/{id}/input/{name}"))
+            .map(Vec::as_slice)
+    };
+    let options: Value =
+        serde_json::from_slice(path("options.json").expect("options")).expect("JSON");
+    let now = options["now"].as_u64().expect("now");
+    let skew = options["max_skew"].as_u64().expect("max_skew");
+    let accept_suspended = options["accept_suspended"].as_bool().unwrap_or(false);
+    let max_age = options["status_max_age"].as_u64();
+    let pin: [u8; 32] = decode(std::str::from_utf8(path("pin").expect("a pin")).expect("text"))
+        .try_into()
+        .expect("a 32-byte pin");
+    let bundle = TrustBundle::from_anchor(path("trust.json").expect("a bundle"), &pin)
+        .unwrap_or_else(|error| panic!("{id}: the trust bundle is accepted: {error}"));
+    let receipt: Value =
+        serde_json::from_slice(path("receipt.json").expect("a receipt")).expect("JSON");
+    let claims: Value =
+        serde_json::from_slice(&decode(receipt["payload"].as_str().expect("a payload")))
+            .expect("claims");
+    let uri = claims["status"]["status_list"]["uri"]
+        .as_str()
+        .expect("a uri");
+    let idx = claims["status"]["status_list"]["idx"]
+        .as_u64()
+        .expect("an idx");
+    let bytes = path("status-list.json")
+        .or_else(|| path("status-list.jwt"))
+        .expect("a status list token");
+
+    let Ok(token) = StatusListToken::parse(bytes) else {
+        run.fail("E_STATUS_TOKEN");
+        return (run, false);
+    };
+    if token.sub() != uri {
+        run.fail("E_STATUS_TOKEN");
+        return (run, false);
+    }
+    for signature in token.signatures() {
+        let verified = bundle
+            .status_key(token.sub(), signature.kid())
+            .filter(|trusted| {
+                trusted.entry.revoked_at.is_none()
+                    && token.iat() >= trusted.entry.nbf
+                    && token.iat() <= trusted.entry.exp
+            })
+            .and_then(|trusted| trusted.key().ok())
+            .zip(backend(signature.alg().as_str()))
+            .is_some_and(|(key, backend)| {
+                backend
+                    .verify(key, signature.signing_input(), signature.signature())
+                    .is_ok()
+            });
+        if !verified {
+            run.fail("E_STATUS_TOKEN");
+            return (run, false);
+        }
+    }
+    let Ok(list) = token.inflate() else {
+        run.fail("E_STATUS_TOKEN");
+        return (run, false);
+    };
+    let Some(entry) = list.get(idx) else {
+        run.fail("E_STATUS_TOKEN");
+        return (run, false);
+    };
+    if token.form() == TokenForm::Compact {
+        run.warn("W_STATUS_CLASSICAL_ONLY");
+    }
+    let limit = max_age.or(token.ttl());
+    let expired = now > token.exp() + skew;
+    if limit.is_some_and(|limit| now - token.iat() > limit) || expired {
+        run.warn("W_STATUS_STALE");
+    }
+    if expired && entry != 1 && entry != 3 {
+        return (run, true);
+    }
+    match entry {
+        1 => run.fail("E_STATUS_INVALID"),
+        2 if accept_suspended => run.warn("W_STATUS_SUSPENDED"),
+        2 => run.fail("E_STATUS_SUSPENDED"),
+        3 => run.fail("E_STATUS_CONSUMED"),
+        _ => {}
+    }
+    (run, false)
+}
+
+#[test]
+fn every_status_vector_fails_exactly_the_check_it_names_in_the_libraries() {
+    let mut checked = 0;
+    for entry in manifest()["vectors"].as_array().expect("vectors") {
+        if entry["suite"] != "TV-S" {
+            continue;
+        }
+        let id = entry["id"].as_str().expect("an id");
+        let (found, unknown) = status_run(id);
+        match entry["code"].as_str() {
+            Some(code) => assert_eq!(found.fatal, vec![code.to_owned()], "{id}"),
+            None => assert!(found.fatal.is_empty(), "{id}: {:?}", found.fatal),
+        }
+        let expected: BTreeSet<String> = entry["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .map(|code| code.as_str().expect("a code").to_owned())
+            .collect();
+        assert_eq!(found.warnings, expected, "{id}: the warnings");
+        let required = file_of(id, "options.json")["require_status"] == true;
+        let result = if !found.fatal.is_empty() {
+            "invalid"
+        } else if unknown && required {
+            "indeterminate"
+        } else {
+            "valid"
+        };
+        assert_eq!(entry["result"], result, "{id}");
+        checked += 1;
+    }
+    assert_eq!(checked, 10);
+}
+
+fn file_of(id: &str, name: &str) -> Value {
+    serde_json::from_slice(&generated().files()[&format!("TV-S/{id}/input/{name}")]).expect("JSON")
+}
+
+#[test]
+fn every_status_vector_passes_steps_1_to_7_in_the_libraries_and_is_read_by_them() {
+    for number in 1..=10 {
+        let id = format!("TV-S/S-{number:03}");
+        let found = run(&id);
+        assert!(found.fatal.is_empty(), "{id}: {:?}", found.fatal);
+        let receipt = file(&id, "receipt.json").expect("a receipt");
+        let envelope = Envelope::parse(receipt).unwrap_or_else(|error| panic!("{id}: {error}"));
+        let parsed = jcs::parse_canonical(envelope.payload())
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+        Claims::from_value(&parsed).unwrap_or_else(|findings| panic!("{id}: {findings:?}"));
+    }
+}

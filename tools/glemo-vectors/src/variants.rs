@@ -1789,3 +1789,458 @@ fn the_pseudonym_puts_the_length_of_a_text_of_23_bytes_in_the_head_and_of_one_of
         );
     }
 }
+
+const STATUS_ID: &str = "S-001";
+
+fn status_vector_file(id: &str, name: &str) -> Vec<u8> {
+    let path = format!("TV-S/{id}/{name}");
+    generated_corpus()
+        .files()
+        .get(&path)
+        .unwrap_or_else(|| panic!("{path} is generated"))
+        .clone()
+}
+
+fn status_list_of(id: &str) -> Vec<u8> {
+    let path = format!("TV-S/{id}/input/status-list.json");
+    generated_corpus()
+        .files()
+        .get(&path)
+        .cloned()
+        .unwrap_or_else(|| status_vector_file(id, "input/status-list.jwt"))
+}
+
+fn status_options(id: &str) -> VerifyOptions {
+    let options: Value =
+        serde_json::from_slice(&status_vector_file(id, "input/options.json")).expect("options");
+    let mut verify = VerifyOptions::new(options["now"].as_u64().expect("now"));
+    verify.accept_suspended = options["accept_suspended"].as_bool().unwrap_or(false);
+    verify.require_status = options["require_status"].as_bool().unwrap_or(false);
+    verify.status_max_age = options["status_max_age"].as_u64();
+    verify
+}
+
+/// The receipt of vector `id` verified with `list` as its status list token, under the options of the vector after
+/// `edit`.
+fn verify_status(id: &str, list: &[u8], edit: impl FnOnce(&mut VerifyOptions)) -> Report {
+    let pin: [u8; 32] = <base64ct::Base64UrlUnpadded as base64ct::Encoding>::decode_vec(
+        String::from_utf8_lossy(&status_vector_file(id, "input/pin")).trim(),
+    )
+    .expect("a pin")
+    .try_into()
+    .expect("32 bytes");
+    let bundle = glemo_verify_core::trust::TrustBundle::from_anchor(
+        &status_vector_file(id, "input/trust.json"),
+        &pin,
+    )
+    .expect("the pinned bundle");
+    let mut options = status_options(id);
+    edit(&mut options);
+    let mut inputs = Inputs::new(&bundle);
+    inputs.status_list_token = Some(list);
+    verify_receipt(
+        &status_vector_file(id, "input/receipt.json"),
+        &inputs,
+        &options,
+    )
+}
+
+fn status_claims_of(list: &[u8]) -> Value {
+    let payload = if list.first() == Some(&b'{') {
+        let object: Value = serde_json::from_slice(list).expect("a General token");
+        object["payload"].as_str().expect("a payload").to_owned()
+    } else {
+        String::from_utf8_lossy(list)
+            .split('.')
+            .nth(1)
+            .expect("a payload")
+            .to_owned()
+    };
+    serde_json::from_slice(
+        &<base64ct::Base64UrlUnpadded as base64ct::Encoding>::decode_vec(&payload).expect("b64"),
+    )
+    .expect("claims")
+}
+
+/// The General token `list` with its claims edited and every signature made again by `signers`, which keep the
+/// protected headers of `list`, so that the one change is the only thing that is wrong.
+fn resign(list: &[u8], signers: [&Signer; 2], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut object: Value = serde_json::from_slice(list).expect("a General token");
+    let mut claims = status_claims_of(list);
+    edit(&mut claims);
+    let payload = b64(&crate::bundle::canonical(&claims));
+    object["payload"] = payload.clone().into();
+    for (index, signer) in signers.iter().enumerate() {
+        let protected = object["signatures"][index]["protected"]
+            .as_str()
+            .expect("protected")
+            .to_owned();
+        let signature = signer.sign(format!("{protected}.{payload}").as_bytes());
+        object["signatures"][index]["signature"] = b64(&signature).into();
+    }
+    serde_json::to_vec(&object).expect("JSON")
+}
+
+fn status_signers() -> [Signer; 2] {
+    [
+        Signer::es256("status/es256"),
+        Signer::ml_dsa("status/ml-dsa-65"),
+    ]
+}
+
+fn resigned(list: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let [first, second] = status_signers();
+    resign(list, [&first, &second], edit)
+}
+
+fn failed_at(report: &Report, id: &str, code: Code) {
+    assert_eq!(report.result, Result3::Invalid, "{id}: {:?}", report.checks);
+    assert_eq!(failure(report), Some((id, code)), "{:?}", report.checks);
+}
+
+#[test]
+fn the_list_of_s_001_is_valid_and_each_single_change_to_it_is_e_status_token() {
+    let list = status_list_of(STATUS_ID);
+    let report = verify_status(STATUS_ID, &list, |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    let status = report.status.as_ref().expect("a state");
+    assert_eq!(status.state, glemo_verify_core::StatusState::Valid);
+    assert_eq!(status.as_of, Some(1_793_541_600));
+    assert!(warnings(&report).is_empty());
+
+    let uri = status_claims_of(&list)["sub"]
+        .as_str()
+        .expect("sub")
+        .to_owned();
+    let short = b64(&miniz_oxide::deflate::compress_to_vec_zlib(
+        &[0_u8; 1_000],
+        6,
+    ));
+    let stray = b64(b"not a zlib stream");
+    type Edit = Box<dyn Fn(&mut Value)>;
+    let edits: Vec<(&str, Edit)> = vec![
+        ("a trailing slash", {
+            let uri = uri.clone();
+            Box::new(move |c| c["sub"] = format!("{uri}/").into())
+        }),
+        ("a capital letter", {
+            let uri = uri.clone();
+            Box::new(move |c| c["sub"] = uri.replace("status.glemo", "Status.glemo").into())
+        }),
+        ("another list", {
+            let uri = uri.clone();
+            Box::new(move |c| c["sub"] = uri.replace("/07", "/08").into())
+        }),
+        ("bits 1", Box::new(|c| c["status_list"]["bits"] = 1.into())),
+        ("bits 3", Box::new(|c| c["status_list"]["bits"] = 3.into())),
+        ("bits 4", Box::new(|c| c["status_list"]["bits"] = 4.into())),
+        ("bits 8", Box::new(|c| c["status_list"]["bits"] = 8.into())),
+        (
+            "a life of a day and a second",
+            Box::new(|c| c["exp"] = (1_793_541_600_u64 + 86_401).into()),
+        ),
+        (
+            "exp at iat",
+            Box::new(|c| c["exp"] = 1_793_541_600_u64.into()),
+        ),
+        ("a ttl of zero", Box::new(|c| c["ttl"] = 0.into())),
+        (
+            "no sig_policy",
+            Box::new(|c| {
+                c.as_object_mut().expect("claims").remove("sig_policy");
+            }),
+        ),
+        (
+            "an iat beyond the skew",
+            Box::new(|c| {
+                c["iat"] = (1_793_543_400_u64 + 301).into();
+                c["exp"] = (1_793_543_400_u64 + 301 + 86_400).into();
+            }),
+        ),
+        (
+            "a stream that is not zlib",
+            Box::new(move |c| c["status_list"]["lst"] = stray.clone().into()),
+        ),
+        (
+            "an index beyond the list",
+            Box::new(move |c| c["status_list"]["lst"] = short.clone().into()),
+        ),
+    ];
+    for (what, edit) in edits {
+        let changed = resigned(&list, edit);
+        let report = verify_status(STATUS_ID, &changed, |_| {});
+        assert_eq!(
+            report.result,
+            Result3::Invalid,
+            "{what}: {:?}",
+            report.checks
+        );
+        assert_eq!(
+            failure(&report),
+            Some(("status_token", Code::StatusToken)),
+            "{what}: {:?}",
+            report.checks
+        );
+        assert!(report.status.is_none(), "{what}: no state is claimed");
+    }
+}
+
+#[test]
+fn a_status_list_token_with_a_signature_that_is_not_the_right_one_is_e_status_token() {
+    let list = status_list_of(STATUS_ID);
+    let [status_es, status_ml] = status_signers();
+    let issuer = [
+        Signer::es256("issuer/es256"),
+        Signer::ml_dsa("issuer/ml-dsa-65"),
+    ];
+    let log = [Signer::es256("log/es256"), Signer::ml_dsa("log/ml-dsa-65")];
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "the issuer keys sign",
+            resign(&list, [&issuer[0], &issuer[1]], |_| {}),
+        ),
+        (
+            "the log keys sign",
+            resign(&list, [&log[0], &log[1]], |_| {}),
+        ),
+        (
+            "the ML-DSA-65 key is the issuer's",
+            resign(&list, [&status_es, &issuer[1]], |_| {}),
+        ),
+        (
+            "the classical key is the log's",
+            resign(&list, [&log[0], &status_ml], |_| {}),
+        ),
+    ];
+    for (what, token) in cases {
+        let report = verify_status(STATUS_ID, &token, |_| {});
+        assert_eq!(report.result, Result3::Invalid, "{what}");
+        assert_eq!(
+            failure(&report),
+            Some(("status_token", Code::StatusToken)),
+            "{what}"
+        );
+    }
+    for index in 0..2 {
+        let mut object: Value = serde_json::from_slice(&list).expect("a General token");
+        let signature = object["signatures"][index]["signature"]
+            .as_str()
+            .expect("signature");
+        let mut bytes = <base64ct::Base64UrlUnpadded as base64ct::Encoding>::decode_vec(signature)
+            .expect("b64");
+        bytes[0] ^= 1;
+        object["signatures"][index]["signature"] = b64(&bytes).into();
+        let report = verify_status(
+            STATUS_ID,
+            &serde_json::to_vec(&object).expect("JSON"),
+            |_| {},
+        );
+        assert_eq!(
+            failure(&report),
+            Some(("status_token", Code::StatusToken)),
+            "signature {index}"
+        );
+    }
+}
+
+#[test]
+fn the_nearest_passing_input_of_s_002_s_003_and_s_005_is_the_list_of_s_001() {
+    let good = status_list_of(STATUS_ID);
+    for (id, state, code) in [
+        (
+            "S-002",
+            glemo_verify_core::StatusState::Invalid,
+            Code::StatusInvalid,
+        ),
+        (
+            "S-003",
+            glemo_verify_core::StatusState::Suspended,
+            Code::StatusSuspended,
+        ),
+        (
+            "S-005",
+            glemo_verify_core::StatusState::Consumed,
+            Code::StatusConsumed,
+        ),
+    ] {
+        for name in [
+            "input/receipt.json",
+            "input/trust.json",
+            "input/pin",
+            "input/options.json",
+        ] {
+            assert_eq!(
+                status_vector_file(id, name),
+                status_vector_file(STATUS_ID, name),
+                "{id}"
+            );
+        }
+        let report = verify_status(id, &good, |_| {});
+        assert_eq!(report.result, Result3::Valid, "{id}: {:?}", report.checks);
+        let report = verify_status(id, &status_list_of(id), |_| {});
+        failed_at(&report, "status", code);
+        assert_eq!(
+            report.status.as_ref().map(|status| status.state),
+            Some(state),
+            "{id}"
+        );
+        assert!(
+            report
+                .status
+                .as_ref()
+                .is_some_and(|status| status.as_of.is_some()),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn accepting_a_suspension_changes_s_003_into_s_004_and_nothing_else() {
+    let suspended = status_list_of("S-003");
+    assert_eq!(suspended, status_list_of("S-004"));
+    let report = verify_status("S-003", &suspended, |_| {});
+    failed_at(&report, "status", Code::StatusSuspended);
+    let report = verify_status("S-004", &suspended, |options| {
+        options.accept_suspended = false;
+    });
+    failed_at(&report, "status", Code::StatusSuspended);
+    let report = verify_status("S-004", &suspended, |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    assert_eq!(
+        warnings(&report),
+        vec![("status", Code::StatusSuspendedAccepted)]
+    );
+    for id in ["S-002", "S-005"] {
+        let report = verify_status(id, &status_list_of(id), |options| {
+            options.accept_suspended = true;
+        });
+        assert_eq!(report.result, Result3::Invalid, "{id} is not softened");
+    }
+}
+
+#[test]
+fn a_list_is_stale_one_second_after_its_ttl_or_its_status_max_age_and_not_before() {
+    let list = status_list_of(STATUS_ID);
+    let at = |now: u64| move |options: &mut VerifyOptions| options.now = now;
+    let report = verify_status(STATUS_ID, &list, at(1_793_541_600 + 3_600));
+    assert_eq!(report.result, Result3::Valid);
+    assert!(warnings(&report).is_empty(), "{:?}", report.checks);
+    let report = verify_status(STATUS_ID, &list, at(1_793_541_600 + 3_601));
+    assert_eq!(report.result, Result3::Valid);
+    assert_eq!(
+        warnings(&report),
+        vec![("status_freshness", Code::StatusStale)]
+    );
+    assert!(
+        report.status.is_some(),
+        "a stale list still gives its state"
+    );
+
+    let stale = status_list_of("S-006");
+    assert_eq!(stale, list);
+    let report = verify_status("S-006", &stale, |_| {});
+    assert_eq!(
+        warnings(&report),
+        vec![("status_freshness", Code::StatusStale)]
+    );
+    let report = verify_status("S-006", &stale, |options| {
+        options.status_max_age = Some(86_400);
+    });
+    assert!(
+        warnings(&report).is_empty(),
+        "status_max_age wins over the ttl"
+    );
+    let report = verify_status(STATUS_ID, &list, |options| {
+        options.status_max_age = Some(1_799);
+    });
+    assert_eq!(
+        warnings(&report),
+        vec![("status_freshness", Code::StatusStale)]
+    );
+    let report = verify_status(STATUS_ID, &list, |options| {
+        options.status_max_age = Some(1_800);
+    });
+    assert!(warnings(&report).is_empty());
+}
+
+#[test]
+fn a_list_that_has_expired_says_nothing_of_the_state_now_and_is_used_as_a_record_in_historical_mode()
+ {
+    let list = status_list_of(STATUS_ID);
+    assert_eq!(status_list_of("S-007"), list);
+    let exp = 1_793_628_000_u64;
+    let report = verify_status("S-007", &list, |options| {
+        options.now = exp + 300;
+        options.require_status = false;
+    });
+    assert!(report.status.is_some(), "not expired within the skew");
+    assert!(
+        !warnings(&report)
+            .iter()
+            .any(|(_, code)| *code == Code::StatusUnknown)
+    );
+
+    let report = verify_status("S-007", &list, |options| options.require_status = false);
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    assert!(report.status.is_none(), "no state is claimed");
+    assert!(report.checks.iter().any(
+        |check| check.code == Some(Code::StatusUnknown) && check.status == CheckStatus::Skipped
+    ));
+    let report = verify_status("S-007", &list, |_| {});
+    assert_eq!(report.result, Result3::Indeterminate, "{:?}", report.checks);
+    assert_eq!(report.exit_code(), 2);
+    let report = verify_status("S-007", &list, |options| options.historical = true);
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    assert!(
+        report.status.is_some(),
+        "a record in historical mode reads its state"
+    );
+    assert!(
+        warnings(&report)
+            .iter()
+            .any(|(_, code)| *code == Code::StatusStale)
+    );
+}
+
+#[test]
+fn the_compact_token_of_s_009_is_accepted_with_a_warning_and_each_change_to_it_is_e_status_token() {
+    let compact = status_list_of("S-009");
+    let report = verify_status("S-009", &compact, |_| {});
+    assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
+    assert_eq!(
+        warnings(&report),
+        vec![("status_token", Code::StatusClassicalOnly)]
+    );
+
+    let text = String::from_utf8(compact).expect("text");
+    let parts: Vec<&str> = text.split('.').collect();
+    let mut claims = status_claims_of(text.as_bytes());
+    let signer = Signer::es256("status/es256");
+    let remint = |claims: &Value, signer: &Signer| {
+        let input = format!("{}.{}", parts[0], b64(&crate::bundle::canonical(claims)));
+        format!("{input}.{}", b64(&signer.sign(input.as_bytes()))).into_bytes()
+    };
+    assert_eq!(
+        verify_status("S-009", &remint(&claims, &signer), |_| {}).result,
+        Result3::Valid,
+        "the token as the emitter makes it"
+    );
+    let mut with_policy = claims.clone();
+    with_policy["sig_policy"] = json!({"signers": [{"alg": "ES256", "kid": parts[0]}]});
+    let report = verify_status("S-009", &remint(&with_policy, &signer), |_| {});
+    failed_at(&report, "status_token", Code::StatusToken);
+    let report = verify_status(
+        "S-009",
+        &remint(&claims, &Signer::es256("issuer/es256")),
+        |_| {},
+    );
+    failed_at(&report, "status_token", Code::StatusToken);
+    claims["status_list"]["bits"] = 1.into();
+    let report = verify_status("S-009", &remint(&claims, &signer), |_| {});
+    failed_at(&report, "status_token", Code::StatusToken);
+    let mut flipped = text.clone().into_bytes();
+    let last = flipped.len() - 2;
+    flipped[last] = if flipped[last] == b'A' { b'B' } else { b'A' };
+    let report = verify_status("S-009", &flipped, |_| {});
+    failed_at(&report, "status_token", Code::StatusToken);
+}

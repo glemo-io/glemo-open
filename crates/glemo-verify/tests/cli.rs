@@ -81,6 +81,9 @@ struct Case {
     i_am_audience: bool,
     expected_aud: Option<String>,
     expected_nonce: Option<String>,
+    require_status: bool,
+    accept_suspended: bool,
+    status_max_age: Option<u64>,
 }
 
 impl Case {
@@ -96,6 +99,9 @@ impl Case {
             i_am_audience: options["i_am_audience"].as_bool().unwrap_or(false),
             expected_aud: options["expected_aud"].as_str().map(str::to_owned),
             expected_nonce: options["expected_nonce"].as_str().map(str::to_owned),
+            require_status: options["require_status"].as_bool().unwrap_or(false),
+            accept_suspended: options["accept_suspended"].as_bool().unwrap_or(false),
+            status_max_age: options["status_max_age"].as_u64(),
             dir,
         }
     }
@@ -108,8 +114,19 @@ impl Case {
         Self::new(vectors().join("TV-P").join(id))
     }
 
+    fn status(id: &str) -> Self {
+        Self::new(vectors().join("TV-S").join(id))
+    }
+
     fn input(&self, name: &str) -> PathBuf {
         self.dir.join("input").join(name)
+    }
+
+    fn status_list(&self) -> Option<PathBuf> {
+        ["status-list.json", "status-list.jwt"]
+            .iter()
+            .map(|name| self.input(name))
+            .find(|path| path.exists())
     }
 
     fn pin(&self) -> String {
@@ -142,6 +159,13 @@ impl Case {
             args.push("--prev".into());
             args.push(self.input("prev.json").into());
         }
+        if let Some(list) = self.status_list() {
+            args.push("--status-list".into());
+            args.push(list.into());
+        }
+        if self.require_status {
+            args.push("--require-status".into());
+        }
         args
     }
 
@@ -162,6 +186,9 @@ impl Case {
         options.i_am_audience = self.i_am_audience;
         options.expected_aud.clone_from(&self.expected_aud);
         options.expected_nonce.clone_from(&self.expected_nonce);
+        options.require_status = self.require_status;
+        options.accept_suspended = self.accept_suspended;
+        options.status_max_age = self.status_max_age;
         options
     }
 
@@ -185,7 +212,12 @@ impl Case {
     fn report(&self) -> Report {
         let bundle = self.bundle();
         let prev = fs::read(self.input("prev.json")).ok();
-        self.core(&bundle, prev.as_deref(), |_, _| {})
+        let list = self
+            .status_list()
+            .map(|path| fs::read(path).expect("a status list token"));
+        self.core(&bundle, prev.as_deref(), |inputs, _| {
+            inputs.status_list_token = list.as_deref();
+        })
     }
 }
 
@@ -1839,7 +1871,7 @@ fn vectors_run_passes_embedded_corpus() {
     assert!(output.stderr.is_empty(), "{}", stderr(&output));
     let shown = stdout(&output);
     let lines: Vec<&str> = shown.lines().collect();
-    let total = 45 + 13 + 7 + 5 + 1;
+    let total = 45 + 13 + 10 + 7 + 5 + 1;
     assert_eq!(lines.len(), total + 1, "{shown}");
     assert_eq!(
         lines.last().copied(),
@@ -1850,6 +1882,8 @@ fn vectors_run_passes_embedded_corpus() {
         "TV-R-047",
         "TV-P-001",
         "TV-P-013",
+        "TV-S-001",
+        "TV-S-010",
         "TV-K-001",
         "TV-K-007",
         "TV-C-001",
@@ -1884,6 +1918,11 @@ fn vectors_run_filters_by_name_with_a_glob() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert_eq!(stdout(&output).lines().count(), 13 + 1);
     assert!(stdout(&output).ends_with("13 passed, 0 failed\n"));
+
+    let output = run(["vectors", "run", "--filter", "TV-S-*"]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output).lines().count(), 10 + 1);
+    assert!(stdout(&output).ends_with("10 passed, 0 failed\n"));
 
     let output = run(["vectors", "run", "--filter", "fixtures/*"]);
     assert_eq!(code(&output), 0);
@@ -1938,7 +1977,7 @@ fn vectors_run_over_a_directory_passes_the_committed_corpus() {
     let output = run_corpus(&corpus, "*");
     assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
     assert!(
-        stdout(&output).ends_with("71 passed, 0 failed\n"),
+        stdout(&output).ends_with("81 passed, 0 failed\n"),
         "{}",
         stdout(&output)
     );
@@ -1957,7 +1996,7 @@ fn vectors_run_fails_when_a_vector_differs() {
     let shown = stdout(&output);
     assert!(shown.contains("FAIL TV-R-001: "), "{shown}");
     assert!(shown.contains("ok TV-R-002"), "{shown}");
-    assert!(shown.ends_with("70 passed, 1 failed\n"), "{shown}");
+    assert!(shown.ends_with("80 passed, 1 failed\n"), "{shown}");
 }
 
 #[test]
@@ -1996,7 +2035,7 @@ fn vectors_run_fails_on_each_kind_of_difference() {
     assert!(shown.contains("extra.json"), "{shown}");
     assert!(shown.contains("nested"), "{shown}");
     assert!(shown.contains("notes.txt"), "{shown}");
-    assert!(shown.ends_with("57 passed, 14 failed\n"), "{shown}");
+    assert!(shown.ends_with("67 passed, 14 failed\n"), "{shown}");
 }
 
 #[test]
@@ -2022,12 +2061,12 @@ fn vectors_run_fails_a_vector_that_holds_anything_besides_input_and_expected() {
         );
     }
     assert!(shown.contains("ok TV-R-002"), "{shown}");
-    assert!(shown.ends_with("67 passed, 4 failed\n"), "{shown}");
+    assert!(shown.ends_with("77 passed, 4 failed\n"), "{shown}");
 }
 
 #[test]
 fn vectors_run_rejects_a_suite_that_holds_a_file_that_is_not_a_vector() {
-    for suite in ["TV-R", "TV-K", "TV-C", "TV-P", "fixtures"] {
+    for suite in ["TV-R", "TV-K", "TV-C", "TV-P", "TV-S", "fixtures"] {
         let corpus = corrupted(&format!("suite-stray-{suite}"));
         fs::write(corpus.join(suite).join("stray.json"), "{}").expect("write");
         let output = run_corpus(&corpus, "*");
@@ -2074,7 +2113,7 @@ fn vectors_run_checks_the_corpus_against_the_manifest() {
         shown.contains("TV-R-099: not listed in MANIFEST.json"),
         "{shown}"
     );
-    assert!(shown.ends_with("65 passed, 7 failed\n"), "{shown}");
+    assert!(shown.ends_with("75 passed, 7 failed\n"), "{shown}");
     let failed = shown
         .lines()
         .filter(|line| line.starts_with("FAIL "))
@@ -2140,7 +2179,7 @@ fn vectors_run_fails_a_vector_with_options_or_inputs_it_does_not_know() {
         shown.contains("FAIL TV-K-001: unknown option extra"),
         "{shown}"
     );
-    assert!(shown.ends_with("68 passed, 3 failed\n"), "{shown}");
+    assert!(shown.ends_with("78 passed, 3 failed\n"), "{shown}");
 }
 
 #[test]
@@ -2429,6 +2468,300 @@ fn vectors_run_applies_the_expected_audience_and_nonce_and_still_refuses_unknown
     );
     assert!(shown.contains("ok TV-P-001"), "{shown}");
     assert!(shown.ends_with("9 passed, 4 failed\n"), "{shown}");
+}
+
+/// What section 6.6 and the plan give each vector of TV-S: the exit code, the result, the first fatal code, the warning
+/// codes that the report carries besides `W_STATUS_UNKNOWN` and `W_INCLUSION_UNKNOWN`, and the state it reads.
+type Status<'a> = (
+    &'a str,
+    i32,
+    &'a str,
+    Option<&'a str>,
+    &'a [&'a str],
+    Option<&'a str>,
+);
+
+const STATUS_VECTORS: [Status; 10] = [
+    ("S-001", 0, "valid", None, &[], Some("valid")),
+    (
+        "S-002",
+        1,
+        "invalid",
+        Some("E_STATUS_INVALID"),
+        &[],
+        Some("invalid"),
+    ),
+    (
+        "S-003",
+        1,
+        "invalid",
+        Some("E_STATUS_SUSPENDED"),
+        &[],
+        Some("suspended"),
+    ),
+    (
+        "S-004",
+        0,
+        "valid",
+        None,
+        &["W_STATUS_SUSPENDED"],
+        Some("suspended"),
+    ),
+    (
+        "S-005",
+        1,
+        "invalid",
+        Some("E_STATUS_CONSUMED"),
+        &[],
+        Some("consumed"),
+    ),
+    (
+        "S-006",
+        0,
+        "valid",
+        None,
+        &["W_STATUS_STALE"],
+        Some("valid"),
+    ),
+    ("S-007", 2, "indeterminate", None, &["W_STATUS_STALE"], None),
+    ("S-008", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    (
+        "S-009",
+        0,
+        "valid",
+        None,
+        &["W_STATUS_CLASSICAL_ONLY"],
+        Some("valid"),
+    ),
+    ("S-010", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+];
+
+#[test]
+fn every_status_vector_has_the_exit_code_it_expects_and_the_frozen_report() {
+    let dirs = vector_dirs("TV-S");
+    assert_eq!(dirs.len(), 10);
+    for (dir, (id, exit, result, fatal, warnings, state)) in dirs.iter().zip(STATUS_VECTORS) {
+        assert_eq!(dir.file_name().and_then(|name| name.to_str()), Some(id));
+        let case = Case::status(id);
+        assert_eq!(expected_exit(dir), exit, "{id}");
+        let frozen = fs::read(dir.join("expected/report.json")).expect("a frozen report");
+
+        let core = case.report();
+        assert_eq!(
+            core.to_json().as_bytes(),
+            frozen.as_slice(),
+            "{id}: the library"
+        );
+        assert_eq!(i32::from(core.exit_code()), exit, "{id}: the library");
+
+        let report: Value = serde_json::from_slice(&frozen).expect("JSON");
+        assert_eq!(report["result"], result, "{id}");
+        let checks = report["checks"].as_array().expect("checks");
+        let first_fatal = checks
+            .iter()
+            .find(|check| check["status"] == "fail")
+            .and_then(|check| check["code"].as_str());
+        assert_eq!(first_fatal, fatal, "{id}");
+        let mut warned: Vec<&str> = checks
+            .iter()
+            .filter(|check| check["status"] == "warn")
+            .filter_map(|check| check["code"].as_str())
+            .collect();
+        warned.sort_unstable();
+        assert_eq!(warned, warnings, "{id}");
+        assert_eq!(report["status"]["state"].as_str(), state, "{id}");
+        assert_eq!(report["status"].is_null(), state.is_none(), "{id}");
+
+        let flagless = case.accept_suspended || case.status_max_age.is_some();
+        if flagless {
+            let output = run(["vectors", "run", "--filter", &format!("TV-{id}")]);
+            assert_eq!(code(&output), 0, "{id}: {}", stdout(&output));
+            continue;
+        }
+        let output = run(case.args());
+        assert_eq!(code(&output), exit, "{id}: {}", stderr(&output));
+        assert_eq!(output.stdout, frozen, "{id}: the command line");
+    }
+}
+
+#[test]
+fn the_status_vectors_read_the_state_as_of_the_date_of_the_list() {
+    for id in [
+        "S-001", "S-002", "S-003", "S-004", "S-005", "S-006", "S-009",
+    ] {
+        let dir = vectors().join("TV-S").join(id);
+        let report: Value =
+            serde_json::from_slice(&fs::read(dir.join("expected/report.json")).expect("report"))
+                .expect("JSON");
+        let list = status_list_claims(&dir);
+        assert_eq!(
+            report["status"]["as_of"], list["iat"],
+            "{id}: as_of is the iat of the list"
+        );
+        assert_eq!(report["status"]["uri"], list["sub"], "{id}");
+        let receipt = receipt_claims(&dir);
+        assert_eq!(
+            report["status"]["idx"], receipt["status"]["status_list"]["idx"],
+            "{id}"
+        );
+        assert_eq!(
+            report["status"]["uri"], receipt["status"]["status_list"]["uri"],
+            "{id}"
+        );
+    }
+}
+
+fn payload_of(text: &str) -> Value {
+    serde_json::from_slice(&base64url::decode(text).expect("base64url")).expect("JSON")
+}
+
+fn status_list_claims(dir: &Path) -> Value {
+    let input = dir.join("input");
+    if let Ok(general) = fs::read(input.join("status-list.json")) {
+        let object: Value = serde_json::from_slice(&general).expect("JSON");
+        payload_of(object["payload"].as_str().expect("a payload"))
+    } else {
+        let compact = text(&input.join("status-list.jwt"));
+        payload_of(compact.split('.').nth(1).expect("a payload"))
+    }
+}
+
+fn receipt_claims(dir: &Path) -> Value {
+    let object: Value =
+        serde_json::from_slice(&fs::read(dir.join("input/receipt.json")).expect("receipt"))
+            .expect("JSON");
+    payload_of(object["payload"].as_str().expect("a payload"))
+}
+
+#[test]
+fn the_status_vectors_carry_the_list_in_the_form_they_name() {
+    for (id, general) in [
+        ("S-001", true),
+        ("S-002", true),
+        ("S-003", true),
+        ("S-004", true),
+        ("S-005", true),
+        ("S-006", true),
+        ("S-007", true),
+        ("S-008", true),
+        ("S-009", false),
+        ("S-010", true),
+    ] {
+        let input = vectors().join("TV-S").join(id).join("input");
+        assert_eq!(input.join("status-list.json").exists(), general, "{id}");
+        assert_eq!(input.join("status-list.jwt").exists(), !general, "{id}");
+    }
+    for (id, key, value) in [
+        ("S-004", "accept_suspended", Value::Bool(true)),
+        ("S-007", "require_status", Value::Bool(true)),
+    ] {
+        let options: Value = serde_json::from_slice(
+            &fs::read(vectors().join("TV-S").join(id).join("input/options.json")).expect("options"),
+        )
+        .expect("JSON");
+        assert_eq!(options[key], value, "{id}");
+    }
+    let options: Value = serde_json::from_slice(
+        &fs::read(vectors().join("TV-S/S-001/input/options.json")).expect("options"),
+    )
+    .expect("JSON");
+    for key in ["accept_suspended", "require_status", "status_max_age"] {
+        assert!(options.get(key).is_none(), "S-001 sets no {key}");
+    }
+}
+
+#[test]
+fn vectors_run_applies_the_status_options_and_still_refuses_unknown_ones() {
+    let corpus = corrupted("status-options");
+    let options = |id: &str| corpus.join("TV-S").join(id).join("input/options.json");
+    let read = |id: &str| -> Value {
+        serde_json::from_slice(&fs::read(options(id)).expect("options")).expect("JSON")
+    };
+
+    let mut declined = read("S-004");
+    declined["accept_suspended"] = false.into();
+    fs::write(options("S-004"), declined.to_string()).expect("write");
+
+    let mut capped = read("S-001");
+    capped["status_max_age"] = 60.into();
+    fs::write(options("S-001"), capped.to_string()).expect("write");
+
+    let mut lifted = read("S-006");
+    lifted["status_max_age"] = 86_400.into();
+    fs::write(options("S-006"), lifted.to_string()).expect("write");
+
+    let mut unknown = read("S-002");
+    unknown["accept_suspend"] = true.into();
+    fs::write(options("S-002"), unknown.to_string()).expect("write");
+
+    let mut mistyped = read("S-003");
+    mistyped["accept_suspended"] = "yes".into();
+    fs::write(options("S-003"), mistyped.to_string()).expect("write");
+
+    let mut mistyped = read("S-005");
+    mistyped["status_max_age"] = "soon".into();
+    fs::write(options("S-005"), mistyped.to_string()).expect("write");
+
+    let mut mistyped = read("S-007");
+    mistyped["require_status"] = 1.into();
+    fs::write(options("S-007"), mistyped.to_string()).expect("write");
+
+    fs::write(corpus.join("TV-S/S-008/input/status-list.bin"), "a list").expect("write");
+    fs::remove_file(corpus.join("TV-S/S-010/input/status-list.json")).expect("remove");
+
+    let output = run_corpus(&corpus, "TV-S-*");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    let shown = stdout(&output);
+    for line in [
+        "FAIL TV-S-004: the report differs",
+        "FAIL TV-S-001: the report differs",
+        "FAIL TV-S-006: the report differs",
+        "FAIL TV-S-002: unknown option accept_suspend",
+        "FAIL TV-S-003: option accept_suspended is not true or false",
+        "FAIL TV-S-005: option status_max_age is not a natural number",
+        "FAIL TV-S-007: option require_status is not true or false",
+        "FAIL TV-S-008: unknown input file status-list.bin",
+        "FAIL TV-S-010: the report differs",
+    ] {
+        assert!(shown.contains(line), "{line}: {shown}");
+    }
+    assert!(shown.contains("ok TV-S-009"), "{shown}");
+    assert!(shown.ends_with("1 passed, 9 failed\n"), "{shown}");
+}
+
+#[test]
+fn vectors_run_refuses_a_manifest_that_lists_an_unknown_expectation_and_checks_the_result_it_lists()
+{
+    let corpus = corrupted("manifest-expectation");
+    let path = corpus.join("MANIFEST.json");
+    let manifest = fs::read_to_string(&path).expect("the manifest");
+    let listed = "\"result\": \"indeterminate\"";
+    assert_eq!(
+        manifest.matches(listed).count(),
+        1,
+        "S-007 is the one indeterminate vector"
+    );
+
+    fs::write(&path, manifest.replace(listed, "\"result\": \"perhaps\"")).expect("write");
+    let output = run_corpus(&corpus, "TV-S-*");
+    assert_eq!(code(&output), 3, "{}", stdout(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    assert!(stderr(&output).contains("perhaps"), "{}", stderr(&output));
+
+    fs::write(&path, manifest.replace(listed, "\"result\": \"valid\"")).expect("write");
+    let output = run_corpus(&corpus, "TV-S-*");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    assert!(
+        stdout(&output)
+            .contains("FAIL TV-S-007: the result is indeterminate, the manifest says valid"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(
+        stdout(&output).ends_with("9 passed, 1 failed\n"),
+        "{}",
+        stdout(&output)
+    );
 }
 
 #[test]

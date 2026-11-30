@@ -907,6 +907,67 @@ fn the_seed_script_seeds_the_status_list_target_with_a_compact_and_a_general_tok
     );
 }
 
+#[test]
+fn the_seed_script_seeds_the_status_list_target_with_every_token_of_tv_s() {
+    use glemo_formats::status_list::{StatusListToken, TokenForm};
+    let tree = seed_tree("seed-status-vectors");
+    seed(&tree);
+    let seeds: BTreeSet<Vec<u8>> = fs::read_dir(tree.join("fuzz/seeds/status_list"))
+        .expect("fuzz/seeds/status_list")
+        .map(|entry| fs::read(entry.expect("an entry").path()).expect("a seed"))
+        .collect();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/TV-S");
+    let mut compact = 0;
+    let mut tokens = BTreeSet::new();
+    for number in 1..=10 {
+        let input = root.join(format!("S-{number:03}/input"));
+        let token = fs::read(input.join("status-list.json"))
+            .or_else(|_| fs::read(input.join("status-list.jwt")))
+            .expect("a token of the vector");
+        assert!(seeds.contains(&token), "S-{number:03} is a seed");
+        let parsed = StatusListToken::parse(&token);
+        if let Ok(parsed) = &parsed {
+            compact += usize::from(parsed.form() == TokenForm::Compact);
+            assert_eq!(parsed.inflate().expect("a list").entries(), 262_144);
+        }
+        tokens.insert(token);
+    }
+    assert_eq!(tokens.len(), 10, "ten different tokens");
+    assert_eq!(compact, 1, "one compact token parses: S-009");
+    let refused = tokens
+        .iter()
+        .filter(|token| StatusListToken::parse(token).is_err())
+        .count();
+    assert_eq!(
+        refused, 1,
+        "S-010 is refused by the parser: its bits are not 2"
+    );
+}
+
+#[test]
+fn tv_s_readme_names_the_inputs_the_options_and_the_pattern_of_the_entries() {
+    let readme = read("vectors/TV-S/README.md");
+    for needle in [
+        "S-001",
+        "S-010",
+        "status-list.json",
+        "status-list.jwt",
+        "accept_suspended",
+        "status_max_age",
+        "require_status",
+        "262,144",
+        "(j mod 3) + 1",
+        "miniz_oxide",
+        "byte for byte",
+    ] {
+        assert!(
+            readme.contains(needle),
+            "vectors/TV-S/README.md does not name {needle}"
+        );
+    }
+    assert!(read("vectors/README.md").contains("TV-S"));
+}
+
 fn link(target: &Path, at: &Path) {
     std::os::unix::fs::symlink(target, at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
 }

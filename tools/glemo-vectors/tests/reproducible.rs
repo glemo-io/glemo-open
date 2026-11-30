@@ -497,6 +497,7 @@ fn help_says_how_to_regenerate_the_committed_corpus() {
         "LICENSE",
         "vectors",
         "TV-P",
+        "TV-S",
     ] {
         assert!(text.contains(needle), "{needle}: {text}");
     }
@@ -553,13 +554,17 @@ fn manifest_lists_every_vector_directory() {
             ["valid", "invalid", "indeterminate", "trust_error"].contains(&result),
             "{id}: {result}"
         );
-        assert_eq!(entry["code"].is_null(), result == "valid", "{id}: the code");
+        assert_eq!(
+            entry["code"].is_null(),
+            result == "valid" || result == "indeterminate",
+            "{id}: the code"
+        );
         assert!(entry["warnings"].is_array(), "{id}: warnings");
         assert!(entry.get("exit_code").is_some(), "{id}: exit_code");
     }
 
     let mut on_disk = BTreeSet::new();
-    for suite in ["TV-C", "TV-K", "TV-R", "TV-P"] {
+    for suite in ["TV-C", "TV-K", "TV-R", "TV-P", "TV-S"] {
         for entry in fs::read_dir(out.join(suite)).expect("a suite directory") {
             let entry = entry.expect("an entry");
             if entry.path().is_dir() {
@@ -582,6 +587,8 @@ fn manifest_lists_every_vector_directory() {
     assert_eq!(ids("TV-R"), receipts, "R-001 to R-047, none missing");
     let presentations: Vec<String> = (1..=13).map(|n| format!("P-{n:03}")).collect();
     assert_eq!(ids("TV-P"), presentations, "P-001 to P-013, none missing");
+    let statuses: Vec<String> = (1..=10).map(|n| format!("S-{n:03}")).collect();
+    assert_eq!(ids("TV-S"), statuses, "S-001 to S-010, none missing");
     assert_eq!(
         deferred,
         BTreeSet::from(["TV-R/R-030".to_owned(), "TV-R/R-035".to_owned()])
@@ -594,7 +601,7 @@ fn every_valid_vector_lists_the_decision_it_is_asserted_by_and_every_invalid_one
     let manifest = manifest();
     for entry in manifest["vectors"].as_array().expect("an array") {
         if entry.get("deferred").is_some()
-            || !["TV-R", "TV-P"].contains(&entry["suite"].as_str().expect("a suite"))
+            || !["TV-R", "TV-P", "TV-S"].contains(&entry["suite"].as_str().expect("a suite"))
         {
             continue;
         }
@@ -609,6 +616,11 @@ fn every_valid_vector_lists_the_decision_it_is_asserted_by_and_every_invalid_one
                 assert_eq!(entry["exit_code"], 1, "{id}");
                 let code = entry["code"].as_str().expect("a code");
                 assert!(code.starts_with("E_"), "{id}: {code}");
+            }
+            "indeterminate" => {
+                assert_eq!(entry["exit_code"], 2, "{id}");
+                assert!(entry["code"].is_null(), "{id}");
+                assert_eq!(entry["suite"], "TV-S", "{id}");
             }
             other => panic!("{id}: {other}"),
         }
@@ -765,7 +777,7 @@ fn every_receipt_vector_has_the_exit_code_of_the_manifest() {
     let mut checked = 0;
     for entry in manifest["vectors"].as_array().expect("an array") {
         let suite = entry["suite"].as_str().expect("a suite");
-        if !["TV-R", "TV-P"].contains(&suite) || entry.get("deferred").is_some() {
+        if !["TV-R", "TV-P", "TV-S"].contains(&suite) || entry.get("deferred").is_some() {
             continue;
         }
         let id = entry["id"].as_str().expect("an id");
@@ -787,7 +799,7 @@ fn every_receipt_vector_has_the_exit_code_of_the_manifest() {
         assert_eq!(parsed["result"], entry["result"], "{id}");
         checked += 1;
     }
-    assert_eq!(checked, 45 + 13);
+    assert_eq!(checked, 45 + 13 + 10);
 }
 
 #[test]
@@ -1408,7 +1420,7 @@ fn the_six_fixtures_that_became_vectors_left_the_fixtures_directory() {
 }
 
 #[test]
-fn the_corpus_has_seventy_one_vector_directories() {
+fn the_corpus_has_eighty_one_vector_directories() {
     let directories: BTreeSet<String> = generated()
         .files()
         .keys()
@@ -1420,12 +1432,13 @@ fn the_corpus_has_seventy_one_vector_directories() {
                 .to_owned()
         })
         .collect();
-    assert_eq!(directories.len(), 71, "{directories:?}");
+    assert_eq!(directories.len(), 81, "{directories:?}");
     for (suite, expected) in [
         ("TV-C", 5),
         ("TV-K", 7),
         ("TV-R", 45),
         ("TV-P", 13),
+        ("TV-S", 10),
         ("fixtures", 1),
     ] {
         let count = directories
@@ -1473,4 +1486,488 @@ fn the_readmes_of_the_corpus_describe_the_presentation_vectors() {
     assert!(text("TV-P/P-013/README.md").contains("six more"));
     assert!(text("TV-P/P-008/README.md").contains("expected_nonce"));
     assert!(text("TV-P/P-009/README.md").contains("expected_aud"));
+}
+
+const LIST_ENTRIES: usize = 262_144;
+const LIST_IAT: u64 = 1_793_541_600;
+const LIST_EXP: u64 = 1_793_628_000;
+const LIST_TTL: u64 = 3_600;
+const STATUS_IDS: [&str; 10] = [
+    "S-001", "S-002", "S-003", "S-004", "S-005", "S-006", "S-007", "S-008", "S-009", "S-010",
+];
+
+fn status_file(id: &str, name: &str) -> &'static Vec<u8> {
+    let path = format!("TV-S/{id}/{name}");
+    generated()
+        .files()
+        .get(&path)
+        .unwrap_or_else(|| panic!("{path} is generated"))
+}
+
+fn status_json(id: &str, name: &str) -> Value {
+    serde_json::from_slice(status_file(id, name)).unwrap_or_else(|_| panic!("{id}/{name} is JSON"))
+}
+
+/// The General token of `id` as an object, or the compact token as its three parts.
+fn token_parts(id: &str) -> (Option<Value>, Vec<String>) {
+    let general = generated()
+        .files()
+        .get(&format!("TV-S/{id}/input/status-list.json"));
+    match general {
+        Some(bytes) => (
+            Some(serde_json::from_slice(bytes).expect("JSON")),
+            Vec::new(),
+        ),
+        None => {
+            let text =
+                String::from_utf8_lossy(status_file(id, "input/status-list.jwt")).into_owned();
+            (None, text.split('.').map(str::to_owned).collect())
+        }
+    }
+}
+
+fn status_claims(id: &str) -> Value {
+    let (general, compact) = token_parts(id);
+    let payload = match general {
+        Some(object) => object["payload"].as_str().expect("a payload").to_owned(),
+        None => compact[1].clone(),
+    };
+    serde_json::from_slice(&base64_decode(&payload)).expect("claims")
+}
+
+fn inflated(claims: &Value) -> Vec<u8> {
+    let stream = base64_decode(claims["status_list"]["lst"].as_str().expect("a lst"));
+    miniz_oxide::inflate::decompress_to_vec_zlib(&stream).expect("a zlib stream")
+}
+
+fn receipt_idx(id: &str) -> usize {
+    let receipt = status_json(id, "input/receipt.json");
+    let claims = claims_of(&receipt);
+    usize::try_from(
+        claims["status"]["status_list"]["idx"]
+            .as_u64()
+            .expect("idx"),
+    )
+    .expect("idx")
+}
+
+/// The entry `idx` as section 4.1 of draft-ietf-oauth-status-list-21 defines it: the entries are packed from the least
+/// significant bit of each byte, so entry `idx` of 2 bits starts at bit `idx * 2`.
+fn draft_entry(list: &[u8], idx: usize) -> u8 {
+    let bit = idx * 2;
+    (list[bit / 8] >> (bit % 8)) & 3
+}
+
+#[test]
+fn each_list_holds_262144_entries_and_the_entry_of_the_receipt_reads_the_state_the_vector_names() {
+    for (id, state) in [
+        ("S-001", 0),
+        ("S-002", 1),
+        ("S-003", 2),
+        ("S-004", 2),
+        ("S-005", 3),
+        ("S-006", 0),
+        ("S-007", 0),
+        ("S-008", 0),
+        ("S-009", 0),
+        ("S-010", 0),
+    ] {
+        let claims = status_claims(id);
+        let list = inflated(&claims);
+        assert_eq!(list.len() * 4, LIST_ENTRIES, "{id}");
+        let idx = receipt_idx(id);
+        assert!(idx < LIST_ENTRIES, "{id}: {idx}");
+        assert_eq!(draft_entry(&list, idx), state, "{id}");
+    }
+}
+
+#[test]
+fn the_other_entries_follow_the_documented_pattern_in_every_list() {
+    for id in STATUS_IDS {
+        let list = inflated(&status_claims(id));
+        let idx = receipt_idx(id);
+        for entry in (0..LIST_ENTRIES).filter(|entry| *entry != idx) {
+            let expected = u8::try_from(entry % 3 + 1).expect("a state");
+            assert_eq!(draft_entry(&list, entry), expected, "{id}: entry {entry}");
+        }
+    }
+    let readme = String::from_utf8_lossy(&generated().files()["TV-S/README.md"]).into_owned();
+    assert!(
+        readme.contains("(j mod 3) + 1"),
+        "TV-S/README.md states the pattern"
+    );
+}
+
+#[test]
+fn a_reader_with_the_wrong_index_bit_order_or_width_gets_another_state_in_the_four_state_vectors() {
+    let vectors = [("S-001", 0_u8), ("S-002", 1), ("S-003", 2), ("S-005", 3)];
+    let idx = receipt_idx("S-001");
+    for (id, _) in vectors {
+        assert_eq!(receipt_idx(id), idx, "one receipt");
+    }
+    let readings = |list: &[u8]| -> Vec<(String, Option<u8>)> {
+        let mut found = Vec::new();
+        for distance in 1..=8 {
+            for wrong in [idx - distance, idx + distance] {
+                found.push((format!("index {wrong}"), Some(draft_entry(list, wrong))));
+            }
+        }
+        let in_byte = idx * 2 / 8;
+        found.push((
+            "most significant bits first".to_owned(),
+            Some((list[in_byte] >> (6 - (idx * 2) % 8)) & 3),
+        ));
+        found.push((
+            "one bit per entry".to_owned(),
+            Some((list[idx / 8] >> (idx % 8)) & 1),
+        ));
+        found.push(("four bits per entry".to_owned(), list.get(idx / 2).copied()));
+        found.push(("eight bits per entry".to_owned(), list.get(idx).copied()));
+        found
+    };
+    type Readings = Vec<(String, Option<u8>)>;
+    let lists: Vec<(u8, Readings)> = vectors
+        .iter()
+        .map(|(id, state)| (*state, readings(&inflated(&status_claims(id)))))
+        .collect();
+    for at in 0..lists[0].1.len() {
+        let (what, first) = &lists[0].1[at];
+        assert_ne!(*first, Some(0), "S-001 reading {what} does not read VALID");
+        let differing = lists
+            .iter()
+            .filter(|(state, readings)| readings[at].1 != Some(*state))
+            .count();
+        assert!(differing >= 3, "reading {what} differs in {differing} of 4");
+    }
+}
+
+fn claims_without(claims: &Value, names: &[&str]) -> Value {
+    let mut copy = claims.clone();
+    for name in names {
+        match name.split_once('.') {
+            Some((parent, child)) => {
+                copy[parent]
+                    .as_object_mut()
+                    .expect("an object")
+                    .remove(child);
+            }
+            None => {
+                copy.as_object_mut().expect("an object").remove(*name);
+            }
+        }
+    }
+    copy
+}
+
+fn signatures_of(id: &str) -> Vec<(String, String)> {
+    let (general, _) = token_parts(id);
+    general.expect("a General token")["signatures"]
+        .as_array()
+        .expect("signatures")
+        .iter()
+        .map(|entry| {
+            (
+                entry["protected"].as_str().expect("protected").to_owned(),
+                entry["signature"].as_str().expect("signature").to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn s_002_s_003_and_s_005_differ_from_s_001_in_the_two_bits_of_the_entry_and_the_signatures_only() {
+    let base = status_claims("S-001");
+    let idx = receipt_idx("S-001");
+    for (id, state) in [("S-002", 1_u8), ("S-003", 2), ("S-005", 3)] {
+        let claims = status_claims(id);
+        assert_eq!(
+            claims_without(&claims, &["status_list.lst"]),
+            claims_without(&base, &["status_list.lst"]),
+            "{id}: every member but lst is S-001's"
+        );
+        assert_ne!(
+            claims["status_list"]["lst"], base["status_list"]["lst"],
+            "{id}"
+        );
+        let (list, reference) = (inflated(&claims), inflated(&base));
+        assert_eq!(list.len(), reference.len(), "{id}");
+        let differing: Vec<usize> = (0..list.len())
+            .filter(|at| list[*at] != reference[*at])
+            .collect();
+        assert_eq!(differing, vec![idx * 2 / 8], "{id}: one byte differs");
+        let shift = (idx * 2) % 8;
+        assert_eq!(
+            (list[differing[0]] ^ reference[differing[0]]) >> shift,
+            state,
+            "{id}: and only in the two bits of the entry"
+        );
+        assert_eq!(
+            (list[differing[0]] ^ reference[differing[0]]) & !(3 << shift),
+            0,
+            "{id}"
+        );
+        let (own, other) = (signatures_of(id), signatures_of("S-001"));
+        for (mine, theirs) in own.iter().zip(&other) {
+            assert_eq!(mine.0, theirs.0, "{id}: the protected headers are S-001's");
+            assert_ne!(mine.1, theirs.1, "{id}: the signatures differ");
+        }
+    }
+}
+
+#[test]
+fn s_008_differs_from_s_001_in_sub_and_s_010_in_bits_and_nothing_else_but_the_signatures() {
+    let base = status_claims("S-001");
+    let moved = status_claims("S-008");
+    assert_eq!(
+        claims_without(&moved, &["sub"]),
+        claims_without(&base, &["sub"])
+    );
+    assert_ne!(moved["sub"], base["sub"]);
+    assert!(
+        moved["sub"]
+            .as_str()
+            .expect("a sub")
+            .starts_with("https://status.glemo.io/receipts/"),
+        "the keys still cover it, so sub is the one thing that fails"
+    );
+    let narrow = status_claims("S-010");
+    assert_eq!(
+        claims_without(&narrow, &["status_list.bits"]),
+        claims_without(&base, &["status_list.bits"])
+    );
+    assert_eq!(base["status_list"]["bits"], 2);
+    assert_eq!(narrow["status_list"]["bits"], 1);
+    for id in ["S-008", "S-010"] {
+        let (own, other) = (signatures_of(id), signatures_of("S-001"));
+        for (mine, theirs) in own.iter().zip(&other) {
+            assert_eq!(mine.0, theirs.0, "{id}");
+            assert_ne!(mine.1, theirs.1, "{id}");
+        }
+    }
+}
+
+#[test]
+fn s_009_is_the_compact_es256_token_of_s_001_without_a_sig_policy() {
+    let (general, parts) = token_parts("S-009");
+    assert!(general.is_none());
+    assert_eq!(parts.len(), 3, "a compact JWS");
+    let header: Value = serde_json::from_slice(&base64_decode(&parts[0])).expect("a header");
+    assert_eq!(header["alg"], "ES256");
+    assert_eq!(header["typ"], "statuslist+jwt");
+    let claims = status_claims("S-009");
+    assert!(
+        claims.get("sig_policy").is_none(),
+        "no sig_policy in the payload"
+    );
+    let base = status_claims("S-001");
+    assert!(base.get("sig_policy").is_some());
+    assert_eq!(claims, claims_without(&base, &["sig_policy"]));
+    assert!(!status_file("S-009", "input/status-list.jwt").ends_with(b"\n"));
+}
+
+#[test]
+fn the_ten_vectors_share_one_receipt_and_one_trust_bundle_and_differ_in_the_clock_and_options_they_name()
+ {
+    let reference = |name: &str| status_file("S-001", name);
+    for id in STATUS_IDS {
+        for name in ["input/receipt.json", "input/trust.json", "input/pin"] {
+            assert_eq!(status_file(id, name), reference(name), "{id}/{name}");
+        }
+    }
+    let base = status_json("S-001", "input/options.json");
+    assert_eq!(base["now"], LIST_IAT + 1_800);
+    for id in STATUS_IDS {
+        let options = status_json(id, "input/options.json");
+        let mut expected = base.clone();
+        match id {
+            "S-004" => expected["accept_suspended"] = true.into(),
+            "S-006" => expected["now"] = (LIST_IAT + 2 * LIST_TTL).into(),
+            "S-007" => {
+                expected["now"] = (LIST_EXP + LIST_TTL).into();
+                expected["require_status"] = true.into();
+            }
+            _ => {}
+        }
+        assert_eq!(options, expected, "{id}");
+    }
+}
+
+#[test]
+fn every_vector_fixes_the_clock_so_that_it_exercises_its_own_rule_and_no_neighbouring_one() {
+    let receipt_iat = 1_793_534_400_u64;
+    let receipt_exp = receipt_iat + 30 * 86_400;
+    for id in STATUS_IDS {
+        let claims = status_claims(id);
+        assert_eq!(claims["iat"], LIST_IAT, "{id}");
+        assert_eq!(claims["exp"], LIST_EXP, "{id}");
+        assert_eq!(claims["ttl"], LIST_TTL, "{id}");
+        let options = status_json(id, "input/options.json");
+        let now = options["now"].as_u64().expect("now");
+        let skew = options["max_skew"].as_u64().expect("max_skew");
+        assert_eq!(skew, 300, "{id}");
+        assert!(
+            LIST_IAT - receipt_iat > skew * 2,
+            "{id}: the list is newer than the receipt"
+        );
+        assert!(
+            now + skew < receipt_exp,
+            "{id}: the receipt has not expired"
+        );
+        assert!(
+            now > LIST_IAT + skew,
+            "{id}: the list is not from the future"
+        );
+        let age = now - LIST_IAT;
+        match id {
+            "S-006" => {
+                assert!(age > LIST_TTL + skew, "{id}: stale by more than the skew");
+                assert!(now + skew < LIST_EXP, "{id}: stale and not expired");
+            }
+            "S-007" => {
+                assert!(
+                    now > LIST_EXP + 2 * skew,
+                    "{id}: expired by more than the skew"
+                );
+            }
+            _ => {
+                assert!(age + skew < LIST_TTL, "{id}: fresh with room to spare");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_receipt_of_the_corpus_has_an_index_inside_a_list_of_262144_entries() {
+    let mut checked = 0_usize;
+    for (path, bytes) in generated().files() {
+        if !path.ends_with("/input/receipt.json") {
+            continue;
+        }
+        let receipt: Value = serde_json::from_slice(bytes).expect("a receipt");
+        let claims = claims_of(&receipt);
+        let idx = claims["status"]["status_list"]["idx"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{path} has an index"));
+        assert!(idx < 262_144, "{path}: {idx}");
+        checked += 1;
+    }
+    assert_eq!(checked, 45 + 13 + 10 + 1);
+}
+
+#[test]
+fn the_tv_s_vectors_give_the_result_of_section_6_6_when_the_verifier_runs_on_their_inputs() {
+    use glemo_verify_core::trust::TrustBundle;
+    use glemo_verify_core::{Inputs, VerifyOptions, verify_receipt};
+    let manifest = manifest();
+    let expected: [Expected; 10] = [
+        ("S-001", "valid", None, &[], 0),
+        ("S-002", "invalid", Some("E_STATUS_INVALID"), &[], 1),
+        ("S-003", "invalid", Some("E_STATUS_SUSPENDED"), &[], 1),
+        ("S-004", "valid", None, &["W_STATUS_SUSPENDED"], 0),
+        ("S-005", "invalid", Some("E_STATUS_CONSUMED"), &[], 1),
+        ("S-006", "valid", None, &["W_STATUS_STALE"], 0),
+        ("S-007", "indeterminate", None, &["W_STATUS_STALE"], 2),
+        ("S-008", "invalid", Some("E_STATUS_TOKEN"), &[], 1),
+        ("S-009", "valid", None, &["W_STATUS_CLASSICAL_ONLY"], 0),
+        ("S-010", "invalid", Some("E_STATUS_TOKEN"), &[], 1),
+    ];
+    for (id, result, code, warnings, exit) in expected {
+        let entry = manifest["vectors"]
+            .as_array()
+            .expect("an array")
+            .iter()
+            .find(|entry| entry["suite"] == "TV-S" && entry["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is listed"));
+        assert_eq!(entry["result"], result, "{id}");
+        assert_eq!(entry["code"], code.map_or(Value::Null, Value::from), "{id}");
+        assert_eq!(entry["warnings"], serde_json::json!(warnings), "{id}");
+        assert_eq!(entry["exit_code"], exit, "{id}");
+        assert_eq!(entry["command"], "receipt", "{id}");
+        assert_eq!(
+            status_file(id, "expected/exit_code").as_slice(),
+            format!("{exit}\n").as_bytes(),
+            "{id}"
+        );
+
+        let options = status_json(id, "input/options.json");
+        let mut verify = VerifyOptions::new(options["now"].as_u64().expect("now"));
+        verify.accept_suspended = options["accept_suspended"].as_bool().unwrap_or(false);
+        verify.require_status = options["require_status"].as_bool().unwrap_or(false);
+        verify.status_max_age = options["status_max_age"].as_u64();
+        let pin: [u8; 32] =
+            base64_decode(String::from_utf8_lossy(status_file(id, "input/pin")).trim())
+                .try_into()
+                .expect("a 32-byte pin");
+        let bundle = TrustBundle::from_anchor(status_file(id, "input/trust.json"), &pin)
+            .expect("the pinned bundle");
+        let list = generated()
+            .files()
+            .get(&format!("TV-S/{id}/input/status-list.json"))
+            .or_else(|| {
+                generated()
+                    .files()
+                    .get(&format!("TV-S/{id}/input/status-list.jwt"))
+            })
+            .expect("a status list token");
+        let mut inputs = Inputs::new(&bundle);
+        inputs.status_list_token = Some(list);
+        let report = verify_receipt(status_file(id, "input/receipt.json"), &inputs, &verify);
+        assert_eq!(
+            report.to_json().as_bytes(),
+            status_file(id, "expected/report.json").as_slice(),
+            "{id}: the frozen report is the report of the verifier"
+        );
+        assert_eq!(report.exit_code(), exit, "{id}");
+
+        let frozen = status_json(id, "expected/report.json");
+        assert_eq!(frozen["result"], result, "{id}");
+        let checks = frozen["checks"].as_array().expect("checks");
+        let failed = checks.iter().find(|check| check["status"] == "fail");
+        assert_eq!(
+            failed.map(|check| check["code"].clone()),
+            code.map(Value::from),
+            "{id}: the first failing check"
+        );
+        let warned: Vec<&str> = checks
+            .iter()
+            .filter(|check| check["status"] == "warn")
+            .filter_map(|check| check["code"].as_str())
+            .collect();
+        assert_eq!(warned, warnings, "{id}: the warnings");
+    }
+}
+
+#[test]
+fn the_readmes_of_the_corpus_describe_the_status_vectors() {
+    let files = generated().files();
+    let text = |path: &str| String::from_utf8_lossy(&files[path]).into_owned();
+    let top = text("README.md");
+    assert!(top.contains("TV-S"), "README.md names TV-S");
+    assert!(top.contains("S-001 to S-010"), "README.md");
+    assert!(
+        top.contains("vectors/TV-S"),
+        "the regeneration steps replace TV-S"
+    );
+    assert!(OWNED.contains(&"TV-S"));
+    let family = text("TV-S/README.md");
+    for needle in [
+        "input/status-list.json",
+        "input/status-list.jwt",
+        "accept_suspended",
+        "status_max_age",
+        "require_status",
+        "262,144",
+        "miniz_oxide",
+        "byte for byte",
+        "inflate",
+        "as_of",
+        "status/es256",
+    ] {
+        assert!(family.contains(needle), "TV-S/README.md: {needle}");
+    }
+    for id in 1..=10 {
+        let readme = text(&format!("TV-S/S-{id:03}/README.md"));
+        assert!(readme.starts_with(&format!("# S-{id:03}: ")), "S-{id:03}");
+        assert!(readme.contains("status-list"), "S-{id:03} names its list");
+    }
 }

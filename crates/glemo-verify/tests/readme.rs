@@ -154,7 +154,7 @@ fn the_readme_and_the_changelog_say_that_the_verifier_runs_steps_1_to_9() {
 #[test]
 fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentation_vectors() {
     let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
-    let vectors = ["TV-C", "TV-K", "TV-R", "TV-P", "fixtures"]
+    let vectors = ["TV-C", "TV-K", "TV-R", "TV-P", "TV-S", "fixtures"]
         .iter()
         .map(|suite| {
             fs::read_dir(root().join("vectors").join(suite))
@@ -163,12 +163,13 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
                 .count()
         })
         .sum::<usize>();
-    assert_eq!(vectors, 71);
+    assert_eq!(vectors, 81);
     for (suite, stated) in [
         ("TV-C", 5),
         ("TV-K", 7),
         ("TV-R", 45),
         ("TV-P", 13),
+        ("TV-S", 10),
         ("fixtures", 1),
     ] {
         let counted = fs::read_dir(root().join("vectors").join(suite))
@@ -177,11 +178,11 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
             .count();
         assert_eq!(counted, stated, "{suite}");
     }
-    for stated in ["TV-C (5)", "TV-K (7)", "TV-R (45)", "TV-P (13"] {
+    for stated in ["TV-C (5)", "TV-K (7)", "TV-R (45)", "TV-P (13", "TV-S (10"] {
         assert!(readme.contains(stated), "README.md does not say `{stated}`");
     }
     assert!(readme.contains("and one fixture"), "README.md");
-    assert!(readme.contains("71 conformance vectors"), "README.md");
+    assert!(readme.contains("81 conformance vectors"), "README.md");
     assert!(
         readme.contains("TV-P"),
         "README.md names the presentation vectors"
