@@ -452,7 +452,9 @@ pub struct StatusListIssuer {
     /// The issuer URL of the status list tokens.
     pub iss: String,
     /// The URI that every list it issues starts with: an https URI that ends in a slash and has no query or fragment,
-    /// and that is not a prefix of, or equal to, the `uri_prefix` of another entry, so that one entry covers a list.
+    /// and that is not a prefix of, or equal to, the `uri_prefix` of another entry, so that one entry covers a list. It
+    /// is in one spelling: no percent-encoded octet, no empty, `.` or `..` path segment, and no port 443 or port with a
+    /// leading zero.
     pub uri_prefix: String,
     /// The keys that sign its status list tokens.
     pub keys: Vec<Key>,
@@ -705,7 +707,6 @@ impl BundleClaims {
         )?;
         let witness_policy = witness_policy(required(members, "witness_policy", "")?, &witnesses)?;
         let attestors = attestors(required(members, "attestors", "")?, &mut state)?;
-        let mut prefixes: Vec<String> = Vec::new();
         let status_list_issuers = list(
             required(members, "status_list_issuers", "")?,
             "/status_list_issuers",
@@ -724,21 +725,15 @@ impl BundleClaims {
                 if uri_prefix.contains(['?', '#']) {
                     return schema(&prefix_at, "must have no query and no fragment");
                 }
+                if let Some(detail) = spelling(uri_prefix) {
+                    return schema(&prefix_at, detail);
+                }
                 if !uri_prefix.ends_with('/') {
                     return schema(
                         &prefix_at,
                         "must end in a slash, so that it names whole path segments",
                     );
                 }
-                if prefixes.iter().any(|other| {
-                    other.starts_with(uri_prefix) || uri_prefix.starts_with(other.as_str())
-                }) {
-                    return schema(
-                        &prefix_at,
-                        "overlaps the uri_prefix of another status_list_issuers entry: one is a prefix of the other or they are equal",
-                    );
-                }
-                prefixes.push(uri_prefix.into());
                 let keys = key_list(
                     required(members, "keys", at)?,
                     &format!("{at}/keys"),
@@ -753,6 +748,12 @@ impl BundleClaims {
                 })
             },
         )?;
+        if let Some(index) = overlapping(&status_list_issuers) {
+            return schema(
+                &format!("/status_list_issuers/{index}/uri_prefix"),
+                "overlaps the uri_prefix of another status_list_issuers entry: one is a prefix of the other or they are equal",
+            );
+        }
         let verifier_releases = list(
             required(members, "verifier_releases", "")?,
             "/verifier_releases",
@@ -960,6 +961,50 @@ fn unique(names: &mut BTreeSet<String>, name: &str, at: &str) -> Result<(), Bund
     } else {
         schema(at, "must be unique in its list")
     }
+}
+
+/// Why a `uri_prefix` that is an https URI is not in its one canonical spelling, if it is not.
+///
+/// Two spellings of one resource must not both be accepted, or two entries could name the same lists with prefixes
+/// that never overlap as strings: no percent-encoded octet, no empty, `.` or `..` path segment, and a port that is
+/// neither the default 443 nor written with a leading zero.
+fn spelling(prefix: &str) -> Option<&'static str> {
+    if prefix.contains('%') {
+        return Some("must not contain a percent-encoded octet");
+    }
+    let rest = prefix.strip_prefix("https://").unwrap_or(prefix);
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port == "443" || port.starts_with('0'))
+    {
+        return Some("must not give the default port 443 or a port with a leading zero");
+    }
+    let mut segments = path.split('/');
+    segments.next_back();
+    if segments.any(|segment| matches!(segment, "" | "." | "..")) {
+        return Some("must not have an empty, \".\" or \"..\" path segment");
+    }
+    None
+}
+
+/// The entry to report when the `uri_prefix` of one entry is a prefix of, or equal to, that of another.
+///
+/// The prefixes are sorted bytewise: if one is a prefix of another, the next in that order starts with it too, so
+/// comparing neighbours finds every overlap that exists. Of the overlapping neighbours, each pair is named by its
+/// entry of the higher index, and the lowest of those is reported.
+fn overlapping(entries: &[StatusListIssuer]) -> Option<usize> {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by(|a, b| entries[*a].uri_prefix.cmp(&entries[*b].uri_prefix));
+    order
+        .windows(2)
+        .filter(|pair| {
+            entries[pair[1]]
+                .uri_prefix
+                .starts_with(entries[pair[0]].uri_prefix.as_str())
+        })
+        .map(|pair| pair[0].max(pair[1]))
+        .min()
 }
 
 fn list<T>(
