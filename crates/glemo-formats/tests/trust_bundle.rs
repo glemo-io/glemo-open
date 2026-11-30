@@ -664,6 +664,7 @@ fn the_key_that_signs_checkpoints_may_also_sign_status_lists() {
     );
     let mut second_issuer = payload()["status_list_issuers"][0].clone();
     second_issuer["iss"] = "https://status2.glemo.io".into();
+    second_issuer["uri_prefix"] = "https://status2.glemo.io/receipts/".into();
     second_issuer["keys"] = json!([key(5)]);
     let mut issuers = payload()["status_list_issuers"].clone();
     issuers.as_array_mut().expect("a value").push(second_issuer);
