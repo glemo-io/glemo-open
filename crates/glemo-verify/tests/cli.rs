@@ -4044,7 +4044,7 @@ fn status_usage_errors_are_exit_64_with_a_message_and_nothing_on_stdout() {
         (
             "a negative index",
             status_with(&case, None, &["--idx", "-1"]),
-            "--idx",
+            "unexpected argument '-1'",
         ),
         (
             "an index beyond 64 bits",
@@ -4074,7 +4074,7 @@ fn status_usage_errors_are_exit_64_with_a_message_and_nothing_on_stdout() {
         (
             "a negative skew",
             status_with(&case, None, &["--skew", "-1"]),
-            "--skew",
+            "unexpected argument '-1'",
         ),
         (
             "a maximum age that is not a number",
@@ -4084,7 +4084,7 @@ fn status_usage_errors_are_exit_64_with_a_message_and_nothing_on_stdout() {
         (
             "a negative maximum age",
             status_with(&case, None, &["--status-max-age", "-5"]),
-            "--status-max-age",
+            "unexpected argument '-5'",
         ),
         (
             "a pin that is not a hash",
