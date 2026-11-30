@@ -39,7 +39,7 @@ fn every_format_error_has_its_own_message() {
         ),
         (
             FormatError::CritUnsupported,
-            "a header lists an unsupported critical parameter",
+            "a header carries a crit member the profile does not accept",
         ),
     ] {
         assert_eq!(error.to_string(), message);
@@ -90,7 +90,7 @@ fn a_forbidden_header_member_is_named_without_saying_which_header() {
     assert_eq!(critical, FormatError::CritUnsupported);
     assert_eq!(
         critical.to_string(),
-        "a header lists an unsupported critical parameter"
+        "a header carries a crit member the profile does not accept"
     );
 }
 
