@@ -630,6 +630,9 @@ enum Defect {
     SkipsEs256,
     SkipsMlDsa65,
     TakesAnyKeyOfTheBundle,
+    TakesAKeyFromAnyStatusEntry,
+    IgnoresTheKeyWindow,
+    SelectsTheKeyByAlgorithm,
     IgnoresRevokedAt,
     AcceptSuspendedAcceptsEverything,
     AcceptsAPolicyInACompactToken,
@@ -639,6 +642,58 @@ enum Defect {
     ReadsAListOlderThanTheReceipt,
     IgnoresHistoricalMode,
     AcceptsAListFromTheFuture,
+}
+
+/// A key found in the JSON of the trust bundle.
+struct FoundKey {
+    alg: String,
+    nbf: u64,
+    exp: u64,
+    revoked_at: Option<u64>,
+    key: glemo_verify_core::sig::PublicKey,
+}
+
+/// The key that a verifier reading the JSON of the bundle itself takes for a signature `kid` of algorithm `alg` of a
+/// list `sub`: in the `status_list_issuers` entry whose `uri_prefix` starts `sub`, the key whose `kid` it is.
+fn find_status_key(
+    bundle: &Value,
+    sub: &str,
+    kid: &str,
+    alg: &str,
+    defect: Option<Defect>,
+) -> Option<FoundKey> {
+    let status = bundle["status_list_issuers"].as_array().expect("entries");
+    let mut holders: Vec<&Value> = status
+        .iter()
+        .filter(|entry| {
+            defect == Some(Defect::TakesAKeyFromAnyStatusEntry)
+                || defect == Some(Defect::TakesAnyKeyOfTheBundle)
+                || sub.starts_with(entry["uri_prefix"].as_str().expect("a prefix"))
+        })
+        .collect();
+    if defect == Some(Defect::TakesAnyKeyOfTheBundle) {
+        for section in ["issuers", "logs", "deciders"] {
+            holders.extend(bundle[section].as_array().expect("entries"));
+        }
+    }
+    let key = holders
+        .into_iter()
+        .flat_map(|entry| entry["keys"].as_array().expect("keys"))
+        .find(|key| {
+            if defect == Some(Defect::SelectsTheKeyByAlgorithm) {
+                key["alg"] == alg
+            } else {
+                key["kid"] == kid
+            }
+        })?;
+    let jwk = json::parse(&serde_json::to_vec(&key["jwk"]).expect("JSON")).ok()?;
+    Some(FoundKey {
+        alg: key["alg"].as_str()?.to_owned(),
+        nbf: key["nbf"].as_u64()?,
+        exp: key["exp"].as_u64()?,
+        revoked_at: key["revoked_at"].as_u64(),
+        key: glemo_verify_core::sig::PublicKey::from_jwk(&jwk).ok()?,
+    })
 }
 
 /// What the walk finds: the fatal codes, the warnings, and whether no state was read.
@@ -673,8 +728,14 @@ fn status_walk(id: &str, defect: Option<Defect>) -> (Run, bool) {
     let pin: [u8; 32] = decode(std::str::from_utf8(path("pin").expect("a pin")).expect("text"))
         .try_into()
         .expect("a 32-byte pin");
-    let bundle = TrustBundle::from_anchor(path("trust.json").expect("a bundle"), &pin)
+    let _accepted = TrustBundle::from_anchor(path("trust.json").expect("a bundle"), &pin)
         .unwrap_or_else(|error| panic!("{id}: the trust bundle is accepted: {error}"));
+    let bundle_json: Value = {
+        let object: Value =
+            serde_json::from_slice(path("trust.json").expect("a bundle")).expect("JSON");
+        serde_json::from_slice(&decode(object["payload"].as_str().expect("a payload")))
+            .expect("the claims of the bundle")
+    };
     let receipt: Value =
         serde_json::from_slice(path("receipt.json").expect("a receipt")).expect("JSON");
     let claims: Value =
@@ -734,24 +795,21 @@ fn status_walk(id: &str, defect: Option<Defect>) -> (Run, bool) {
         {
             continue;
         }
-        let trusted = bundle.status_key(token.sub(), signature.kid()).or_else(|| {
-            (defect == Some(Defect::TakesAnyKeyOfTheBundle))
-                .then(|| bundle.issuer_key("https://issuer.glemo.io", signature.kid()))
-                .flatten()
-        });
         let input = signing_input
             .as_deref()
             .unwrap_or_else(|| signature.signing_input());
-        let verified = trusted
-            .filter(|trusted| {
-                (trusted.entry.revoked_at.is_none() || defect == Some(Defect::IgnoresRevokedAt))
-                    && token.iat() >= trusted.entry.nbf
-                    && token.iat() <= trusted.entry.exp
+        let verified = find_status_key(&bundle_json, token.sub(), signature.kid(), name, defect)
+            .filter(|found| {
+                found.alg == name
+                    && (found.revoked_at.is_none() || defect == Some(Defect::IgnoresRevokedAt))
+                    && (defect == Some(Defect::IgnoresTheKeyWindow)
+                        || (token.iat() >= found.nbf && token.iat() <= found.exp))
             })
-            .and_then(|trusted| trusted.key().ok())
             .zip(backend(name))
-            .is_some_and(|(key, backend)| {
-                backend.verify(key, input, signature.signature()).is_ok()
+            .is_some_and(|(found, backend)| {
+                backend
+                    .verify(&found.key, input, signature.signature())
+                    .is_ok()
             });
         if !verified {
             run.fail("E_STATUS_TOKEN");
@@ -842,7 +900,7 @@ fn status_outcome(id: &str, defect: Option<Defect>) -> Outcome {
 
 #[test]
 fn a_verifier_with_one_defect_fails_a_vector_of_the_corpus_that_the_readme_names() {
-    let ids: Vec<String> = (1..=23).map(|n| format!("S-{n:03}")).collect();
+    let ids: Vec<String> = (1..=26).map(|n| format!("S-{n:03}")).collect();
     for id in &ids {
         assert_eq!(
             status_outcome(id, None),
@@ -851,9 +909,12 @@ fn a_verifier_with_one_defect_fails_a_vector_of_the_corpus_that_the_readme_names
         );
     }
     for (defect, caught_by) in [
-        (Defect::SkipsEs256, vec!["S-011", "S-014"]),
+        (Defect::SkipsEs256, vec!["S-011", "S-014", "S-025", "S-026"]),
         (Defect::SkipsMlDsa65, vec!["S-012"]),
-        (Defect::TakesAnyKeyOfTheBundle, vec!["S-013"]),
+        (Defect::TakesAnyKeyOfTheBundle, vec!["S-013", "S-024"]),
+        (Defect::TakesAKeyFromAnyStatusEntry, vec!["S-024"]),
+        (Defect::IgnoresTheKeyWindow, vec!["S-025"]),
+        (Defect::SelectsTheKeyByAlgorithm, vec!["S-026"]),
         (Defect::IgnoresRevokedAt, vec!["S-014"]),
         (
             Defect::AcceptSuspendedAcceptsEverything,
@@ -907,7 +968,7 @@ fn every_status_vector_fails_exactly_the_check_it_names_in_the_libraries() {
         assert_eq!(entry["result"], result, "{id}");
         checked += 1;
     }
-    assert_eq!(checked, 23);
+    assert_eq!(checked, 26);
 }
 
 fn file_of(id: &str, name: &str) -> Value {
@@ -916,7 +977,7 @@ fn file_of(id: &str, name: &str) -> Value {
 
 #[test]
 fn every_status_vector_passes_steps_1_to_7_in_the_libraries_and_is_read_by_them() {
-    for number in 1..=23 {
+    for number in 1..=26 {
         let id = format!("TV-S/S-{number:03}");
         let found = run(&id);
         assert!(found.fatal.is_empty(), "{id}: {:?}", found.fatal);

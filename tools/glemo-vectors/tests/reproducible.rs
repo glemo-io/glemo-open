@@ -587,8 +587,8 @@ fn manifest_lists_every_vector_directory() {
     assert_eq!(ids("TV-R"), receipts, "R-001 to R-047, none missing");
     let presentations: Vec<String> = (1..=13).map(|n| format!("P-{n:03}")).collect();
     assert_eq!(ids("TV-P"), presentations, "P-001 to P-013, none missing");
-    let statuses: Vec<String> = (1..=23).map(|n| format!("S-{n:03}")).collect();
-    assert_eq!(ids("TV-S"), statuses, "S-001 to S-023, none missing");
+    let statuses: Vec<String> = (1..=26).map(|n| format!("S-{n:03}")).collect();
+    assert_eq!(ids("TV-S"), statuses, "S-001 to S-026, none missing");
     assert_eq!(
         deferred,
         BTreeSet::from(["TV-R/R-030".to_owned(), "TV-R/R-035".to_owned()])
@@ -799,7 +799,7 @@ fn every_receipt_vector_has_the_exit_code_of_the_manifest() {
         assert_eq!(parsed["result"], entry["result"], "{id}");
         checked += 1;
     }
-    assert_eq!(checked, 45 + 13 + 23);
+    assert_eq!(checked, 45 + 13 + 26);
 }
 
 #[test]
@@ -1432,13 +1432,13 @@ fn the_corpus_has_eighty_one_vector_directories() {
                 .to_owned()
         })
         .collect();
-    assert_eq!(directories.len(), 94, "{directories:?}");
+    assert_eq!(directories.len(), 97, "{directories:?}");
     for (suite, expected) in [
         ("TV-C", 5),
         ("TV-K", 7),
         ("TV-R", 45),
         ("TV-P", 13),
-        ("TV-S", 23),
+        ("TV-S", 26),
         ("fixtures", 1),
     ] {
         let count = directories
@@ -1492,10 +1492,10 @@ const LIST_ENTRIES: usize = 262_144;
 const LIST_IAT: u64 = 1_793_541_600;
 const LIST_EXP: u64 = 1_793_628_000;
 const LIST_TTL: u64 = 3_600;
-const STATUS_IDS: [&str; 23] = [
+const STATUS_IDS: [&str; 26] = [
     "S-001", "S-002", "S-003", "S-004", "S-005", "S-006", "S-007", "S-008", "S-009", "S-010",
     "S-011", "S-012", "S-013", "S-014", "S-015", "S-016", "S-017", "S-018", "S-019", "S-020",
-    "S-021", "S-022", "S-023",
+    "S-021", "S-022", "S-023", "S-024", "S-025", "S-026",
 ];
 const SHORT_ENTRIES: usize = 131_072;
 const RECEIPT_IAT: u64 = 1_793_534_400;
@@ -1588,6 +1588,9 @@ fn each_list_holds_262144_entries_and_the_entry_of_the_receipt_reads_the_state_t
         ("S-021", 1),
         ("S-022", 0),
         ("S-023", 0),
+        ("S-024", 0),
+        ("S-025", 0),
+        ("S-026", 0),
     ] {
         let claims = status_claims(id);
         let list = inflated(&claims);
@@ -1792,7 +1795,7 @@ fn the_status_vectors_share_one_receipt_and_one_trust_bundle_and_differ_in_the_c
  {
     let reference = |name: &str| status_file("S-001", name);
     for id in STATUS_IDS {
-        let shared: &[&str] = if id == "S-014" {
+        let shared: &[&str] = if matches!(id, "S-014" | "S-024" | "S-025") {
             &["input/receipt.json"]
         } else {
             &["input/receipt.json", "input/trust.json", "input/pin"]
@@ -1916,7 +1919,7 @@ fn every_receipt_of_the_corpus_has_an_index_inside_a_list_of_262144_entries() {
         assert!(idx < 262_144, "{path}: {idx}");
         checked += 1;
     }
-    assert_eq!(checked, 45 + 13 + 23 + 1);
+    assert_eq!(checked, 45 + 13 + 26 + 1);
 }
 
 #[test]
@@ -1924,7 +1927,7 @@ fn the_tv_s_vectors_give_the_result_of_section_6_6_when_the_verifier_runs_on_the
     use glemo_verify_core::trust::TrustBundle;
     use glemo_verify_core::{Inputs, VerifyOptions, verify_receipt};
     let manifest = manifest();
-    let expected: [Expected; 23] = [
+    let expected: [Expected; 26] = [
         ("S-001", "valid", None, &[], 0),
         ("S-002", "invalid", Some("E_STATUS_INVALID"), &[], 1),
         ("S-003", "invalid", Some("E_STATUS_SUSPENDED"), &[], 1),
@@ -1954,6 +1957,9 @@ fn the_tv_s_vectors_give_the_result_of_section_6_6_when_the_verifier_runs_on_the
         ("S-021", "valid", None, &[], 0),
         ("S-022", "valid", None, &["W_STATUS_STALE"], 0),
         ("S-023", "invalid", Some("E_STATUS_TOKEN"), &[], 1),
+        ("S-024", "invalid", Some("E_STATUS_TOKEN"), &[], 1),
+        ("S-025", "invalid", Some("E_STATUS_TOKEN"), &[], 1),
+        ("S-026", "invalid", Some("E_STATUS_TOKEN"), &[], 1),
     ];
     for (id, result, code, warnings, exit) in expected {
         let entry = manifest["vectors"]
@@ -2028,7 +2034,7 @@ fn the_readmes_of_the_corpus_describe_the_status_vectors() {
     let text = |path: &str| String::from_utf8_lossy(&files[path]).into_owned();
     let top = text("README.md");
     assert!(top.contains("TV-S"), "README.md names TV-S");
-    assert!(top.contains("S-001 to S-023"), "README.md");
+    assert!(top.contains("S-001 to S-026"), "README.md");
     assert!(
         top.contains("vectors/TV-S"),
         "the regeneration steps replace TV-S"
@@ -2050,7 +2056,7 @@ fn the_readmes_of_the_corpus_describe_the_status_vectors() {
     ] {
         assert!(family.contains(needle), "TV-S/README.md: {needle}");
     }
-    for id in 1..=23 {
+    for id in 1..=26 {
         let readme = text(&format!("TV-S/S-{id:03}/README.md"));
         assert!(readme.starts_with(&format!("# S-{id:03}: ")), "S-{id:03}");
         assert!(readme.contains("status-list"), "S-{id:03} names its list");
@@ -2336,15 +2342,27 @@ fn the_readme_of_tv_s_says_which_vector_catches_which_defect() {
     for (defect, vectors) in [
         (
             "does not verify the ES256 signature of the token",
-            "S-011, S-014",
+            "S-011, S-014, S-025, S-026",
         ),
         (
             "does not verify the ML-DSA-65 signature of the token",
             "S-012",
         ),
         (
-            "takes a key of the issuer of receipts, or of anyone else, for a status key",
+            "takes a key that the bundle lists for another role, such as the issuer of receipts, for a status key",
             "S-013",
+        ),
+        (
+            "takes a status key from any entry of `status_list_issuers`, and not from the one whose `uri_prefix` covers `sub`",
+            "S-024",
+        ),
+        (
+            "asks whether a status key is valid now, or not at all, and not at the `iat` of the list",
+            "S-025",
+        ),
+        (
+            "selects the key of a signature by its algorithm and not by its `kid`",
+            "S-026",
         ),
         ("accepts a key that has a `revoked_at`", "S-014"),
         ("lets `accept_suspended` accept an INVALID entry", "S-015"),
@@ -2376,4 +2394,130 @@ fn the_readme_of_tv_s_says_which_vector_catches_which_defect() {
         assert!(row.ends_with(&format!("| {vectors} |")), "{row}");
     }
     assert!(readme.contains("| A verifier that | Fails |"));
+}
+
+#[test]
+fn the_readme_of_tv_s_claims_only_what_its_table_shows() {
+    let readme = String::from_utf8_lossy(&generated().files()["TV-S/README.md"]).into_owned();
+    assert!(readme.contains("each defect in this table is caught by the vector beside it"));
+    assert!(!readme.contains("each defect that a verifier can have is caught"));
+    assert!(!readme.contains("or of anyone else"));
+    assert!(readme.contains("S-001 to S-026") || readme.contains("S-011 to S-026"));
+}
+
+#[test]
+fn s_024_adds_a_second_status_issuer_to_the_bundle_and_is_signed_by_its_keys() {
+    let (es, ml) = (
+        published_kid("status/mandates/es256"),
+        published_kid("status/mandates/ml-dsa-65"),
+    );
+    let claims = status_claims("S-024");
+    assert_eq!(
+        claims_without(&claims, &["sig_policy"]),
+        claims_without(&status_claims("S-001"), &["sig_policy"])
+    );
+    assert_eq!(
+        claims["sig_policy"]["signers"],
+        serde_json::json!([{"alg": "ES256", "kid": es}, {"alg": "ML-DSA-65", "kid": ml}])
+    );
+    for (index, kid) in [es.as_str(), ml.as_str()].into_iter().enumerate() {
+        let protected: Value =
+            serde_json::from_slice(&base64_decode(&signatures_of("S-024")[index].0))
+                .expect("a header");
+        assert_eq!(protected["kid"], kid);
+    }
+    let mut bundle = bundle_claims("S-024");
+    let entries = bundle["status_list_issuers"]
+        .as_array_mut()
+        .expect("entries");
+    assert_eq!(entries.len(), 2);
+    let second = entries.pop().expect("a second entry");
+    assert_eq!(second["uri_prefix"], "https://status.glemo.io/mandates/");
+    assert_ne!(second["iss"], entries[0]["iss"]);
+    let kids: Vec<&str> = second["keys"]
+        .as_array()
+        .expect("keys")
+        .iter()
+        .map(|key| key["kid"].as_str().expect("a kid"))
+        .collect();
+    assert_eq!(kids, [es.as_str(), ml.as_str()]);
+    let uri = status_claims("S-024")["sub"]
+        .as_str()
+        .expect("a sub")
+        .to_owned();
+    assert!(uri.starts_with(entries[0]["uri_prefix"].as_str().expect("a prefix")));
+    assert!(!uri.starts_with("https://status.glemo.io/mandates/"));
+    assert_eq!(
+        bundle,
+        bundle_claims("S-001"),
+        "the bundle differs only in the added entry"
+    );
+}
+
+#[test]
+fn s_025_differs_from_the_common_bundle_in_the_nbf_of_the_status_es256_key_and_nothing_else() {
+    assert_eq!(
+        status_file("S-025", "input/status-list.json"),
+        status_file("S-001", "input/status-list.json")
+    );
+    let mut late = bundle_claims("S-025");
+    let key = &mut late["status_list_issuers"][0]["keys"][0];
+    assert_eq!(key["kid"], published_kid("status/es256"));
+    assert!(key["revoked_at"].is_null());
+    let nbf = key["nbf"].as_u64().expect("an nbf");
+    let now = status_json("S-025", "input/options.json")["now"]
+        .as_u64()
+        .expect("now");
+    assert!(
+        nbf > LIST_IAT + 300,
+        "the key starts after the iat of the list"
+    );
+    assert!(nbf + 300 < now, "and before the clock, so it is valid now");
+    key["nbf"] = bundle_claims("S-001")["status_list_issuers"][0]["keys"][0]["nbf"].clone();
+    assert_eq!(late, bundle_claims("S-001"));
+}
+
+#[test]
+fn s_026_is_a_real_es256_signature_by_the_status_key_under_the_kid_of_the_ml_dsa_key() {
+    use p256::ecdsa::signature::Verifier as _;
+    let ml = published_kid("status/ml-dsa-65");
+    let claims = status_claims("S-026");
+    assert_eq!(
+        claims_without(&claims, &["sig_policy"]),
+        claims_without(&status_claims("S-001"), &["sig_policy"])
+    );
+    assert_eq!(
+        claims["sig_policy"]["signers"],
+        serde_json::json!([{"alg": "ES256", "kid": ml}, {"alg": "ML-DSA-65", "kid": ml}])
+    );
+    let own = signatures_of("S-026");
+    let protected: Value = serde_json::from_slice(&base64_decode(&own[0].0)).expect("a header");
+    assert_eq!(protected["alg"], "ES256");
+    assert_eq!(protected["kid"], ml);
+    let payload = status_json("S-026", "input/status-list.json")["payload"]
+        .as_str()
+        .expect("a payload")
+        .to_owned();
+    let seeds: Value =
+        serde_json::from_slice(&generated().files()["keys/seeds.json"]).expect("JSON");
+    let key = seeds["keys"]
+        .as_array()
+        .expect("keys")
+        .iter()
+        .find(|key| key["label"] == "status/es256")
+        .expect("the status key is published");
+    let mut point = vec![4_u8];
+    point.extend(base64_decode(key["jwk"]["x"].as_str().expect("x")));
+    point.extend(base64_decode(key["jwk"]["y"].as_str().expect("y")));
+    let verifying = p256::ecdsa::VerifyingKey::from_sec1_bytes(&point).expect("a P-256 key");
+    let signature =
+        p256::ecdsa::Signature::from_slice(&base64_decode(&own[0].1)).expect("64 bytes");
+    verifying
+        .verify(format!("{}.{payload}", own[0].0).as_bytes(), &signature)
+        .expect("the ES256 signature verifies under the status ES256 key");
+    assert_eq!(
+        own[1].0,
+        signatures_of("S-001")[1].0,
+        "the second header is S-001's"
+    );
 }

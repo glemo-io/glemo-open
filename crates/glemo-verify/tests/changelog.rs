@@ -304,9 +304,9 @@ fn the_changelog_replaces_the_lookup_of_a_status_key_by_issuer_and_lists_the_rul
 fn the_changelog_lists_the_status_vectors_and_the_command_line() {
     let changelog = unreleased();
     for needle in [
-        "S-001 to S-023",
+        "S-001 to S-026",
         "`vectors/TV-S`",
-        "The corpus has 94 vectors",
+        "The corpus has 97 vectors",
         "`glemo-verify status`",
         "`--idx`",
         "`--accept-suspended`",
@@ -366,7 +366,7 @@ fn the_changelog_says_what_the_standalone_report_names_and_that_the_receipt_flag
         "no entry was read",
         "`--accept-suspended` and `--status-max-age` of `receipt` need `--status-list`",
         "refuses a vector that holds both `input/status-list.json` and `input/status-list.jwt`",
-        "S-011 to S-023",
+        "S-011 to S-026",
     ] {
         assert!(
             changelog.contains(needle),

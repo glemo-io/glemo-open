@@ -2463,3 +2463,35 @@ fn a_list_is_older_than_the_receipt_only_beyond_the_skew_and_from_the_future_onl
         Code::StatusToken,
     );
 }
+
+#[test]
+fn the_nearest_passing_input_of_s_024_to_s_026_is_s_001_and_each_fails_on_the_one_thing_it_names() {
+    let good = status_list_of(STATUS_ID);
+    for (id, needle) in [
+        ("S-024", "status list issuer that covers the sub"),
+        ("S-025", "not valid at the iat"),
+        ("S-026", "algorithm of the key"),
+    ] {
+        let own = status_list_of(id);
+        let report = verify_status(id, &good, |_| {});
+        if id == "S-025" {
+            assert_eq!(own, good, "the token is S-001's");
+            failed_at(&report, "status_token", Code::StatusToken);
+        } else {
+            assert_eq!(
+                report.result,
+                Result3::Valid,
+                "{id}: S-001's token under its bundle: {:?}",
+                report.checks
+            );
+            failed_at(
+                &verify_status(id, &own, |_| {}),
+                "status_token",
+                Code::StatusToken,
+            );
+        }
+        let report = verify_status(id, &own, |_| {});
+        assert!(detail_of_failure(&report).contains(needle), "{id}");
+        assert!(report.status.is_none(), "{id}: no state is claimed");
+    }
+}

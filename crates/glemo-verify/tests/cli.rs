@@ -1891,7 +1891,7 @@ fn vectors_run_passes_embedded_corpus() {
     assert!(output.stderr.is_empty(), "{}", stderr(&output));
     let shown = stdout(&output);
     let lines: Vec<&str> = shown.lines().collect();
-    let total = 45 + 13 + 23 + 7 + 5 + 1;
+    let total = 45 + 13 + 26 + 7 + 5 + 1;
     assert_eq!(lines.len(), total + 1, "{shown}");
     assert_eq!(
         lines.last().copied(),
@@ -1905,6 +1905,7 @@ fn vectors_run_passes_embedded_corpus() {
         "TV-S-001",
         "TV-S-010",
         "TV-S-023",
+        "TV-S-026",
         "TV-K-001",
         "TV-K-007",
         "TV-C-001",
@@ -1942,8 +1943,8 @@ fn vectors_run_filters_by_name_with_a_glob() {
 
     let output = run(["vectors", "run", "--filter", "TV-S-*"]);
     assert_eq!(code(&output), 0, "{}", stderr(&output));
-    assert_eq!(stdout(&output).lines().count(), 23 + 1);
-    assert!(stdout(&output).ends_with("23 passed, 0 failed\n"));
+    assert_eq!(stdout(&output).lines().count(), 26 + 1);
+    assert!(stdout(&output).ends_with("26 passed, 0 failed\n"));
 
     let output = run(["vectors", "run", "--filter", "fixtures/*"]);
     assert_eq!(code(&output), 0);
@@ -1998,7 +1999,7 @@ fn vectors_run_over_a_directory_passes_the_committed_corpus() {
     let output = run_corpus(&corpus, "*");
     assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
     assert!(
-        stdout(&output).ends_with("94 passed, 0 failed\n"),
+        stdout(&output).ends_with("97 passed, 0 failed\n"),
         "{}",
         stdout(&output)
     );
@@ -2017,7 +2018,7 @@ fn vectors_run_fails_when_a_vector_differs() {
     let shown = stdout(&output);
     assert!(shown.contains("FAIL TV-R-001: "), "{shown}");
     assert!(shown.contains("ok TV-R-002"), "{shown}");
-    assert!(shown.ends_with("93 passed, 1 failed\n"), "{shown}");
+    assert!(shown.ends_with("96 passed, 1 failed\n"), "{shown}");
 }
 
 #[test]
@@ -2056,7 +2057,7 @@ fn vectors_run_fails_on_each_kind_of_difference() {
     assert!(shown.contains("extra.json"), "{shown}");
     assert!(shown.contains("nested"), "{shown}");
     assert!(shown.contains("notes.txt"), "{shown}");
-    assert!(shown.ends_with("80 passed, 14 failed\n"), "{shown}");
+    assert!(shown.ends_with("83 passed, 14 failed\n"), "{shown}");
 }
 
 #[test]
@@ -2082,7 +2083,7 @@ fn vectors_run_fails_a_vector_that_holds_anything_besides_input_and_expected() {
         );
     }
     assert!(shown.contains("ok TV-R-002"), "{shown}");
-    assert!(shown.ends_with("90 passed, 4 failed\n"), "{shown}");
+    assert!(shown.ends_with("93 passed, 4 failed\n"), "{shown}");
 }
 
 #[test]
@@ -2134,7 +2135,7 @@ fn vectors_run_checks_the_corpus_against_the_manifest() {
         shown.contains("TV-R-099: not listed in MANIFEST.json"),
         "{shown}"
     );
-    assert!(shown.ends_with("88 passed, 7 failed\n"), "{shown}");
+    assert!(shown.ends_with("91 passed, 7 failed\n"), "{shown}");
     let failed = shown
         .lines()
         .filter(|line| line.starts_with("FAIL "))
@@ -2200,7 +2201,7 @@ fn vectors_run_fails_a_vector_with_options_or_inputs_it_does_not_know() {
         shown.contains("FAIL TV-K-001: unknown option extra"),
         "{shown}"
     );
-    assert!(shown.ends_with("91 passed, 3 failed\n"), "{shown}");
+    assert!(shown.ends_with("94 passed, 3 failed\n"), "{shown}");
 }
 
 #[test]
@@ -2502,7 +2503,7 @@ type Status<'a> = (
     Option<&'a str>,
 );
 
-const STATUS_VECTORS: [Status; 23] = [
+const STATUS_VECTORS: [Status; 26] = [
     ("S-001", 0, "valid", None, &[], Some("valid")),
     (
         "S-002",
@@ -2610,12 +2611,15 @@ const STATUS_VECTORS: [Status; 23] = [
         Some("valid"),
     ),
     ("S-023", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-024", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-025", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-026", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
 ];
 
 #[test]
 fn every_status_vector_has_the_exit_code_it_expects_and_the_frozen_report() {
     let dirs = vector_dirs("TV-S");
-    assert_eq!(dirs.len(), 23);
+    assert_eq!(dirs.len(), 26);
     for (dir, (id, exit, result, fatal, warnings, state)) in dirs.iter().zip(STATUS_VECTORS) {
         assert_eq!(dir.file_name().and_then(|name| name.to_str()), Some(id));
         let case = Case::status(id);
@@ -2735,6 +2739,9 @@ fn the_status_vectors_carry_the_list_in_the_form_they_name() {
         ("S-021", true),
         ("S-022", true),
         ("S-023", true),
+        ("S-024", true),
+        ("S-025", true),
+        ("S-026", true),
     ] {
         let input = vectors().join("TV-S").join(id).join("input");
         assert_eq!(input.join("status-list.json").exists(), general, "{id}");
@@ -2819,7 +2826,7 @@ fn vectors_run_applies_the_status_options_and_still_refuses_unknown_ones() {
         assert!(shown.contains(line), "{line}: {shown}");
     }
     assert!(shown.contains("ok TV-S-009"), "{shown}");
-    assert!(shown.ends_with("14 passed, 9 failed\n"), "{shown}");
+    assert!(shown.ends_with("17 passed, 9 failed\n"), "{shown}");
 }
 
 #[test]
@@ -2851,7 +2858,7 @@ fn vectors_run_refuses_a_manifest_that_lists_an_unknown_expectation_and_checks_t
         stdout(&output)
     );
     assert!(
-        stdout(&output).ends_with("22 passed, 1 failed\n"),
+        stdout(&output).ends_with("25 passed, 1 failed\n"),
         "{}",
         stdout(&output)
     );

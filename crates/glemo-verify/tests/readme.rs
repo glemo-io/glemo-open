@@ -327,13 +327,13 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
                 .count()
         })
         .sum::<usize>();
-    assert_eq!(vectors, 94);
+    assert_eq!(vectors, 97);
     for (suite, stated) in [
         ("TV-C", 5),
         ("TV-K", 7),
         ("TV-R", 45),
         ("TV-P", 13),
-        ("TV-S", 23),
+        ("TV-S", 26),
         ("fixtures", 1),
     ] {
         let counted = fs::read_dir(root().join("vectors").join(suite))
@@ -342,11 +342,11 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
             .count();
         assert_eq!(counted, stated, "{suite}");
     }
-    for stated in ["TV-C (5)", "TV-K (7)", "TV-R (45)", "TV-P (13", "TV-S (23"] {
+    for stated in ["TV-C (5)", "TV-K (7)", "TV-R (45)", "TV-P (13", "TV-S (26"] {
         assert!(readme.contains(stated), "README.md does not say `{stated}`");
     }
     assert!(readme.contains("and one fixture"), "README.md");
-    assert!(readme.contains("94 conformance vectors"), "README.md");
+    assert!(readme.contains("97 conformance vectors"), "README.md");
     assert!(
         readme.contains("TV-P"),
         "README.md names the presentation vectors"

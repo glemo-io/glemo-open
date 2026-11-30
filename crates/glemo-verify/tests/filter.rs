@@ -38,7 +38,7 @@ fn names() -> Vec<String> {
 #[test]
 fn a_filter_selects_exactly_the_names_that_a_plain_glob_matcher_selects() {
     let names = names();
-    assert_eq!(names.len(), 94);
+    assert_eq!(names.len(), 97);
     for pattern in [
         "*",
         "**",
@@ -68,6 +68,7 @@ fn a_filter_selects_exactly_the_names_that_a_plain_glob_matcher_selects() {
         "TV-S-0?7",
         "TV-S-02?",
         "*S-023",
+        "*S-026",
         "TV-S-01?",
         "*-S-*9",
         "TV-?-00[",

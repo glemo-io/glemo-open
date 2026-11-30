@@ -919,7 +919,7 @@ fn the_seed_script_seeds_the_status_list_target_with_every_token_of_tv_s() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/TV-S");
     let mut compact = 0;
     let mut tokens = BTreeSet::new();
-    for number in 1..=23 {
+    for number in 1..=26 {
         let input = root.join(format!("S-{number:03}/input"));
         let token = fs::read(input.join("status-list.json"))
             .or_else(|_| fs::read(input.join("status-list.jwt")))
@@ -935,8 +935,8 @@ fn the_seed_script_seeds_the_status_list_target_with_every_token_of_tv_s() {
     }
     assert_eq!(
         tokens.len(),
-        13,
-        "ten vectors reuse the token of another: S-004, S-006, S-007, S-014, S-015, S-016, S-018, S-019, S-022, S-023"
+        15,
+        "eleven vectors reuse the token of another: S-004, S-006, S-007, S-014, S-015, S-016, S-018, S-019, S-022, S-023, S-025"
     );
     assert_eq!(
         compact, 1,
