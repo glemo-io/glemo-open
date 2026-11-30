@@ -16,6 +16,15 @@ Exit codes:
   4   trust error: the trust bundle is not pinned, not accepted or expired
   64  usage error";
 
+const STATUS_EXIT_CODES: &str = "\
+Exit codes:
+  0   valid
+  1   invalid (also: a file that is not a status list token, E_STATUS_TOKEN)
+  2   indeterminate
+  3   input error: a file cannot be read or is larger than 16 MiB, or a trust bundle that is not well-formed JSON
+  4   trust error: the trust bundle is not pinned, not accepted or expired
+  64  usage error";
+
 /// The SHA-256 of the payload of a trust bundle, which anchors it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pin(pub(crate) [u8; 32]);
@@ -48,7 +57,7 @@ enum Command {
     /// Verify a receipt against a trust bundle
     Receipt(Box<ReceiptArgs>),
     /// Check a status list token and read the state of one entry in it, as of the date of the list
-    #[command(after_help = EXIT_CODES)]
+    #[command(after_help = STATUS_EXIT_CODES)]
     Status(Box<StatusArgs>),
     /// Print the RFC 8785 canonical form of a JSON file
     Jcs(JcsArgs),
