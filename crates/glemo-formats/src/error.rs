@@ -78,7 +78,7 @@ impl FormatError {
             Self::Typ => "protected header typ or cty is not the receipt value",
             Self::AlgNotAllowed => "protected header alg is not in the closed list",
             Self::HeaderForbidden => "a header carries x5c, jku or jwk",
-            Self::CritUnsupported => "a header lists an unsupported critical parameter",
+            Self::CritUnsupported => "a header carries a crit member the profile does not accept",
             Self::KbJwt(reason) => reason.message(),
             Self::StatusToken(reason) => reason.message(),
         }
