@@ -98,8 +98,10 @@ impl Token {
         let bytes = usize::try_from(self.entries >> 2).expect("a small list");
         let mut list = vec![0_u8; bytes];
         for (idx, value) in &self.set {
-            let at = usize::try_from(idx >> 2).expect("an index inside the list");
-            list[at] |= value << ((idx & 3) << 1);
+            let at = usize::try_from(idx >> 2).expect("an index that fits");
+            if let Some(byte) = list.get_mut(at) {
+                *byte |= value << ((idx & 3) << 1);
+            }
         }
         b64(&compress_to_vec_zlib(&list, 6))
     }

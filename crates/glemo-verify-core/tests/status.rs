@@ -90,6 +90,16 @@ impl Bed {
         Self::with_bundle(|_| {})
     }
 
+    /// A bed whose status keys are valid at every time a token can name.
+    fn wide() -> Self {
+        Self::with_bundle(|payload| {
+            for index in 0..2 {
+                payload["status_list_issuers"][0]["keys"][index]["nbf"] = 0.into();
+                payload["status_list_issuers"][0]["keys"][index]["exp"] = MAX_INT.into();
+            }
+        })
+    }
+
     fn with_bundle(edit: impl FnOnce(&mut Value)) -> Self {
         let roots = Roots::new("status-bed");
         let mut payload = bundle::payload(1, BUNDLE_IAT, &roots);
@@ -1275,8 +1285,12 @@ fn the_report_json_names_each_state_with_its_date_in_a_fixed_key_order() {
         );
         assert!(json.contains(&status), "{name}: {json}");
         let position = |text: &str| {
-            json.find(text)
-                .unwrap_or_else(|| panic!("{text} in {json}"))
+            let at = if text == "\"profile\":" {
+                json.rfind(text)
+            } else {
+                json.find(text)
+            };
+            at.unwrap_or_else(|| panic!("{text} in {json}"))
         };
         assert!(position("{\"result\":") < position("\"checks\":["));
         assert!(position("\"checks\":[") < position("\"asserted_by\":"));
@@ -1526,7 +1540,7 @@ fn oracle(
 
 #[test]
 fn the_extremes_of_the_clock_and_of_the_claims_do_not_panic_and_follow_the_arithmetic() {
-    let bed = Bed::new();
+    let bed = Bed::wide();
     let ends = [
         (0, 1),
         (0, LIFETIME),
@@ -1594,7 +1608,7 @@ fn check_trust_bundle_failed(report: &Report) -> bool {
 
 #[test]
 fn a_receipt_checked_at_the_end_of_the_clock_in_historical_mode_does_not_panic() {
-    let bed = Bed::new();
+    let bed = Bed::wide();
     for now in [MAX_INT, u64::MAX] {
         let mut opts = at(now);
         opts.historical = true;
