@@ -193,7 +193,7 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
     assert!(readme.contains("six `cargo-fuzz` targets"), "README.md");
     assert!(
         readme.contains(
-            "All six targets ran for 10 minutes each on the code of this version, from those seeds, without a crash: 13,868,758 executions in all"
+            "All six targets ran for 10 minutes each on the code of this version, from those seeds, without a crash: 14,567,280 executions in all"
         ),
         "README.md says what ran on this code"
     );
@@ -249,8 +249,22 @@ fn the_per_target_fuzz_counts_of_the_readme_are_every_target_once_and_add_up_to_
             "README.md states `{name}` once"
         );
         let after = &list[list.find(&label).expect("a target") + label.len()..];
-        sum += leading_count(after);
+        let count = leading_count(after);
+        let stated = [
+            ("disclosures", 726_423),
+            ("envelope", 2_446_223),
+            ("json_jcs", 2_728_903),
+            ("kb_jwt", 8_324_328),
+            ("trust_bundle", 191_447),
+            ("verify_receipt", 149_956),
+        ];
+        assert!(
+            stated.contains(&(name.as_str(), count)),
+            "README.md gives {count} executions for `{name}`"
+        );
+        sum += count;
     }
+    assert_eq!(total, 14_567_280);
     assert_eq!(sum, total, "the counts of the targets add up to the total");
     assert_eq!(
         list.matches('`').count(),
@@ -267,8 +281,8 @@ fn the_readme_and_the_changelog_say_which_mutation_run_predates_step_9_and_give_
         for needle in [
             "1374 mutants",
             "before step 9",
-            "390 mutants",
-            "298 caught, 0 missed, 0 timeouts, 92 unviable",
+            "391 mutants",
+            "299 caught, 0 missed, 0 timeouts, 92 unviable",
         ] {
             assert!(text.contains(needle), "{file} does not say `{needle}`");
         }

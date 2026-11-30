@@ -128,7 +128,7 @@ fn the_changelog_says_what_the_fuzz_run_of_this_code_did() {
     let changelog = unreleased();
     assert!(
         changelog.contains(
-            "all six ran for 10 minutes each on the code of this version, from those seeds, without a crash: 13,868,758 executions in all"
+            "all six ran for 10 minutes each on the code of this version, from those seeds, without a crash: 14,567,280 executions in all"
         ),
         "the CHANGELOG does not give the fuzz run of this version"
     );
