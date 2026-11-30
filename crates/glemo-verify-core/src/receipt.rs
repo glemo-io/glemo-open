@@ -49,7 +49,9 @@ const ISSUER_SCOPE: [ScopeClaim; 7] = [
 /// Steps 1 to 9 and 15 are verified, with the decision signer of step 4b and the clock of the trust bundle. A receipt
 /// with `cnf` needs a key-binding JWT, in `signatures[0].header.kb_jwt` or in [`Inputs::kb_jwt`], unless the verifier
 /// is its audience and says so; a key-binding JWT that is given is always verified, and a failure of step 9 is
-/// `E_KB_JWT` or `E_KB_REQUIRED`. Steps 10 to 14 are not part of this version: without their inputs they are reported
+/// `E_KB_JWT` or `E_KB_REQUIRED`. A `kb_jwt` member anywhere else than the first unprotected header, at the top level,
+/// directly in a signature entry or in the header of a later signature, is `E_KB_JWT` whatever `cnf` and
+/// [`VerifyOptions::i_am_audience`] say; only one inside a protected header is ignored. Steps 10 to 14 are not part of this version: without their inputs they are reported
 /// `skipped`, and an input for one of them makes the result `indeterminate` through a check with the status
 /// `unsupported`.
 #[must_use]
@@ -776,7 +778,7 @@ impl Run {
             return Err(self.fail(
                 ID,
                 Code::KbJwt,
-                "a key-binding JWT is in the unprotected header of a signature other than the first, where RFC 9901 section 8.3 does not allow it",
+                "a key-binding JWT is not in the unprotected header of the first signature, where RFC 9901 section 8.3 puts it: it is at the top level of the receipt, directly in a signature entry or in the unprotected header of a signature other than the first",
             ));
         }
         let text = match (envelope.unprotected().kb_jwt(), inputs.kb_jwt) {

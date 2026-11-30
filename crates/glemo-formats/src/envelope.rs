@@ -46,12 +46,20 @@ impl Envelope {
     /// The size limit is checked before anything is parsed. Step 1 then runs over every signature before step 2
     /// looks at any protected header, so a structural error is reported ahead of a header error whatever their
     /// position. Members the profile does not define are ignored, as RFC 7515 requires, at the top level, in a
-    /// signature entry and in a protected header; a member that is named like an unprotected member, such as a
-    /// top-level `kb_jwt` or `disclosures`, is ignored too and never read. The exception is the flattened syntax:
-    /// RFC 7515 section 7.2.2 forbids `signatures` there, so an object that has `signatures` and also a top-level
-    /// `protected`, `header` or `signature` is malformed, and a reader of the flattened form could take other
-    /// `disclosures` or `kb_jwt` from it than this one does. Every parser error inside the envelope, including a number
-    /// that is not a plain integer, is [`FormatError::Parse`].
+    /// signature entry and in a protected header.
+    ///
+    /// `disclosures` and `kb_jwt` are defined only in the first unprotected `header` (RFC 9901 sections 8.1 and 8.3),
+    /// and a copy anywhere else is never read, but it is not ignored: a `disclosures` member at the top level, directly
+    /// in a signature entry or in the `header` of a later signature is an error here, and a `kb_jwt` member at the top
+    /// level, directly in a signature entry or in the `header` of a later signature is recorded by
+    /// [`Envelope::kb_jwt_misplaced`], which the verifier fails at step 9. The one place where a `kb_jwt` is ignored is
+    /// a protected header: RFC 9901 section 8.1 defines it only as an unprotected parameter, and the issuer signs that
+    /// text, so it cannot bind the signature it is in. A `receipts` member outside the first header is ignored.
+    ///
+    /// The flattened syntax is also refused: RFC 7515 section 7.2.2 forbids `signatures` there, so an object that has
+    /// `signatures` and also a top-level `protected`, `header` or `signature` is malformed, and a reader of the
+    /// flattened form could take other `disclosures` or `kb_jwt` from it than this one does. Every parser error inside
+    /// the envelope, including a number that is not a plain integer, is [`FormatError::Parse`].
     ///
     /// # Errors
     ///
@@ -60,8 +68,9 @@ impl Envelope {
     ///   `signatures` array whose entries have base64url `protected` and `signature` strings and, when present, an
     ///   object `header`; or if the object also has a top-level `protected`, `header` or `signature` member, of any
     ///   type; or if `disclosures`, `kb_jwt` or `receipts` in `signatures[0].header` has the wrong type;
-    ///   or if the `header` of a later signature has a `disclosures` member of any type, which RFC 9901 section 8.3
-    ///   allows only in the first; or if a protected header is not valid as [`ProtectedHeader::parse`] requires.
+    ///   or if a `disclosures` member of any type is at the top level, directly in a signature entry or in the
+    ///   `header` of a later signature, which RFC 9901 section 8.3 allows only in the first header; or if a protected
+    ///   header is not valid as [`ProtectedHeader::parse`] requires.
     /// - The header errors of [`ProtectedHeader::parse`], for the first signature that fails.
     /// - For each signature, after its protected header, the errors of its unprotected `header` (any index):
     ///   [`FormatError::HeaderForbidden`] for `x5c`, `jku` or `jwk`, [`FormatError::CritUnsupported`] for `crit`
@@ -78,7 +87,7 @@ impl Envelope {
         let Some(Value::Array(entries)) = members.remove("signatures") else {
             return Err(FormatError::Parse);
         };
-        if ["protected", "header", "signature"]
+        if ["protected", "header", "signature", "disclosures"]
             .iter()
             .any(|name| members.contains_key(*name))
         {
@@ -89,7 +98,7 @@ impl Envelope {
         }
         let payload = decode(&payload_b64)?;
         let mut unprotected = UnprotectedHeader::default();
-        let mut kb_jwt_misplaced = false;
+        let mut kb_jwt_misplaced = members.contains_key("kb_jwt");
         let mut pending = Vec::with_capacity(entries.len());
         for (index, entry) in entries.into_iter().enumerate() {
             let Value::Object(mut entry) = entry else {
@@ -98,6 +107,10 @@ impl Envelope {
             let protected_b64 = string(entry.remove("protected"))?;
             let protected = decode(&protected_b64)?;
             let signature = decode(&string(entry.remove("signature"))?)?;
+            if entry.contains_key("disclosures") {
+                return Err(FormatError::Parse);
+            }
+            kb_jwt_misplaced |= entry.contains_key("kb_jwt");
             let header = match entry.remove("header") {
                 None => None,
                 Some(Value::Object(header)) => Some(header),
@@ -155,18 +168,21 @@ impl Envelope {
 
     /// The unprotected members read from `signatures[0].header`.
     ///
-    /// Copies at other indexes are not read, and each is handled as its member requires: `receipts` is ignored,
-    /// whatever its type; `disclosures` is [`FormatError::Parse`] when the envelope is parsed; and a `kb_jwt` is
-    /// recorded by [`Envelope::kb_jwt_misplaced`], which the verifier fails at step 9.
+    /// Copies elsewhere are not read, and each is handled as its member requires: `receipts` is ignored, whatever its
+    /// type; `disclosures` is [`FormatError::Parse`] when the envelope is parsed; and a `kb_jwt` is recorded by
+    /// [`Envelope::kb_jwt_misplaced`], which the verifier fails at step 9, except in a protected header, where it is
+    /// ignored.
     #[must_use]
     pub fn unprotected(&self) -> &UnprotectedHeader {
         &self.unprotected
     }
 
-    /// Whether the `header` of a signature after the first has a `kb_jwt` member, of any type.
+    /// Whether a `kb_jwt` member, of any type, is at the top level of the object, directly in a signature entry or in
+    /// the `header` of a signature after the first.
     ///
     /// RFC 9901 section 8.3 allows `kb_jwt` only in the first unprotected header. The envelope does not reject it,
-    /// because a receipt with no `cnf` is verified without one; the verifier must not ignore it.
+    /// because a receipt with no `cnf` is verified without one; the verifier must not ignore it. A `kb_jwt` inside a
+    /// protected header is not recorded: RFC 9901 section 8.1 defines the member only for the unprotected header.
     #[must_use]
     pub const fn kb_jwt_misplaced(&self) -> bool {
         self.kb_jwt_misplaced
