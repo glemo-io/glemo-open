@@ -32,6 +32,7 @@ jobs:
           - trust_bundle
           - disclosures
           - kb_jwt
+          - status_list
           - verify_receipt
     steps:
       - name: Checkout repository

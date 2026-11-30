@@ -14,10 +14,17 @@
 //! characters from that alphabet, each ran for 8 to 25 minutes without a result, because of the string searches of the
 //! standard library. The tests, the mutation tests and the `kb_jwt` fuzz target cover them.
 //!
+//! One harness covers the reading of an entry of a status list: for a list of two bytes, every width of 0 to 255 bits
+//! and every index of 64 bits, `read_entry` never panics and returns the entry that the bit-by-bit definition of draft
+//! section 4.1 gives, or `None` exactly when the width is not 1, 2, 4 or 8 or the entry is not inside the list. The
+//! inflating of the list and the claims have no bounded proof; the tests, the mutation tests and the `status_list`
+//! fuzz target cover them.
+//!
 //! Proof times are those of Kani 0.68 with CBMC 6.11, four harnesses at a time on a 16-core x86-64 machine.
 
 use crate::json::{Integer, Value};
 use crate::kb_jwt::{self, KbJwt};
+use crate::status_list::read_entry;
 use base64ct::{Base64UrlUnpadded, Encoding};
 
 /// Every group of four bytes is rejected, or decodes to 3 bytes that encode back to the same four bytes, so a group
@@ -104,5 +111,30 @@ fn kb_jwt_time_is_a_non_negative_integer() {
         if let Some(time) = time {
             assert_eq!(i64::try_from(time), Ok(number));
         }
+    }
+}
+
+/// `read_entry` over a list of two bytes returns, for every width and every index, the entry that the bit definition of
+/// draft section 4.1 gives (the least significant bit of each byte is the first), and `None` for a width that is not 1,
+/// 2, 4 or 8 and for an entry that is not inside the list. Unwind 10.
+#[kani::proof]
+#[kani::unwind(10)]
+fn a_status_list_entry_is_the_bits_the_draft_defines_or_none() {
+    let list: [u8; 2] = kani::any();
+    let bits: u8 = kani::any();
+    let idx: u64 = kani::any();
+    let read = read_entry(&list, bits, idx);
+    let start = u128::from(idx) * u128::from(bits);
+    if matches!(bits, 1 | 2 | 4 | 8) && start + u128::from(bits) <= 16 {
+        let mut expected = 0_u8;
+        for offset in 0..bits {
+            let position = start + u128::from(offset);
+            let byte = list[usize::try_from(position >> 3).unwrap_or(usize::MAX)];
+            let bit = (byte >> u32::try_from(position & 7).unwrap_or(0)) & 1;
+            expected |= bit << offset;
+        }
+        assert_eq!(read, Some(expected));
+    } else {
+        assert_eq!(read, None);
     }
 }

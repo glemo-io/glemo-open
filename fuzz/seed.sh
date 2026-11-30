@@ -1,7 +1,8 @@
 #!/bin/sh
 # Writes the seed corpus of every fuzz target into a seed directory, from the conformance vectors (the receipts, and the
-# Key Binding JWTs that the presentation vectors carry) and the Key Binding JWTs of RFC 9901, so that the fuzzer starts
-# from valid receipts, trust bundles and presentations, and creates the
+# Key Binding JWTs that the presentation vectors carry), the Key Binding JWTs of RFC 9901 and status list tokens built
+# here around lists of draft-ietf-oauth-status-list-21, so that the fuzzer starts
+# from valid receipts, trust bundles, presentations and status list tokens, and creates the
 # working corpus fuzz/corpus/<target> that libFuzzer requires and adds new inputs to, keeping what an earlier run left
 # there. It deletes only in a seed directory it created: one that did not exist or was empty, where it leaves the marker
 # file .fuzz-seed. It refuses, with exit 64,
@@ -14,7 +15,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 seeds="${1:-$root/fuzz/seeds}"
 vectors="$root/vectors"
 marker=.fuzz-seed
-targets="envelope json_jcs trust_bundle disclosures kb_jwt verify_receipt"
+targets="envelope json_jcs trust_bundle disclosures kb_jwt status_list verify_receipt"
 
 # Prints the absolute physical path of $1, which need not exist yet: it walks the path one component at a time and
 # follows every symbolic link it meets, so a ".." steps back from the directory that was really reached. A link that
@@ -170,3 +171,36 @@ printf '%s' 'eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK2p3dCJ9.eyJub25jZSI6ICIxMjM0NT
 signature="$(head -c 64 /dev/zero | tr '\0' 'A')"
 printf '%s\0%s\0%s' '{"alg":"ES256","typ":"kb+jwt"}' '{"iat":1748537244,"aud":"https://verifier.example.org","nonce":"1234567890","sd_hash":"0_Af-2B-EhLWX5ydh_w2xzwmO6iM66B_2QCEanI4fUY"}' "$signature" > "$seeds/kb_jwt/structured-1.bin"
 printf '%s\0%s\0%s' '{"alg":"ES256","typ":"kb+jwt","jwk":{"kty":"EC","crv":"P-256","x":"TCAER19Zvu3OHF4j4W4vfSVoHIP1ILilDls7vCeGemc","y":"ZxjiWWbZMQGHVWKVQ4hbSIirsVfuecCE6t4jT9F2HZQ"}}' '{"iat":1748537244,"exp":1748537544,"nbf":1748537244,"aud":"https://verifier.example.org","nonce":"1234567890","sd_hash":"PjMYfM07VbJdMxLIluvRNb88JFljSX4n-G43Uc_BSRM"}' "$signature" > "$seeds/kb_jwt/structured-2.bin"
+
+b64u() {
+  basenc --base64url -w0 | tr -d '='
+}
+
+status_kid_es="$(head -c 32 /dev/zero | tr '\0' '\021' | b64u)"
+status_kid_ml="$(head -c 32 /dev/zero | tr '\0' '\042' | b64u)"
+status_sig_es="$(head -c 64 /dev/zero | tr '\0' '\007' | b64u)"
+status_sig_ml="$(head -c 3309 /dev/zero | tr '\0' '\010' | b64u)"
+
+# Prints the compact status list token with list $1 and $2 bits per entry.
+status_compact() {
+  header="$(printf '{"alg":"ES256","kid":"%s","typ":"statuslist+jwt"}' "$status_kid_es" | b64u)"
+  payload="$(printf '{"exp":1793620800,"iat":1793534400,"status_list":{"bits":%s,"lst":"%s"},"sub":"https://status.example.test/lists/1","ttl":3600}' "$2" "$1" | b64u)"
+  printf '%s.%s.%s' "$header" "$payload" "$status_sig_es"
+}
+
+# Prints the General status list token with list $1 and $2 bits per entry, signed by the two keys its sig_policy names.
+status_general() {
+  first="$(printf '{"alg":"ES256","kid":"%s","typ":"statuslist+jwt"}' "$status_kid_es" | b64u)"
+  second="$(printf '{"alg":"ML-DSA-65","kid":"%s","typ":"statuslist+jwt"}' "$status_kid_ml" | b64u)"
+  payload="$(printf '{"exp":1793620800,"iat":1793534400,"sig_policy":{"signers":[{"alg":"ES256","kid":"%s"},{"alg":"ML-DSA-65","kid":"%s"}]},"status_list":{"bits":%s,"lst":"%s"},"sub":"https://status.example.test/lists/1","ttl":3600}' "$status_kid_es" "$status_kid_ml" "$2" "$1" | b64u)"
+  printf '{"payload":"%s","signatures":[{"protected":"%s","signature":"%s"},{"protected":"%s","signature":"%s"}]}' "$payload" "$first" "$status_sig_es" "$second" "$status_sig_ml"
+}
+
+twelve_entries='eNo76fITAAPfAgc'
+appendix_c_2='eNrt2zENACEQAEEuoaBABP5VIO01fCjIHTMStt9ovGVIAAAAAABAbiEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEB5WwIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID0ugQAAAAAAAAAAAAAAAAAQG12SgAAAAAAAAAAAAAAAAAAAAAAAAAAAOCSIQEAAAAAAAAAAAAAAAAAAAAAAAD8ExIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwJEuAQAAAAAAAAAAAAAAAAAAAAAAAMB9SwIAAAAAAAAAAAAAAAAAAACoYUoAAAAAAAAAAAAAAEBqH81gAQw'
+status_compact "$twelve_entries" 2 > "$seeds/status_list/compact-12-entries.txt"
+status_compact "$appendix_c_2" 2 > "$seeds/status_list/compact-appendix-c-2.txt"
+status_general "$twelve_entries" 2 > "$seeds/status_list/general-12-entries.json"
+status_general "$appendix_c_2" 2 > "$seeds/status_list/general-appendix-c-2.json"
+status_compact "$twelve_entries" 4 > "$seeds/status_list/near-miss-4-bits.txt"
+status_general "$twelve_entries" 1 > "$seeds/status_list/near-miss-1-bit.json"

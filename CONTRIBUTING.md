@@ -82,7 +82,7 @@ cargo test --locked --workspace --all-features
 # test-release
 cargo test --locked --release --workspace
 # kani: the bounded proofs, below
-# fuzz-smoke: one minute of each of the six fuzz targets, below
+# fuzz-smoke: one minute of each of the seven fuzz targets, below
 # no-std: on the pinned toolchain, and again with cargo +1.87.0
 rustup target add wasm32-unknown-unknown thumbv7em-none-eabi
 cargo build --locked --release -p glemo-formats -p glemo-verify-core --target wasm32-unknown-unknown --no-default-features
