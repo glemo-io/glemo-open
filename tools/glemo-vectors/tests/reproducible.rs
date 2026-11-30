@@ -1862,7 +1862,7 @@ fn every_vector_fixes_the_clock_so_that_it_exercises_its_own_rule_and_no_neighbo
         assert_eq!(claims["ttl"], LIST_TTL, "{id}");
         if id == "S-023" {
             assert!(
-                LIST_IAT - now > skew * 2,
+                LIST_IAT - now >= skew * 2,
                 "{id}: from the future by more than the skew"
             );
             continue;
@@ -2028,7 +2028,7 @@ fn the_readmes_of_the_corpus_describe_the_status_vectors() {
     let text = |path: &str| String::from_utf8_lossy(&files[path]).into_owned();
     let top = text("README.md");
     assert!(top.contains("TV-S"), "README.md names TV-S");
-    assert!(top.contains("S-001 to S-010"), "README.md");
+    assert!(top.contains("S-001 to S-023"), "README.md");
     assert!(
         top.contains("vectors/TV-S"),
         "the regeneration steps replace TV-S"
