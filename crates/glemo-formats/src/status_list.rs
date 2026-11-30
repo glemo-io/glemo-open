@@ -654,10 +654,13 @@ fn inflate(lst: &str) -> Result<Vec<u8>, FormatError> {
         written += wrote;
         match status {
             TINFLStatus::Done => break,
-            TINFLStatus::HasMoreOutput if out.len() <= MAX_LIST_BYTES => {
-                out.resize(out.len().saturating_mul(2).min(MAX_LIST_BYTES + 1), 0);
+            TINFLStatus::HasMoreOutput => {
+                let grown = out.len().saturating_mul(2).min(MAX_LIST_BYTES + 1);
+                if grown <= out.len() {
+                    return reject(StatusTokenReason::ListTooLarge);
+                }
+                out.resize(grown, 0);
             }
-            TINFLStatus::HasMoreOutput => return reject(StatusTokenReason::ListTooLarge),
             TINFLStatus::Adler32Mismatch => return reject(StatusTokenReason::ListChecksum),
             _ => return reject(StatusTokenReason::ListCorrupt),
         }
