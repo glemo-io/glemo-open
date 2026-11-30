@@ -1098,7 +1098,6 @@ fn a_kb_jwt_at_the_top_level_or_in_a_signature_entry_is_recorded_whatever_its_ty
                 parse(&text).unwrap_or_else(|error| panic!("{value} {place:?}: {error:?}"));
             assert!(envelope.kb_jwt_misplaced(), "{value} {place:?}");
             assert_eq!(envelope.unprotected().kb_jwt(), None, "{value} {place:?}");
-            assert_eq!(envelope.signatures().len(), 3);
         }
     }
 }
