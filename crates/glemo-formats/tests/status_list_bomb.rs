@@ -57,7 +57,14 @@ fn child_parses_a_token_from_stdin() {
         .read_to_end(&mut bytes)
         .expect("a token on stdin");
     let before = peak_kb();
-    let result = StatusListToken::parse(&bytes);
+    let token = StatusListToken::parse(&bytes).expect("a token that parses without inflating");
+    let parsed = peak_kb();
+    assert!(
+        parsed.saturating_sub(before) <= GROWTH_LIMIT_KB,
+        "parse grew the peak by {} KiB",
+        parsed.saturating_sub(before)
+    );
+    let result = token.inflate();
     let after = peak_kb();
     assert_eq!(
         result,

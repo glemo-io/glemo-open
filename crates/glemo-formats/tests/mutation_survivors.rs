@@ -130,7 +130,9 @@ fn a_zlib_header_with_a_right_check_value_but_another_method_or_window_is_not_zl
         let mut stream = with_check_value(cmf).to_vec();
         stream.extend_from_slice(&rest);
         assert_eq!(
-            StatusListToken::parse(status_token_with_stream(&stream).as_bytes()),
+            StatusListToken::parse(status_token_with_stream(&stream).as_bytes())
+                .expect("a token whose list is read later")
+                .inflate(),
             Err(FormatError::StatusToken(StatusTokenReason::ListNotZlib)),
             "{why}"
         );

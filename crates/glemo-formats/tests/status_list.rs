@@ -13,8 +13,8 @@ mod appendix_c;
 use alloc::collections::BTreeMap;
 use glemo_formats::header::Alg;
 use glemo_formats::status_list::{
-    MAX_LIFETIME, MAX_LIST_BYTES, MAX_TOKEN_BYTES, StatusListToken, StatusTokenReason, TYP,
-    TokenForm, read_entry,
+    MAX_LIFETIME, MAX_LIST_BYTES, MAX_TOKEN_BYTES, StatusList, StatusListToken, StatusTokenReason,
+    TYP, TokenForm, read_entry,
 };
 use glemo_formats::{Code, FormatError, base64url};
 use miniz_oxide::deflate::{compress_to_vec, compress_to_vec_zlib};
@@ -214,15 +214,37 @@ fn both_payloads(change: impl Fn(Json) -> Json, reason: StatusTokenReason) {
     );
 }
 
+fn inflated(token: &StatusListToken) -> StatusList {
+    token.inflate().expect("a list that inflates")
+}
+
 fn with_list(lst: &str) -> Json {
     payload().set("status_list", &status_list(lst))
 }
 
+/// `lst` is refused with `reason`: by `parse` when the text is not base64url, and otherwise only when the list is
+/// inflated, which `parse` leaves to the caller.
 fn list_rejected(lst: &str, reason: StatusTokenReason) {
-    both_payloads(
-        |payload| payload.set("status_list", &status_list(lst)),
-        reason,
-    );
+    let tokens = [
+        compact_with(
+            &es_header(),
+            &payload().set("status_list", &status_list(lst)),
+        ),
+        general_with(
+            &es_header(),
+            &ml_header(),
+            &general_payload().set("status_list", &status_list(lst)),
+        ),
+    ];
+    for token in tokens {
+        if reason == StatusTokenReason::ListEncoding {
+            rejected(&token, reason);
+        } else {
+            let error = accepted(&token).inflate().expect_err("a rejected list");
+            assert_eq!(error, FormatError::StatusToken(reason));
+            assert_eq!(error.code(), Code::StatusToken);
+        }
+    }
 }
 
 fn stream(compressed: &[u8]) -> String {
@@ -251,12 +273,13 @@ fn reads_the_two_bit_example_of_the_draft() {
         &es_header(),
         &payload().set("status_list", &status_list(&stream(&compressed))),
     ));
-    assert_eq!(token.list(), [0xc9, 0x44, 0xf9]);
-    assert_eq!(token.entries(), 12);
+    let list = inflated(&token);
+    assert_eq!(list.bytes(), [0xc9, 0x44, 0xf9]);
+    assert_eq!(list.entries(), 12);
     for (idx, value) in (0_u64..).zip(expected) {
-        assert_eq!(token.get(idx), Some(value), "{idx}");
+        assert_eq!(list.get(idx), Some(value), "{idx}");
     }
-    assert_eq!(token.get(12), None);
+    assert_eq!(list.get(12), None);
 }
 
 #[test]
@@ -340,19 +363,20 @@ fn inflates_the_two_bit_list_of_appendix_c_2() {
         &es_header(),
         &payload().set("status_list", &status_list(appendix_c::TWO_BIT_LST)),
     ));
-    assert_eq!(token.list().len(), 262_144);
-    assert_eq!(token.list(), expected);
-    assert_eq!(token.entries(), 1_048_576);
-    for (idx, value) in (0..token.entries()).zip(values_of(&entries, token.entries())) {
-        assert_eq!(token.get(idx), Some(value), "{idx}");
+    let list = inflated(&token);
+    assert_eq!(list.bytes().len(), 262_144);
+    assert_eq!(list.bytes(), expected);
+    assert_eq!(list.entries(), 1_048_576);
+    for (idx, value) in (0..list.entries()).zip(values_of(&entries, list.entries())) {
+        assert_eq!(list.get(idx), Some(value), "{idx}");
     }
-    assert_eq!(token.get(1_048_576), None);
+    assert_eq!(list.get(1_048_576), None);
     let general = accepted(&general_with(
         &es_header(),
         &ml_header(),
         &general_payload().set("status_list", &status_list(appendix_c::TWO_BIT_LST)),
     ));
-    assert_eq!(general.list(), expected);
+    assert_eq!(inflated(&general).bytes(), expected);
 }
 
 #[test]
@@ -382,10 +406,11 @@ fn reads_the_eight_bit_list_of_appendix_c_4() {
 fn a_list_of_exactly_the_limit_is_accepted_and_one_byte_more_is_not() {
     let at_limit = vec![0_u8; MAX_LIST_BYTES];
     let token = accepted(&compact_with(&es_header(), &with_list(&zlib(&at_limit))));
-    assert_eq!(token.list().len(), MAX_LIST_BYTES);
-    assert_eq!(token.entries(), 4_194_304);
-    assert_eq!(token.get(4_194_303), Some(0));
-    assert_eq!(token.get(4_194_304), None);
+    let list = inflated(&token);
+    assert_eq!(list.bytes().len(), MAX_LIST_BYTES);
+    assert_eq!(list.entries(), 4_194_304);
+    assert_eq!(list.get(4_194_303), Some(0));
+    assert_eq!(list.get(4_194_304), None);
     let beyond = vec![0_u8; MAX_LIST_BYTES + 1];
     list_rejected(&zlib(&beyond), StatusTokenReason::ListTooLarge);
 }
@@ -407,9 +432,10 @@ fn reads_a_valid_compact_token() {
     assert_eq!(token.iat(), IAT);
     assert_eq!(token.exp(), EXP);
     assert_eq!(token.ttl(), Some(3600));
-    assert_eq!(token.entries(), 12);
-    assert_eq!(token.get(11), Some(3));
-    assert_eq!(token.get(12), None);
+    let list = inflated(&token);
+    assert_eq!(list.entries(), 12);
+    assert_eq!(list.get(11), Some(3));
+    assert_eq!(list.get(12), None);
     let [signature] = token.signatures() else {
         panic!("one signature");
     };
@@ -429,7 +455,7 @@ fn reads_a_valid_general_token() {
     assert_eq!(token.iat(), IAT);
     assert_eq!(token.exp(), EXP);
     assert_eq!(token.ttl(), Some(3600));
-    assert_eq!(token.entries(), 12);
+    assert_eq!(inflated(&token).entries(), 12);
     let [first, second] = token.signatures() else {
         panic!("two signatures");
     };
@@ -727,7 +753,10 @@ fn a_general_token_ignores_members_it_does_not_define() {
         ],
         ",\"receipts\":[\"r\"],\"disclosures\":[\"d\"],\"kb_jwt\":\"k\"",
     ));
-    assert_eq!(accepted(&valid_general()).list(), token.list());
+    assert_eq!(
+        inflated(&accepted(&valid_general())).bytes(),
+        inflated(&token).bytes()
+    );
     assert_eq!(token.signatures().len(), 2);
 }
 
@@ -889,14 +918,83 @@ fn a_general_token_names_its_two_signers_in_its_sig_policy() {
 }
 
 #[test]
-fn a_compact_token_ignores_its_sig_policy() {
+fn a_compact_token_that_declares_a_sig_policy_is_refused() {
     for policy in ["null", "7", "{}", "{\"signers\":[]}", "\"x\"", &policy()] {
-        let token = accepted(&compact_with(
-            &es_header(),
-            &payload().set("sig_policy", policy),
-        ));
-        assert_eq!(token.form(), TokenForm::Compact);
+        rejected(
+            &compact_with(&es_header(), &payload().set("sig_policy", policy)),
+            StatusTokenReason::CompactPolicy,
+        );
     }
+}
+
+#[test]
+fn the_es256_half_of_a_general_token_written_as_a_compact_token_is_refused() {
+    let general = accepted(&valid_general());
+    let [first, _] = general.signatures() else {
+        panic!("two signatures");
+    };
+    let rewrapped = compact_raw(
+        &es_header().text(),
+        &general_payload().text(),
+        first.signature(),
+    );
+    let text = String::from_utf8(rewrapped.clone()).expect("text");
+    let (signing_input, _) = text.rsplit_once('.').expect("a dot");
+    assert_eq!(signing_input.as_bytes(), first.signing_input());
+    rejected(&rewrapped, StatusTokenReason::CompactPolicy);
+}
+
+#[test]
+fn a_compact_token_without_a_sig_policy_is_still_a_compact_token() {
+    let token = accepted(&compact_with(&es_header(), &payload()));
+    assert_eq!(token.form(), TokenForm::Compact);
+    assert_eq!(
+        accepted(&compact_with(
+            &es_header(),
+            &payload().set("signers", &policy())
+        ))
+        .form(),
+        TokenForm::Compact
+    );
+}
+
+#[test]
+fn parse_keeps_the_list_compressed_and_only_inflate_reads_it() {
+    let zlib_stream = compress_to_vec_zlib(&LIST, 9);
+    let mut checksum = zlib_stream.clone();
+    *checksum.last_mut().expect("a byte") ^= 1;
+    let mut trailing = zlib_stream.clone();
+    trailing.push(0);
+    let bomb = compress_to_vec_zlib(&vec![0_u8; 4 * MAX_LIST_BYTES], 9);
+    for (bytes, reason) in [
+        (&b"not zlib at all"[..], StatusTokenReason::ListNotZlib),
+        (&[][..], StatusTokenReason::ListEmpty),
+        (&checksum[..], StatusTokenReason::ListChecksum),
+        (&trailing[..], StatusTokenReason::ListTrailing),
+        (&bomb[..], StatusTokenReason::ListTooLarge),
+        (&zlib_stream[..4], StatusTokenReason::ListCorrupt),
+    ] {
+        for token in [
+            compact_with(&es_header(), &with_list(&stream(bytes))),
+            general_with(
+                &es_header(),
+                &ml_header(),
+                &general_payload().set("status_list", &status_list(&stream(bytes))),
+            ),
+        ] {
+            let parsed = accepted(&token);
+            assert_eq!(parsed.sub(), SUB);
+            assert_eq!(
+                parsed.inflate(),
+                Err(FormatError::StatusToken(reason)),
+                "{reason:?}"
+            );
+        }
+    }
+    rejected_text(
+        &String::from_utf8(compact_with(&es_header(), &with_list("A"))).expect("text"),
+        StatusTokenReason::ListEncoding,
+    );
 }
 
 #[test]
@@ -1279,16 +1377,16 @@ fn members_the_profile_does_not_define_are_ignored_wherever_they_are() {
             .set("x", "{\"deep\":[[[[1]]]]}")
     };
     assert_eq!(
-        accepted(&compact_with(&es_header(), &extended(payload()))).list(),
+        inflated(&accepted(&compact_with(&es_header(), &extended(payload())))).bytes(),
         LIST
     );
     assert_eq!(
-        accepted(&general_with(
+        inflated(&accepted(&general_with(
             &es_header(),
             &ml_header(),
             &extended(general_payload())
-        ))
-        .list(),
+        )))
+        .bytes(),
         LIST
     );
 }
@@ -1438,7 +1536,7 @@ fn corrupt_or_cut_deflate_data_is_refused() {
 
 #[test]
 fn get_reads_the_last_entry_and_nothing_beyond_it() {
-    let token = accepted(&valid_compact());
+    let token = inflated(&accepted(&valid_compact()));
     assert_eq!(token.entries(), 12);
     assert_eq!(token.get(0), Some(1));
     assert_eq!(token.get(10), Some(3));
@@ -1584,6 +1682,10 @@ fn every_reason_is_reported_as_e_status_token_with_its_own_message() {
         (
             StatusTokenReason::Lst,
             "status list token status_list.lst is missing or is not a string",
+        ),
+        (
+            StatusTokenReason::CompactPolicy,
+            "status list token declares a signature policy that the compact form cannot meet",
         ),
         (
             StatusTokenReason::ListEncoding,
