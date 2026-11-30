@@ -772,7 +772,7 @@ impl Run {
         opts: &VerifyOptions,
     ) -> Flow {
         const ID: &str = "key_binding";
-        if envelope.kb_jwt_in_later_header() {
+        if envelope.kb_jwt_misplaced() {
             return Err(self.fail(
                 ID,
                 Code::KbJwt,

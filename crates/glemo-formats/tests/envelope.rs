@@ -681,7 +681,7 @@ fn unprotected_members_read_only_from_index_0() {
     assert_eq!(unprotected.disclosures(), Some(&["d0".to_string()][..]));
     assert_eq!(unprotected.kb_jwt(), Some("k0"));
     assert_eq!(unprotected.receipts(), Some(&["r0".to_string()][..]));
-    assert!(both.kb_jwt_in_later_header());
+    assert!(both.kb_jwt_misplaced());
 
     let only_at_1 = parse(&envelope_text(
         CLAIMS,
@@ -692,7 +692,7 @@ fn unprotected_members_read_only_from_index_0() {
     assert_eq!(unprotected.disclosures(), None);
     assert_eq!(unprotected.kb_jwt(), None);
     assert_eq!(unprotected.receipts(), None);
-    assert!(only_at_1.kb_jwt_in_later_header());
+    assert!(only_at_1.kb_jwt_misplaced());
 
     let partial = parse(&envelope_text(
         CLAIMS,
@@ -705,7 +705,7 @@ fn unprotected_members_read_only_from_index_0() {
     assert_eq!(partial.unprotected().kb_jwt(), Some("k0"));
     assert_eq!(partial.unprotected().disclosures(), None);
     assert_eq!(partial.unprotected().receipts(), None);
-    assert!(partial.kb_jwt_in_later_header());
+    assert!(partial.kb_jwt_misplaced());
 
     let none_later = parse(&envelope_text(
         CLAIMS,
@@ -715,10 +715,10 @@ fn unprotected_members_read_only_from_index_0() {
         ],
     ))
     .expect("a well-formed envelope");
-    assert!(!none_later.kb_jwt_in_later_header());
+    assert!(!none_later.kb_jwt_misplaced());
     let no_headers = parse(&envelope_text(CLAIMS, &[sig(&es256()), sig(&ml_dsa())]))
         .expect("a well-formed envelope");
-    assert!(!no_headers.kb_jwt_in_later_header());
+    assert!(!no_headers.kb_jwt_misplaced());
 }
 
 fn three_with_header_at(index: usize, raw_json: &str) -> Vec<Sig> {
@@ -748,7 +748,7 @@ fn a_misshapen_receipts_member_at_other_indexes_is_ignored() {
     ))
     .expect("copies of receipts at other indexes are not read");
     assert_eq!(envelope.unprotected().receipts(), None);
-    assert!(!envelope.kb_jwt_in_later_header());
+    assert!(!envelope.kb_jwt_misplaced());
 }
 
 #[test]
@@ -759,7 +759,7 @@ fn a_kb_jwt_in_a_later_header_is_recorded_whatever_its_type_and_wherever_it_is()
             let signatures = three_with_header_at(position, &header);
             let envelope = parse(&envelope_text(CLAIMS, &signatures))
                 .unwrap_or_else(|error| panic!("{header} at {position}: {error:?}"));
-            assert!(envelope.kb_jwt_in_later_header(), "{header} at {position}");
+            assert!(envelope.kb_jwt_misplaced(), "{header} at {position}");
             assert_eq!(envelope.unprotected().kb_jwt(), None, "{header}");
         }
     }

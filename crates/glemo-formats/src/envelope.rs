@@ -21,7 +21,7 @@ pub struct Envelope {
     payload: Vec<u8>,
     signatures: Vec<Signature>,
     unprotected: UnprotectedHeader,
-    kb_jwt_in_later_header: bool,
+    kb_jwt_misplaced: bool,
 }
 
 /// One entry of `signatures`.
@@ -89,7 +89,7 @@ impl Envelope {
         }
         let payload = decode(&payload_b64)?;
         let mut unprotected = UnprotectedHeader::default();
-        let mut kb_jwt_in_later_header = false;
+        let mut kb_jwt_misplaced = false;
         let mut pending = Vec::with_capacity(entries.len());
         for (index, entry) in entries.into_iter().enumerate() {
             let Value::Object(mut entry) = entry else {
@@ -110,7 +110,7 @@ impl Envelope {
                 if header.contains_key("disclosures") {
                     return Err(FormatError::Parse);
                 }
-                kb_jwt_in_later_header |= header.contains_key("kb_jwt");
+                kb_jwt_misplaced |= header.contains_key("kb_jwt");
             }
             pending.push((protected_b64, protected, signature, header));
         }
@@ -131,7 +131,7 @@ impl Envelope {
             payload,
             signatures,
             unprotected,
-            kb_jwt_in_later_header,
+            kb_jwt_misplaced,
         })
     }
 
@@ -157,7 +157,7 @@ impl Envelope {
     ///
     /// Copies at other indexes are not read, and each is handled as its member requires: `receipts` is ignored,
     /// whatever its type; `disclosures` is [`FormatError::Parse`] when the envelope is parsed; and a `kb_jwt` is
-    /// recorded by [`Envelope::kb_jwt_in_later_header`], which the verifier fails at step 9.
+    /// recorded by [`Envelope::kb_jwt_misplaced`], which the verifier fails at step 9.
     #[must_use]
     pub fn unprotected(&self) -> &UnprotectedHeader {
         &self.unprotected
@@ -168,8 +168,8 @@ impl Envelope {
     /// RFC 9901 section 8.3 allows `kb_jwt` only in the first unprotected header. The envelope does not reject it,
     /// because a receipt with no `cnf` is verified without one; the verifier must not ignore it.
     #[must_use]
-    pub const fn kb_jwt_in_later_header(&self) -> bool {
-        self.kb_jwt_in_later_header
+    pub const fn kb_jwt_misplaced(&self) -> bool {
+        self.kb_jwt_misplaced
     }
 
     /// The JWS signing input of signature `index`: its `protected` text, a dot and the `payload` text, as received.
