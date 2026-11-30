@@ -1401,3 +1401,181 @@ fn disjoint_status_list_prefixes_are_accepted() {
         assert_eq!(bundle.status_list_issuers.len(), 2, "{pair:?}");
     }
 }
+
+fn prefix_rejection(prefix: &str) -> Option<BundleError> {
+    parse(&with(
+        payload(),
+        "/status_list_issuers/0/uri_prefix",
+        prefix.into(),
+    ))
+    .err()
+}
+
+#[test]
+fn a_status_list_prefix_has_one_spelling() {
+    for (prefix, detail) in [
+        (
+            "https://status.glemo.io/%72eceipts/",
+            "percent-encoded octet",
+        ),
+        (
+            "https://status.glemo.io/receipts%2F",
+            "percent-encoded octet",
+        ),
+        ("https://status.glemo.io/a%2Fb/", "percent-encoded octet"),
+        (
+            "https://status.glemo.io//receipts/",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io/receipts//",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io//",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io/./receipts/",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io/receipts/./",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io/../receipts/",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io/receipts/../",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        ("https://status.glemo.io:443/receipts/", "port"),
+        ("https://status.glemo.io:00443/receipts/", "port"),
+        ("https://status.glemo.io:0443/receipts/", "port"),
+        ("https://status.glemo.io:08443/receipts/", "port"),
+        ("https://status.glemo.io:0/receipts/", "port"),
+        ("https://status.glemo.io:65536/receipts/", "https URI"),
+        ("https://status.glemo.io:/receipts/", "https URI"),
+        ("https://Status.glemo.io/receipts/", "https URI"),
+        ("HTTPS://status.glemo.io/receipts/", "https URI"),
+        ("https://status.glemo.io./receipts/", "https URI"),
+        ("https://user@status.glemo.io/receipts/", "https URI"),
+        ("https:///receipts/", "https URI"),
+    ] {
+        let error = prefix_rejection(prefix).unwrap_or_else(|| panic!("{prefix} is accepted"));
+        assert_eq!(error.code, Code::Schema, "{prefix}");
+        assert_eq!(error.path, "/status_list_issuers/0/uri_prefix", "{prefix}");
+        assert!(error.detail.contains(detail), "{prefix}: {error}");
+    }
+    for prefix in [
+        "https://status.glemo.io/",
+        "https://status.glemo.io/receipts/",
+        "https://host/a/b/",
+        "https://status.glemo.io:8443/a/",
+        "https://status.glemo.io:1/a/",
+        "https://status.glemo.io:65535/a/",
+        "https://status.glemo.io:444/a/",
+        "https://s-1.h2-3.example/a-b/c_d/e.f/",
+        "https://status.glemo.io/a./b../...x/",
+    ] {
+        assert!(prefix_rejection(prefix).is_none(), "{prefix}");
+    }
+}
+
+fn segment() -> impl Strategy<Value = String> {
+    "[a-z0-9][a-z0-9-]{0,5}".prop_map(String::from)
+}
+
+proptest! {
+    #[test]
+    fn no_accepted_prefix_has_a_second_accepted_spelling(
+        host in "[a-z][a-z0-9-]{0,8}\\.example",
+        port in prop::option::of(prop::sample::select(vec!["1", "80", "444", "8443", "65535"])),
+        segments in prop::collection::vec(segment(), 1..4),
+    ) {
+        let authority = port.map_or(host.clone(), |port| format!("{host}:{port}"));
+        let path = format!("/{}/", segments.join("/"));
+        let canonical = format!("https://{authority}{path}");
+        prop_assert!(prefix_rejection(&canonical).is_none(), "{canonical}");
+        let first = &segments[0];
+        let mut spellings = vec![
+            format!("https://{authority}/.{path}"),
+            format!("https://{authority}/{first}/../{}/", segments.join("/")),
+            format!("https://{authority}/{path}"),
+            format!("https://{authority}{path}/"),
+            format!(
+                "https://{authority}/%{:02x}{}/",
+                first.as_bytes()[0],
+                &segments.join("/")[1..]
+            ),
+        ];
+        spellings.push(format!("https://{host}:443{path}"));
+        spellings.push(format!("https://{host}:00443{path}"));
+        if let Some(port) = port {
+            spellings.push(format!("https://{host}:0{port}{path}"));
+        }
+        for spelling in spellings {
+            prop_assert!(prefix_rejection(&spelling).is_some(), "{spelling} is a spelling of {canonical}");
+        }
+    }
+}
+
+fn many_status_issuers(count: usize, extra: Option<(usize, &str)>) -> Value {
+    let mut value = payload();
+    let mut entries: Vec<Value> = (0..count)
+        .map(|n| {
+            json!({
+                "iss": format!("https://s{n}.glemo.io"),
+                "uri_prefix": format!("https://s{n}.glemo.io/receipts/"),
+                "keys": []
+            })
+        })
+        .collect();
+    if let Some((index, prefix)) = extra {
+        entries[index]["uri_prefix"] = prefix.into();
+    }
+    value["status_list_issuers"] = Value::Array(entries);
+    value
+}
+
+#[test]
+fn thousands_of_status_list_prefixes_are_checked_for_overlap() {
+    let bundle = parse(&many_status_issuers(3000, None)).expect("3000 disjoint prefixes");
+    assert_eq!(bundle.status_list_issuers.len(), 3000);
+    for (index, prefix, at) in [
+        (2999, "https://s5.glemo.io/", 2999),
+        (1500, "https://s5.glemo.io/receipts/2026/", 1500),
+        (7, "https://s2999.glemo.io/receipts/", 2999),
+        (2, "https://s2999.glemo.io/", 2999),
+        (2998, "https://s0.glemo.io/receipts/", 2998),
+    ] {
+        assert_eq!(
+            rejection(&many_status_issuers(3000, Some((index, prefix)))),
+            schema(&format!("/status_list_issuers/{at}/uri_prefix")),
+            "{index} {prefix}"
+        );
+    }
+}
+
+#[test]
+fn the_overlap_is_reported_at_the_lowest_later_entry_of_the_overlapping_pairs_found() {
+    let a = ("https://a.example", "https://status.glemo.io/a/");
+    let b = ("https://b.example", "https://status.glemo.io/b/");
+    let under_a = ("https://c.example", "https://status.glemo.io/a/x/");
+    let also_under_a = ("https://d.example", "https://status.glemo.io/a/y/");
+    for (entries, at) in [
+        (vec![a, b, under_a], 2),
+        (vec![under_a, b, a], 2),
+        (vec![a, under_a, b], 1),
+        (vec![b, a, under_a, also_under_a], 2),
+        (vec![also_under_a, b, under_a, a], 3),
+    ] {
+        assert_eq!(
+            rejection(&with_status_issuers(&entries)),
+            schema(&format!("/status_list_issuers/{at}/uri_prefix")),
+            "{entries:?}"
+        );
+    }
+}

@@ -641,3 +641,6 @@ fn load(
     keys.entry(kid.clone()).or_insert(key);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
