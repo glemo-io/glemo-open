@@ -49,10 +49,11 @@ const ISSUER_SCOPE: [ScopeClaim; 7] = [
 /// The function does no I/O, reads no clock and is deterministic in its arguments. Whatever `receipt` holds, it
 /// returns a [`Report`]: a malformed receipt is an `invalid` result, never a panic.
 ///
-/// Steps 1 to 10 and 15 are verified, with the decision signer of step 4b and the clock of the trust bundle. A receipt
-/// with `cnf` needs a key-binding JWT, in `signatures[0].header.kb_jwt` or in [`Inputs::kb_jwt`], unless the verifier
-/// is its audience and says so; a key-binding JWT that is given is always verified, and a failure of step 9 is
-/// `E_KB_JWT` or `E_KB_REQUIRED`. A `kb_jwt` member anywhere else than the first unprotected header, at the top level,
+/// Steps 1 to 10, 15 and 16 are verified, with the decision signer of step 4b and the clock of the trust bundle; step 16
+/// is the result: `invalid` when a check failed, `indeterminate` when none failed and an input or a requirement is not
+/// met, and `valid` otherwise. A receipt with `cnf` needs a key-binding JWT, in `signatures[0].header.kb_jwt` or in
+/// [`Inputs::kb_jwt`], unless the verifier is its audience and says so; a key-binding JWT that is given is always
+/// verified, and a failure of step 9 is `E_KB_JWT` or `E_KB_REQUIRED`. A `kb_jwt` member anywhere else than the first unprotected header, at the top level,
 /// directly in a signature entry or in the header of a later signature, is `E_KB_JWT` whatever `cnf` and
 /// [`VerifyOptions::i_am_audience`] say; only one inside a protected header is ignored.
 ///
