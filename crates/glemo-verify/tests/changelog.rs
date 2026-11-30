@@ -417,3 +417,68 @@ fn the_changelog_says_which_results_a_manifest_entry_has_and_that_the_runner_ref
         );
     }
 }
+
+fn public_names_of_status_list() -> Vec<String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = fs::read_to_string(root.join("crates/glemo-formats/src/status_list.rs"))
+        .expect("the status list module");
+    let mut names = Vec::new();
+    for line in source.lines() {
+        let item = line.strip_prefix("    ").unwrap_or(line);
+        let Some(rest) = item.strip_prefix("pub ") else {
+            continue;
+        };
+        let rest = rest.strip_prefix("const ").map_or(rest, |after| {
+            if after.starts_with("fn ") {
+                after
+            } else {
+                rest
+            }
+        });
+        let Some((kind, after)) = rest.split_once(' ') else {
+            continue;
+        };
+        if matches!(kind, "const" | "fn" | "struct" | "enum") {
+            let end = after
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            names.push(after[..end].to_owned());
+        }
+    }
+    names
+}
+
+#[test]
+fn the_changelog_names_every_public_item_of_the_status_list_module() {
+    let names = public_names_of_status_list();
+    for expected in [
+        "TYP",
+        "MAX_TOKEN_BYTES",
+        "MAX_LIST_BYTES",
+        "MAX_LIFETIME",
+        "StatusTokenReason",
+        "TokenForm",
+        "StatusSignature",
+        "StatusListToken",
+        "StatusList",
+        "read_entry",
+        "parse",
+        "inflate",
+        "signing_input",
+    ] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "the scan of the source misses {expected}: {names:?}"
+        );
+    }
+    let changelog = unreleased();
+    for name in &names {
+        assert!(
+            changelog.contains(&format!("`{name}`"))
+                || changelog.contains(&format!("::{name}`"))
+                || changelog.contains(&format!("`{name}("))
+                || changelog.contains(&format!("::{name}(")),
+            "the CHANGELOG does not name `{name}` of glemo_formats::status_list"
+        );
+    }
+}
