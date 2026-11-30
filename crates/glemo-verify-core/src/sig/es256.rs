@@ -54,8 +54,8 @@ impl Es256 {
     ///
     /// - [`SigError::AlgMismatch`] if `key` is a key of another algorithm.
     /// - [`SigError::Invalid`] for a signature that is malformed, out of range or does not verify.
-    pub fn verify_allowing_high_s(
-        &self,
+    pub(crate) fn verify_allowing_high_s(
+        self,
         key: &PublicKey,
         message: &[u8],
         signature: &[u8],
