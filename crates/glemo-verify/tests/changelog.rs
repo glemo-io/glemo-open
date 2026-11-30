@@ -374,11 +374,16 @@ fn the_changelog_says_what_the_standalone_report_names_and_that_the_receipt_flag
         );
     }
     for needle in [
-        "and the check `status` only when an index is given",
-        "S-024 to S-026",
+        "It reports the check `trust_bundle` and, once the bundle is accepted, `status_token`; `status_freshness` only when the list is stale or expired, and `status` only when an index is given",
+        "S-024 to S-026 each add one",
         "two public key seeds",
         "a second status list issuer",
         "`vectors/keys/seeds.json`",
+        "S-024 is signed by the keys of a second status list issuer that the bundle lists under another prefix",
+        "so the signatures verify but the `kid` is not a key of the issuer that covers the list",
+        "S-025 is signed by a status key that was not valid at the `iat` of the list",
+        "S-026 carries an ES256 signature by `status/es256` whose `kid` names the key `status/ml-dsa-65`",
+        "an ML-DSA-65 signature of its own token by that key",
     ] {
         assert!(
             changelog.contains(needle),
@@ -388,6 +393,8 @@ fn the_changelog_says_what_the_standalone_report_names_and_that_the_receipt_flag
     for stale in [
         "reports the `sub` of the list and does not compare",
         "and `status` only when a state was read",
+        "the three that sign with a key the bundle lists but that a status list must not take",
+        "`status_token` and `status_freshness` when the list is stale or expired",
     ] {
         assert!(
             !changelog.contains(stale),
