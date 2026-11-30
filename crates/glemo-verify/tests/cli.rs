@@ -4494,6 +4494,30 @@ fn the_help_of_status_lists_every_flag_and_says_what_an_index_is_for() {
     assert!(line("--historical").contains("expired"), "{help}");
     assert!(help.contains("as of"), "the date the state is of: {help}");
     assert!(help.contains("Exit codes:"), "{help}");
+    let table = |code: &str| -> String {
+        help.lines()
+            .skip_while(|line| !line.starts_with("Exit codes:"))
+            .find(|line| line.trim_start().starts_with(code))
+            .unwrap_or_else(|| panic!("exit {code}: {help}"))
+            .to_owned()
+    };
+    let invalid = table("1 ");
+    assert!(invalid.contains("E_STATUS_TOKEN"), "{invalid}");
+    assert!(invalid.contains("not a status list token"), "{invalid}");
+    let input = table("3 ");
+    assert!(input.contains("cannot be read"), "{input}");
+    assert!(input.contains("16 MiB"), "{input}");
+    assert!(
+        input.contains("trust bundle that is not well-formed JSON"),
+        "{input}"
+    );
+    assert!(
+        !input.contains(
+            "a file that cannot be read, is larger than 16 MiB or is not well-formed JSON"
+        ),
+        "{input}"
+    );
+    assert!(!help.contains("conformance vector"), "{help}");
     for stale in [
         "not verified",
         "this version",
