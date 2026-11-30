@@ -27,9 +27,10 @@ pub enum FormatError {
     Typ,
     /// A protected header has an `alg` outside the closed list of profile section 3.1.2.
     AlgNotAllowed,
-    /// A protected header carries `x5c`, `jku` or `jwk`.
+    /// A header, protected or not, carries `x5c`, `jku` or `jwk`.
     HeaderForbidden,
-    /// A protected header lists a critical parameter this implementation does not understand.
+    /// A protected header lists a critical parameter this implementation does not understand, or an unprotected
+    /// header carries `crit`.
     CritUnsupported,
     /// A Key Binding JWT is malformed or does not meet RFC 9901 section 4.3 as the profile reads it; the reason says
     /// which rule it breaks.
@@ -70,8 +71,8 @@ impl FormatError {
             Self::Size => "object is larger than 256 KiB",
             Self::Typ => "protected header typ or cty is not the receipt value",
             Self::AlgNotAllowed => "protected header alg is not in the closed list",
-            Self::HeaderForbidden => "protected header carries x5c, jku or jwk",
-            Self::CritUnsupported => "protected header lists an unsupported critical parameter",
+            Self::HeaderForbidden => "a header carries x5c, jku or jwk",
+            Self::CritUnsupported => "a header lists an unsupported critical parameter",
             Self::KbJwt(reason) => reason.message(),
         }
     }
