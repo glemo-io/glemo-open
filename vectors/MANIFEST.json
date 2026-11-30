@@ -1247,6 +1247,42 @@
       "suite": "TV-S",
       "title": "A list issued after the clock",
       "warnings": []
+    },
+    {
+      "code": "E_STATUS_TOKEN",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "S-024",
+      "path": "TV-S/S-024",
+      "result": "invalid",
+      "section": "3.2 step 10, 3.3.2, 5.5",
+      "suite": "TV-S",
+      "title": "A list signed by the keys of another status list issuer",
+      "warnings": []
+    },
+    {
+      "code": "E_STATUS_TOKEN",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "S-025",
+      "path": "TV-S/S-025",
+      "result": "invalid",
+      "section": "3.2 step 10, 3.3.2, 5.5",
+      "suite": "TV-S",
+      "title": "A list signed by a status key that was not valid at its iat",
+      "warnings": []
+    },
+    {
+      "code": "E_STATUS_TOKEN",
+      "command": "receipt",
+      "exit_code": 1,
+      "id": "S-026",
+      "path": "TV-S/S-026",
+      "result": "invalid",
+      "section": "3.2 step 10, 5.5",
+      "suite": "TV-S",
+      "title": "A signature whose kid names a key of another algorithm",
+      "warnings": []
     }
   ]
 }
