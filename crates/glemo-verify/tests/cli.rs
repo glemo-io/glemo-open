@@ -1157,6 +1157,57 @@ fn disclosures_are_read_from_a_list_or_from_a_receipt_and_verified() {
 }
 
 #[test]
+fn a_disclosures_file_that_is_a_receipt_gets_the_refusals_the_receipt_would_get() {
+    let case = Case::vector("R-001");
+    let dir = scratch("disclosures-receipt");
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(case.input("receipt.json")).expect("receipt"))
+            .expect("JSON");
+    let list = receipt["signatures"][0]["header"]["disclosures"].clone();
+    assert!(list.as_array().is_some_and(|list| !list.is_empty()));
+
+    let accepted = |name: &str, value: &Value| {
+        let file = dir.join(name);
+        fs::write(&file, value.to_string()).expect("write");
+        run(with(&case, &["--disclosures", &file.to_string_lossy()]))
+    };
+    let output = accepted("array.json", &list);
+    assert_eq!(code(&output), 0, "an array: {}", stderr(&output));
+    assert_eq!(stdout(&output), case.report().to_json());
+    let output = accepted("receipt.json", &receipt);
+    assert_eq!(code(&output), 0, "a receipt: {}", stderr(&output));
+    assert_eq!(stdout(&output), case.report().to_json());
+
+    let mut later = receipt.clone();
+    later["signatures"][1]["header"] = serde_json::json!({"disclosures": list});
+    let mut top = receipt.clone();
+    top["disclosures"] = list.clone();
+    let mut beside = receipt.clone();
+    beside["signatures"][0]["disclosures"] = list.clone();
+    let mut mixed = receipt.clone();
+    mixed["protected"] = receipt["signatures"][0]["protected"].clone();
+    let mut mixed_header = receipt.clone();
+    mixed_header["header"] = serde_json::json!({"disclosures": ["bad"]});
+    for (what, value) in [
+        ("disclosures in a later header", &later),
+        ("disclosures at the top level", &top),
+        ("disclosures beside the header", &beside),
+        ("the general and flattened syntaxes mixed", &mixed),
+        ("a flattened header beside signatures", &mixed_header),
+    ] {
+        let output = accepted("refused.json", value);
+        assert_eq!(code(&output), 3, "{what}: {}", stderr(&output));
+        assert!(output.stdout.is_empty(), "{what}");
+        let message = stderr(&output);
+        assert!(
+            message.contains("cannot read disclosures"),
+            "{what}: {message}"
+        );
+        assert!(message.contains("E_PARSE"), "{what}: {message}");
+    }
+}
+
+#[test]
 fn a_clock_is_taken_from_the_system_only_when_now_is_not_given() {
     let case = Case::vector("R-001");
     let mut args = case.args();
