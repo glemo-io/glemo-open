@@ -634,13 +634,7 @@ fn inflate(lst: &str) -> Result<Vec<u8>, FormatError> {
     let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
         | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
     let mut state = Box::<DecompressorOxide>::default();
-    let mut out = vec![
-        0_u8;
-        compressed
-            .len()
-            .saturating_mul(2)
-            .clamp(64, MAX_LIST_BYTES + 1)
-    ];
+    let mut out = vec![0_u8; compressed.len().saturating_mul(2).clamp(64, MAX_LIST_BYTES)];
     let (mut read, mut written) = (0, 0);
     loop {
         let (status, used, wrote) = decompress(
@@ -655,7 +649,7 @@ fn inflate(lst: &str) -> Result<Vec<u8>, FormatError> {
         match status {
             TINFLStatus::Done => break,
             TINFLStatus::HasMoreOutput => {
-                let grown = out.len().saturating_mul(2).min(MAX_LIST_BYTES + 1);
+                let grown = out.len().saturating_mul(2).min(MAX_LIST_BYTES);
                 if grown <= out.len() {
                     return reject(StatusTokenReason::ListTooLarge);
                 }
@@ -664,9 +658,6 @@ fn inflate(lst: &str) -> Result<Vec<u8>, FormatError> {
             TINFLStatus::Adler32Mismatch => return reject(StatusTokenReason::ListChecksum),
             _ => return reject(StatusTokenReason::ListCorrupt),
         }
-    }
-    if written > MAX_LIST_BYTES {
-        return reject(StatusTokenReason::ListTooLarge);
     }
     if read != compressed.len() {
         return reject(StatusTokenReason::ListTrailing);
