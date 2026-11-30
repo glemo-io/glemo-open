@@ -202,6 +202,63 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
     }
 }
 
+/// The number written at the start of `text`, with its thousands separators, and no trailing comma of a list.
+fn leading_count(text: &str) -> u64 {
+    let digits: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ',')
+        .collect();
+    digits
+        .trim_end_matches(',')
+        .replace(',', "")
+        .parse()
+        .unwrap_or_else(|_| panic!("a count at the start of `{text}`"))
+}
+
+#[test]
+fn the_per_target_fuzz_counts_of_the_readme_are_every_target_once_and_add_up_to_the_total() {
+    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+    let at = readme
+        .find(" executions in all (")
+        .expect("README.md gives the executions in all, then those of each target");
+    let total = readme[..at]
+        .split_whitespace()
+        .next_back()
+        .map(leading_count)
+        .expect("a total before `executions in all`");
+    let list = &readme[at + " executions in all (".len()..];
+    let list = &list[..list.find(')').expect("the list of targets is closed")];
+    let mut names: Vec<String> = fs::read_dir(root().join("fuzz/fuzz_targets"))
+        .expect("the fuzz targets")
+        .map(|entry| {
+            let path = entry.expect("an entry").path();
+            path.file_stem()
+                .expect("a file name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 6);
+    let mut sum = 0;
+    for name in &names {
+        let label = format!("`{name}` ");
+        assert_eq!(
+            list.matches(&label).count(),
+            1,
+            "README.md states `{name}` once"
+        );
+        let after = &list[list.find(&label).expect("a target") + label.len()..];
+        sum += leading_count(after);
+    }
+    assert_eq!(sum, total, "the counts of the targets add up to the total");
+    assert_eq!(
+        list.matches('`').count(),
+        2 * names.len(),
+        "README.md names no other target: {list}"
+    );
+}
+
 #[test]
 fn the_readme_and_the_changelog_say_which_mutation_run_predates_step_9_and_give_the_run_over_step_9()
  {
