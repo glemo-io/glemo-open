@@ -59,6 +59,11 @@ by a test of `glemo-vectors`. On the command line, `--test-package` and `--test-
   The major type is shifted left by five bits first, so its low five bits are zero, and the length (below 24, which
   `text` asserts) or the constant 24 is below 32, so `|` equals `^` for every input that can reach the line.
 
+- `crates/glemo-formats/src/status_list.rs:635:9: replace | with ^ in inflate`
+
+  The two flags are `TINFL_FLAG_PARSE_ZLIB_HEADER`, 1, and `TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF`, 4, in
+  `miniz_oxide` 0.9.1 (`src/inflate/core.rs`): they share no bit, so `|` and `^` both give 5.
+
 ## Non-terminating: the mutant never ends, so a run can stop it only by its timeout
 
 No assertion can fail on these mutants: the test that reaches them never returns.
