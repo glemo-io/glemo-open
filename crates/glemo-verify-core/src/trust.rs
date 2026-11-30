@@ -310,17 +310,6 @@ impl TrustBundle {
         self.timed(&issuer.keys, kid)
     }
 
-    /// The key `kid` of the status list issuer `iss`, which signs status list tokens.
-    #[must_use]
-    pub fn status_list_key(&self, iss: &str, kid: &str) -> Option<Trusted<'_, Key>> {
-        let issuer = self
-            .claims
-            .status_list_issuers
-            .iter()
-            .find(|issuer| issuer.iss == iss)?;
-        self.timed(&issuer.keys, kid)
-    }
-
     /// The key `kid` that signs the release `version` of the verifier.
     #[must_use]
     pub fn release_key(&self, version: &str, kid: &str) -> Option<Trusted<'_, Key>> {
