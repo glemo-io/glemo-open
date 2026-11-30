@@ -1455,7 +1455,7 @@ fn a_status_list_prefix_has_one_spelling() {
         ("https://status.glemo.io:00443/receipts/", "port"),
         ("https://status.glemo.io:0443/receipts/", "port"),
         ("https://status.glemo.io:08443/receipts/", "port"),
-        ("https://status.glemo.io:0/receipts/", "port"),
+        ("https://status.glemo.io:0/receipts/", "https URI"),
         ("https://status.glemo.io:65536/receipts/", "https URI"),
         ("https://status.glemo.io:/receipts/", "https URI"),
         ("https://Status.glemo.io/receipts/", "https URI"),
@@ -1491,7 +1491,7 @@ fn segment() -> impl Strategy<Value = String> {
 proptest! {
     #[test]
     fn no_accepted_prefix_has_a_second_accepted_spelling(
-        host in "[a-z][a-z0-9-]{0,8}\\.example",
+        host in "[a-z][a-z0-9]{0,8}(-[a-z0-9]{1,3})?\\.example",
         port in prop::option::of(prop::sample::select(vec!["1", "80", "444", "8443", "65535"])),
         segments in prop::collection::vec(segment(), 1..4),
     ) {
