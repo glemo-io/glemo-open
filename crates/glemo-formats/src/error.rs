@@ -1,4 +1,5 @@
 use crate::kb_jwt::KbJwtReason;
+use crate::status_list::StatusTokenReason;
 use core::fmt;
 
 /// Why a byte string or text was rejected.
@@ -35,6 +36,9 @@ pub enum FormatError {
     /// A Key Binding JWT is malformed or does not meet RFC 9901 section 4.3 as the profile reads it; the reason says
     /// which rule it breaks.
     KbJwt(KbJwtReason),
+    /// A status list token is malformed or does not meet the profile's rules for one; the reason says which rule it
+    /// breaks.
+    StatusToken(StatusTokenReason),
 }
 
 impl FormatError {
@@ -42,7 +46,8 @@ impl FormatError {
     ///
     /// Errors that a strict parser raises while reading the envelope or the payload text are reported as
     /// [`Code::Parse`], except that a number outside the integer range of section 1.6 is [`Code::Canon`], as
-    /// vectors C-003 and C-004 require. Every rejection of a Key Binding JWT is [`Code::KbJwt`], profile section 3.4.
+    /// vectors C-003 and C-004 require. Every rejection of a Key Binding JWT is [`Code::KbJwt`], profile section 3.4,
+    /// and every rejection of a status list token is [`Code::StatusToken`], profile section 5.5.
     #[must_use]
     pub const fn code(self) -> Code {
         match self {
@@ -54,6 +59,7 @@ impl FormatError {
             Self::HeaderForbidden => Code::HeaderForbidden,
             Self::CritUnsupported => Code::CritUnsupported,
             Self::KbJwt(_) => Code::KbJwt,
+            Self::StatusToken(_) => Code::StatusToken,
         }
     }
 }
@@ -74,6 +80,7 @@ impl FormatError {
             Self::HeaderForbidden => "a header carries x5c, jku or jwk",
             Self::CritUnsupported => "a header lists an unsupported critical parameter",
             Self::KbJwt(reason) => reason.message(),
+            Self::StatusToken(reason) => reason.message(),
         }
     }
 }
@@ -196,6 +203,7 @@ registry! {
     StatusStale => "W_STATUS_STALE",
     StatusUnknown => "W_STATUS_UNKNOWN",
     StatusClassicalOnly => "W_STATUS_CLASSICAL_ONLY",
+    StatusSuspendedAccepted => "W_STATUS_SUSPENDED",
     InclusionUnknown => "W_INCLUSION_UNKNOWN",
     WitnessInvalid => "W_WITNESS_INVALID",
     PrevMismatch => "W_PREV_MISMATCH",
