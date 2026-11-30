@@ -315,6 +315,7 @@ dependencies = [
  "base64ct",
  "glemo-formats",
  "glemo-verify-core",
+ "miniz_oxide",
  "ml-dsa",
  "p256",
  "p384",
