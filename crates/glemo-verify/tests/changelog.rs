@@ -142,3 +142,38 @@ fn the_changelog_says_what_the_fuzz_run_of_this_code_did() {
         );
     }
 }
+
+fn steps_after(text: &str, before: &str, after: &str, last: bool) -> String {
+    let at = if last {
+        text.rfind(before)
+    } else {
+        text.find(before)
+    }
+    .unwrap_or_else(|| panic!("`{before}` is not there"));
+    let rest = &text[at + before.len()..];
+    let end = rest
+        .find(after)
+        .unwrap_or_else(|| panic!("`{after}` does not follow `{before}`"));
+    rest[..end].to_owned()
+}
+
+#[test]
+fn the_changelog_and_the_readme_list_the_same_steps() {
+    let readme = steps_after(
+        &read("README.md"),
+        "implements verification steps ",
+        " of the receipt profile",
+        false,
+    );
+    let changelog = steps_after(
+        &unreleased(),
+        "so the verifier runs steps ",
+        " of section 3.2",
+        true,
+    );
+    assert!(readme.starts_with("1 to "), "README steps: `{readme}`");
+    assert_eq!(
+        changelog, readme,
+        "the CHANGELOG lists steps `{changelog}` and the README `{readme}`"
+    );
+}
