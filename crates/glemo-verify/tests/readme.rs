@@ -417,7 +417,8 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
 
 /// Whether `line` starts with the attribute of a harness, `#[kani::proof]` or `#[cfg_attr(kani, kani::proof)]`.
 fn is_harness(line: &str) -> bool {
-    line.trim_start().starts_with("#[kani::proof")
+    let line = line.trim_start();
+    line.starts_with("#[kani::proof") || line.starts_with("#[cfg_attr(kani, kani::proof")
 }
 
 /// The attributes of a harness that stand at the start of a line, which is where `cargo kani` reads a harness, in
