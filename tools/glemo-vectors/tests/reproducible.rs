@@ -2418,6 +2418,30 @@ fn the_readme_of_tv_s_claims_only_what_its_table_shows() {
 }
 
 #[test]
+fn the_readme_of_tv_s_names_the_three_vectors_with_a_bundle_of_their_own() {
+    let files = generated();
+    let readme = String::from_utf8_lossy(&files.files()["TV-S/README.md"]).into_owned();
+    for needle in [
+        "against the same trust bundle, except in three vectors that have a bundle of their own: S-014, whose bundle differs from the common one only in a `revoked_at`, S-024, whose bundle adds a second `status_list_issuers` entry, and S-025, whose bundle moves the `nbf` of `status/es256`",
+        "S-024 is signed by the keys of that second entry",
+    ] {
+        assert!(readme.contains(needle), "TV-S/README.md: {needle}");
+    }
+    assert!(!readme.contains("S-014 excepted"), "TV-S/README.md");
+    let s_026 = String::from_utf8_lossy(&files.files()["TV-S/S-026/README.md"]).into_owned();
+    assert!(
+        s_026.contains(
+            "the second signature is the ML-DSA-65 signature of this token by `status/ml-dsa-65`"
+        ),
+        "{s_026}"
+    );
+    assert!(
+        !s_026.contains("ML-DSA-65 signature of S-001"),
+        "the payload differs from S-001, so the bytes do: {s_026}"
+    );
+}
+
+#[test]
 fn s_024_adds_a_second_status_issuer_to_the_bundle_and_is_signed_by_its_keys() {
     let (es, ml) = (
         published_kid("status/mandates/es256"),
