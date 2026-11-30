@@ -894,9 +894,9 @@ fn the_seed_script_seeds_the_status_list_target_with_a_compact_and_a_general_tok
         .collect();
     assert_eq!(forms, BTreeSet::from(["compact", "general"]));
     assert!(
-        seeds.iter().any(
-            |seed| StatusListToken::parse(seed).is_ok_and(|token| token.entries() == 1_048_576)
-        ),
+        seeds.iter().any(|seed| StatusListToken::parse(seed)
+            .and_then(|token| token.inflate())
+            .is_ok_and(|list| list.entries() == 1_048_576)),
         "a seed holds the two-bit list of Appendix C.2 of the draft"
     );
     assert!(
