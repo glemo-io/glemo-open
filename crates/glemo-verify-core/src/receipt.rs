@@ -2,7 +2,7 @@
 //! step 4b, the chain of step 15 and the result of step 16.
 //!
 //! Step 8 verifies the disclosures that the receipt carries and the ones the caller supplies, and applies them. Step 9
-//! verifies the key-binding JWT of a presentation ([`key_binding`](crate::key_binding)). Step 10 verifies the status
+//! verifies the key-binding JWT of a presentation ([`key_binding`]). Step 10 verifies the status
 //! list token that the caller supplies and reads the state of the receipt in it (the same check as
 //! [`verify_status_list_token`](crate::verify_status_list_token)), as of the date of the list. Steps 11 to 14 need
 //! inputs that this version does not verify (the checkpoint and inclusion receipts, the attestations, the policy

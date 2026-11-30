@@ -1,6 +1,6 @@
 //! Reference emitter of the Glemo conformance vectors.
 //!
-//! [`corpus`] builds every vector of `vectors/` in memory, [`Corpus::write`] puts them into a new directory and
+//! [`corpus()`] builds every vector of `vectors/` in memory, [`Corpus::write`] puts them into a new directory and
 //! [`Corpus::compare`] checks a directory against them. Every signature is made for real with keys derived from public
 //! seeds, ES256 with RFC 6979 and ML-DSA-65 in its deterministic variant, so two runs give the same bytes. The emitter
 //! is a test tool: it signs, which the verifier never does, and it never ships with the verifier.
