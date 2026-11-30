@@ -145,6 +145,37 @@ fn the_presentation_example_runs_as_written_and_prints_what_the_readme_says() {
 }
 
 #[test]
+fn the_rustdoc_of_verify_receipt_names_the_steps_that_the_readme_and_the_changelog_name() {
+    let source = fs::read_to_string(root().join("crates/glemo-verify-core/src/receipt.rs"))
+        .expect("the receipt module");
+    let documentation: Vec<&str> = source
+        .lines()
+        .take_while(|line| !line.starts_with("pub fn verify_receipt"))
+        .filter_map(|line| line.strip_prefix("/// "))
+        .collect();
+    let documentation = documentation.join(" ");
+    for needle in [
+        "Steps 1 to 10, 15 and 16 are verified",
+        "step 16 is the result",
+        "`invalid` when a check failed",
+        "`indeterminate` when none failed and an input or a requirement is not met",
+    ] {
+        assert!(
+            documentation.contains(needle),
+            "the rustdoc does not say `{needle}`"
+        );
+    }
+    assert!(
+        !documentation.contains("Steps 1 to 10 and 15"),
+        "{documentation}"
+    );
+    for file in ["README.md", "CHANGELOG.md"] {
+        let text = fs::read_to_string(root().join(file)).expect("a text file");
+        assert!(text.contains("steps 1 to 10, 15 and 16"), "{file}");
+    }
+}
+
+#[test]
 fn the_readme_and_the_changelog_say_that_the_verifier_runs_steps_1_to_10() {
     for file in ["README.md", "CHANGELOG.md"] {
         let text = fs::read_to_string(root().join(file)).expect("a text file");
