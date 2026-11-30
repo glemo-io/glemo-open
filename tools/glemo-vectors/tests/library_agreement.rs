@@ -699,9 +699,9 @@ fn find_status_key(
 /// What the walk finds: the fatal codes, the warnings, and whether no state was read.
 type Outcome = (Vec<String>, BTreeSet<String>, bool);
 
-/// Step 10 walked with the status list parser, the key lookup of the trust bundle and the signature backends,
-/// collecting every fatal check, with `defect` as the one thing the walker gets wrong; `unknown` is set when no state
-/// is read.
+/// Step 10 walked with the status list parser, its own key lookup over the JSON of the bundle and the signature
+/// backends, collecting every fatal check, with `defect` as the one thing the walker gets wrong; `unknown` is set when
+/// no state is read.
 fn status_run(id: &str) -> (Run, bool) {
     let (run, unknown) = status_walk(id, None);
     (run, unknown)
