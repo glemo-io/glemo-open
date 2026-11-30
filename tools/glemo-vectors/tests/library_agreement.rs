@@ -851,7 +851,7 @@ fn a_verifier_with_one_defect_fails_a_vector_of_the_corpus_that_the_readme_names
         );
     }
     for (defect, caught_by) in [
-        (Defect::SkipsEs256, vec!["S-011"]),
+        (Defect::SkipsEs256, vec!["S-011", "S-014"]),
         (Defect::SkipsMlDsa65, vec!["S-012"]),
         (Defect::TakesAnyKeyOfTheBundle, vec!["S-013"]),
         (Defect::IgnoresRevokedAt, vec!["S-014"]),
