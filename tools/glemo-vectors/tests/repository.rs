@@ -117,7 +117,7 @@ fn every_fuzz_command_names_the_same_dated_nightly() {
         (".github/workflows/ci.yml", 1),
         (".github/workflows/fuzz.yml", 1),
         ("CONTRIBUTING.md", 2),
-        ("README.md", 1),
+        ("README.md", 2),
     ] {
         let found = dated_nightlies(&read(path));
         assert_eq!(found.len(), count, "{path}: {found:?}");

@@ -547,22 +547,21 @@ fn the_readme_gives_the_figures_of_the_long_fuzz_and_kani_runs_and_says_what_the
     targets.sort();
     let named: Vec<&str> = figures.iter().map(|(target, _)| *target).collect();
     assert_eq!(targets, named, "a figure for every target");
-    let thousands = |number: u64| -> String {
-        let digits = number.to_string();
-        let mut text = String::new();
-        for (index, digit) in digits.chars().enumerate() {
-            if index > 0 && (digits.len() - index) % 3 == 0 {
-                text.push(',');
-            }
-            text.push(digit);
-        }
-        text
-    };
-    for (target, executions) in figures {
+    for (target, executions, text) in [
+        ("disclosures", 889_037_u64, "889,037"),
+        ("envelope", 2_195_564, "2,195,564"),
+        ("json_jcs", 2_916_079, "2,916,079"),
+        ("kb_jwt", 5_929_511, "5,929,511"),
+        ("status_list", 324_671, "324,671"),
+        ("trust_bundle", 209_560, "209,560"),
+        ("verify_receipt", 174_652, "174,652"),
+    ] {
+        assert_eq!(text.replace(',', "").parse::<u64>(), Ok(executions));
+        assert!(figures.contains(&(target, executions)));
         let stated = if target == "disclosures" {
-            format!("`{target}` made {} executions", thousands(executions))
+            format!("`{target}` made {text} executions")
         } else {
-            format!("`{target}` {}", thousands(executions))
+            format!("`{target}` {text}")
         };
         assert!(
             fuzzing.contains(&stated),
