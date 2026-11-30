@@ -2,7 +2,7 @@
 
 use glemo_formats::envelope::Envelope;
 use glemo_formats::json;
-use glemo_fuzz::{RECEIPT_NOW, receipt_bundle};
+use glemo_fuzz::{RECEIPT_NOW, presentation_options, receipt_bundle};
 use glemo_verify_core::{CheckStatus, Inputs, Report, Result3, VerifyOptions, verify_receipt};
 use libfuzzer_sys::fuzz_target;
 
@@ -20,8 +20,9 @@ fuzz_target!(|data: &[u8]| {
     demanding.require_status = true;
     demanding.require_witnessed = true;
     demanding.i_am_audience = true;
+    let presentation = presentation_options();
 
-    for options in [&operational, &historical, &demanding] {
+    for options in [&operational, &historical, &demanding, &presentation] {
         let report = verify_receipt(data, &inputs, options);
         check(&report, envelope);
         assert_eq!(report, verify_receipt(data, &inputs, options));

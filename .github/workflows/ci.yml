@@ -155,6 +155,8 @@ jobs:
         run: cargo install --locked --version "$CARGO_FUZZ_VERSION" cargo-fuzz
       - name: Check that the lockfile of the fuzz targets is current
         run: cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+      - name: Test the fixed inputs of the fuzz targets
+        run: cargo "+$FUZZ_TOOLCHAIN" test --locked --manifest-path fuzz/Cargo.toml --lib
       - name: Seed the corpus from the conformance vectors
         run: fuzz/seed.sh
       - name: Fuzz the target for one minute
