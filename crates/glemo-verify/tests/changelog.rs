@@ -177,3 +177,26 @@ fn the_changelog_and_the_readme_list_the_same_steps() {
         "the CHANGELOG lists steps `{changelog}` and the README `{readme}`"
     );
 }
+
+#[test]
+fn the_changelog_lists_the_status_list_token_its_dependency_and_its_proofs() {
+    let changelog = unreleased();
+    for needle in [
+        "`status_list::StatusListToken`",
+        "`E_STATUS_TOKEN`",
+        "`W_STATUS_SUSPENDED`",
+        "`miniz_oxide` 0.9.1",
+        "1 MiB",
+        "a seventh `cargo-fuzz` target, `status_list`",
+        "a Kani harness",
+    ] {
+        assert!(
+            changelog.contains(needle),
+            "the CHANGELOG does not say `{needle}`"
+        );
+    }
+    assert!(
+        !changelog.contains("`base64ct` is the only production dependency"),
+        "the CHANGELOG still says that base64ct is the only production dependency"
+    );
+}

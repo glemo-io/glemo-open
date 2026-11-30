@@ -189,13 +189,22 @@ fn the_readme_states_the_size_of_the_corpus_the_fuzz_targets_and_the_presentatio
     let targets = fs::read_dir(root().join("fuzz/fuzz_targets"))
         .expect("the fuzz targets")
         .count();
-    assert_eq!(targets, 6);
-    assert!(readme.contains("six `cargo-fuzz` targets"), "README.md");
+    assert_eq!(targets, 7);
+    assert!(readme.contains("seven `cargo-fuzz` targets"), "README.md");
     assert!(
         readme.contains(
             "All six targets ran for 10 minutes each on the code of this version, from those seeds, without a crash: 14,567,280 executions in all"
         ),
         "README.md says what ran on this code"
+    );
+    let sentence =
+        "`status_list`, added after that run, ran for 60 seconds from its seeds without a crash: ";
+    let at = readme
+        .find(sentence)
+        .expect("README.md says what the status_list target ran");
+    assert!(
+        leading_count(&readme[at + sentence.len()..]) > 0,
+        "README.md gives the executions of the status_list run"
     );
     for stale in ["for 60 seconds each", "kb_jwt` ran for one minute"] {
         assert!(!readme.contains(stale), "README.md still says `{stale}`");
@@ -237,6 +246,7 @@ fn the_per_target_fuzz_counts_of_the_readme_are_every_target_once_and_add_up_to_
                 .to_string_lossy()
                 .into_owned()
         })
+        .filter(|name| name != "status_list")
         .collect();
     names.sort();
     assert_eq!(names.len(), 6);

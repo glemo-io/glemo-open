@@ -535,11 +535,12 @@ fn contributing_lists_the_commands_of_every_ci_job_in_order() {
     }
 }
 
-const FUZZ_TARGETS: [&str; 6] = [
+const FUZZ_TARGETS: [&str; 7] = [
     "disclosures",
     "envelope",
     "json_jcs",
     "kb_jwt",
+    "status_list",
     "trust_bundle",
     "verify_receipt",
 ];
@@ -871,6 +872,39 @@ fn the_seed_script_seeds_the_presentation_receipts_and_their_key_binding_tokens(
         .filter(|text| text.starts_with("eyJhbGciOiAiRVMyNTYi"))
         .count();
     assert_eq!(from_rfc, 2, "the seeds of RFC 9901 are kept");
+}
+
+#[test]
+fn the_seed_script_seeds_the_status_list_target_with_a_compact_and_a_general_token() {
+    use glemo_formats::status_list::{StatusListToken, TokenForm};
+    let tree = seed_tree("seed-status-list");
+    seed(&tree);
+    let seeds: Vec<Vec<u8>> = fs::read_dir(tree.join("fuzz/seeds/status_list"))
+        .expect("fuzz/seeds/status_list")
+        .map(|entry| fs::read(entry.expect("an entry").path()).expect("a seed"))
+        .collect();
+    let forms: BTreeSet<&str> = seeds
+        .iter()
+        .filter_map(|seed| StatusListToken::parse(seed).ok())
+        .map(|token| match token.form() {
+            TokenForm::Compact => "compact",
+            TokenForm::General => "general",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(forms, BTreeSet::from(["compact", "general"]));
+    assert!(
+        seeds.iter().any(
+            |seed| StatusListToken::parse(seed).is_ok_and(|token| token.entries() == 1_048_576)
+        ),
+        "a seed holds the two-bit list of Appendix C.2 of the draft"
+    );
+    assert!(
+        seeds
+            .iter()
+            .any(|seed| StatusListToken::parse(seed).is_err()),
+        "a seed is a near miss that the parser refuses"
+    );
 }
 
 fn link(target: &Path, at: &Path) {
