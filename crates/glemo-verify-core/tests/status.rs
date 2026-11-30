@@ -57,7 +57,7 @@ const FATAL: [(u8, StatusState, Code, &str); 3] = [
     ),
 ];
 
-const NO_KEY: &str = "is not a key of a status list issuer";
+const NO_KEY: &str = "is not a key of the status list issuer that covers the sub";
 const NOT_VERIFY_0: &str = "signature 0 (ES256) does not verify";
 const NOT_VERIFY_1: &str = "signature 1 (ML-DSA-65) does not verify";
 const SUB: &str = "sub is not the uri";
@@ -74,6 +74,19 @@ fn pinned(dir: &str) -> TrustBundle {
         .try_into()
         .expect("a 32-byte pin");
     TrustBundle::from_anchor(&input(dir, "trust.json"), &pin).expect("the pinned bundle")
+}
+
+/// The trust bundle of the test with `edit` applied to its payload, accepted against its pin.
+fn accepted_bundle(
+    edit: impl FnOnce(&mut Value),
+) -> Result<TrustBundle, glemo_verify_core::trust::TrustError> {
+    let roots = Roots::new("status-bed");
+    let mut payload = bundle::payload(1, BUNDLE_IAT, &roots);
+    edit(&mut payload);
+    TrustBundle::from_anchor(
+        &bundle::signed(&payload, &roots),
+        &bundle::payload_hash(&payload),
+    )
 }
 
 /// The decision receipt of vector R-001, signed again by its issuer after an edit, under a trust bundle whose
@@ -102,14 +115,7 @@ impl Bed {
     }
 
     fn with_bundle(edit: impl FnOnce(&mut Value)) -> Self {
-        let roots = Roots::new("status-bed");
-        let mut payload = bundle::payload(1, BUNDLE_IAT, &roots);
-        edit(&mut payload);
-        let bundle = TrustBundle::from_anchor(
-            &bundle::signed(&payload, &roots),
-            &bundle::payload_hash(&payload),
-        )
-        .expect("the bundle of the test");
+        let bundle = accepted_bundle(edit).expect("the bundle of the test");
         let receipt: Value =
             serde_json::from_slice(&input("TV-R/R-001", "receipt.json")).expect("a receipt");
         let claims: Value =
@@ -602,35 +608,120 @@ fn a_key_of_an_entry_whose_prefix_does_not_cover_the_sub_is_refused() {
 }
 
 #[test]
-fn a_prefix_must_start_the_sub_exactly_and_overlapping_entries_both_apply() {
-    let wide = Signer::es256("status/wide");
-    let narrow = Signer::es256("status/narrow");
+fn a_prefix_starts_the_sub_and_only_the_entry_that_covers_the_list_signs_it() {
+    let sibling = Signer::es256("status/sibling");
+    let longer = Signer::es256("status/longer");
     let bed = Bed::with_bundle(|payload| {
         let issuers = payload["status_list_issuers"]
             .as_array_mut()
             .expect("issuers");
         issuers.push(json!({
-            "iss": "https://status-wide.glemo.io",
-            "uri_prefix": "https://status.glemo.io/",
-            "keys": [wide.entry(BUNDLE_IAT - 86_400, BUNDLE_IAT + 365 * 86_400)]
+            "iss": "https://status-sibling.glemo.io",
+            "uri_prefix": "https://status.glemo.io/receipts-2027/",
+            "keys": [sibling.entry(BUNDLE_IAT - 86_400, BUNDLE_IAT + 365 * 86_400)]
         }));
         issuers.push(json!({
-            "iss": "https://status-narrow.glemo.io",
-            "uri_prefix": "https://status.glemo.io/receipts/2027",
-            "keys": [narrow.entry(BUNDLE_IAT - 86_400, BUNDLE_IAT + 365 * 86_400)]
+            "iss": "https://status-longer.glemo.io",
+            "uri_prefix": "https://status.glemo.io/receipt/",
+            "keys": [longer.entry(BUNDLE_IAT - 86_400, BUNDLE_IAT + 365 * 86_400)]
         }));
     });
     let token = bed.token(VALID);
     for report in [
-        bed.run(&token.compact(&wide), &options()),
         bed.run(&token.compact(&bed.status[0]), &options()),
-        bed.run(&token.general(&wide, &bed.status[1]), &options()),
         bed.run(&token.general(&bed.status[0], &bed.status[1]), &options()),
     ] {
         assert_eq!(report.result, Result3::Valid, "{:?}", report.checks);
         assert_status(&report, StatusState::Valid, Some(LIST_IAT));
     }
-    assert_rejected(&bed.run(&token.compact(&narrow), &options()), NO_KEY);
+    for stranger in [&sibling, &longer] {
+        assert_rejected(&bed.run(&token.compact(stranger), &options()), NO_KEY);
+        assert_rejected(
+            &bed.run(&token.general(stranger, &bed.status[1]), &options()),
+            NO_KEY,
+        );
+    }
+}
+
+#[test]
+fn an_issuer_cannot_speak_for_another_because_the_bundle_refuses_overlapping_prefixes() {
+    let other = Signer::es256("status/other-tenant");
+    for (prefix, at, detail) in [
+        (
+            "https://status.glemo",
+            "/status_list_issuers/1/uri_prefix",
+            "must end in a slash",
+        ),
+        (
+            "https://status.glemo.io/rec",
+            "/status_list_issuers/1/uri_prefix",
+            "must end in a slash",
+        ),
+        (
+            "https://status.glemo.io/receipts/2026-11/0",
+            "/status_list_issuers/1/uri_prefix",
+            "must end in a slash",
+        ),
+        (
+            "https://status.glemo.io/",
+            "/status_list_issuers/1/uri_prefix",
+            "another status_list_issuers entry",
+        ),
+        (
+            "https://status.glemo.io/receipts/",
+            "/status_list_issuers/1/uri_prefix",
+            "another status_list_issuers entry",
+        ),
+        (
+            "https://status.glemo.io/receipts/2026-11/",
+            "/status_list_issuers/1/uri_prefix",
+            "another status_list_issuers entry",
+        ),
+    ] {
+        let error = accepted_bundle(|payload| {
+            payload["status_list_issuers"]
+                .as_array_mut()
+                .expect("issuers")
+                .push(json!({
+                    "iss": "https://status.other-tenant.example",
+                    "uri_prefix": prefix,
+                    "keys": [other.entry(BUNDLE_IAT - 86_400, BUNDLE_IAT + 365 * 86_400)]
+                }));
+        })
+        .expect_err(prefix);
+        assert_eq!(error.code, Code::Schema, "{prefix}");
+        assert_eq!(error.path, at, "{prefix}");
+        assert!(error.detail.contains(detail), "{prefix}: {error}");
+    }
+}
+
+#[test]
+fn the_two_signatures_of_a_general_token_come_from_the_one_entry_that_covers_the_list() {
+    let other_ml = Signer::ml_dsa("status/other-ml-dsa-65");
+    let bed = Bed::with_bundle(|payload| {
+        payload["status_list_issuers"]
+            .as_array_mut()
+            .expect("issuers")
+            .push(json!({
+                "iss": "https://status.other.example",
+                "uri_prefix": "https://other.example/lists/",
+                "keys": [other_ml.entry(BUNDLE_IAT - 86_400, BUNDLE_IAT + 365 * 86_400)]
+            }));
+    });
+    let mixed = bed.token(VALID).general(&bed.status[0], &other_ml);
+    let report = bed.run(&mixed, &options());
+    assert_rejected(
+        &report,
+        &format!("signature 1 (ML-DSA-65): the kid {} {NO_KEY}", other_ml.kid),
+    );
+    assert_rejected_alone(
+        &bed.alone(&mixed, Some(IDX), &options()),
+        &format!("signature 1 (ML-DSA-65): the kid {} {NO_KEY}", other_ml.kid),
+    );
+    assert_eq!(
+        bed.run(&bed.general(&bed.token(VALID)), &options()).result,
+        Result3::Valid
+    );
 }
 
 #[test]
@@ -663,7 +754,10 @@ fn a_kid_that_names_another_entry_does_not_borrow_its_key() {
         &Signing::honest(&bed.status[0]),
         &Signing::honest(&bed.status[1]).kid(&other.kid),
     );
-    assert_rejected(&bed.run(&general, &options()), "signature 1");
+    assert_rejected(
+        &bed.run(&general, &options()),
+        &format!("signature 1 (ML-DSA-65): the kid {} {NO_KEY}", other.kid),
+    );
 }
 
 #[test]
@@ -678,11 +772,12 @@ fn the_algorithm_of_the_key_must_be_the_algorithm_of_the_signature() {
     );
     let general = token.general_with(
         &Signing::honest(&bed.status[0]),
-        &Signing::honest(&bed.status[0]).alg("ML-DSA-65"),
+        &Signing::honest(&bed.status[1]).kid(&bed.status[0].kid),
     );
-    let report = bed.run(&general, &options());
-    assert_eq!(report.result, Result3::Invalid);
-    assert_eq!(failing(&report), [("status_token", Code::StatusToken)]);
+    assert_rejected(
+        &bed.run(&general, &options()),
+        "signature 1: the algorithm of the key is not ML-DSA-65",
+    );
 }
 
 #[test]
@@ -1695,4 +1790,28 @@ fn the_list_is_inflated_only_after_every_signature_has_verified() {
     });
     let report = revoked.run(&revoked.general(&token), &options());
     assert_rejected_alone(&report, "signature 1: the key is revoked");
+}
+
+#[test]
+fn the_standalone_check_and_step_10_differ_only_in_the_result_of_a_state_that_was_not_read() {
+    let bed = Bed::new();
+    let expired = bed.general(&bed.token(VALID).ttl(None));
+    let opts = at(LIST_EXP + SKEW + 1);
+    let by_step = bed.run(&expired, &opts);
+    let alone = bed.alone(&expired, Some(IDX), &opts);
+    assert_eq!(status_checks(&alone), status_checks(&by_step));
+    assert_eq!(by_step.result, Result3::Valid);
+    assert_eq!(
+        by_step.warnings()[..2],
+        [Code::StatusStale, Code::StatusUnknown]
+    );
+    assert_eq!(alone.result, Result3::Indeterminate);
+    assert_eq!(alone.exit_code(), 2);
+    let mut required = opts.clone();
+    required.require_status = true;
+    assert_eq!(bed.run(&expired, &required).result, Result3::Indeterminate);
+    assert_eq!(
+        bed.alone(&expired, Some(IDX), &required).result,
+        Result3::Indeterminate
+    );
 }

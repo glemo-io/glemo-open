@@ -1266,3 +1266,137 @@ fn only_a_known_name_has_a_value() {
     assert_eq!(bundle.issuers[0].keys[0].alg.known(), None);
     assert_eq!(bundle.issuers[0].keys[1].alg.known(), Some(&Alg::Es256));
 }
+
+fn status_entry(n: usize, iss: &str, prefix: &str) -> Value {
+    json!({"iss": iss, "uri_prefix": prefix, "keys": [key(n)]})
+}
+
+fn with_status_issuers(entries: &[(&str, &str)]) -> Value {
+    let mut value = payload();
+    value["status_list_issuers"] = Value::Array(
+        entries
+            .iter()
+            .enumerate()
+            .map(|(index, (iss, prefix))| status_entry(40 + index, iss, prefix))
+            .collect(),
+    );
+    value
+}
+
+#[test]
+fn a_status_list_prefix_ends_in_a_slash_and_has_no_query_or_fragment() {
+    for prefix in [
+        "https://status.glemo.io",
+        "https://status.glemo.io/receipts",
+        "https://status.glemo.io/rec",
+        "https://status.glemo",
+        "https://status.glemo.io/receipts/2026-11/0",
+        "https://status.glemo.io/r/?",
+        "https://status.glemo.io/r/?x=1/",
+        "https://status.glemo.io/r/#",
+        "https://status.glemo.io/r/#a/",
+        "https://status.glemo.io/r?x=/",
+        "https://",
+        "https:///",
+        "https:///receipts/",
+        "https://?/",
+    ] {
+        assert_eq!(
+            rejection(&with(
+                payload(),
+                "/status_list_issuers/0/uri_prefix",
+                prefix.into()
+            )),
+            schema("/status_list_issuers/0/uri_prefix"),
+            "{prefix}"
+        );
+    }
+    for prefix in [
+        "https://status.glemo.io/",
+        "https://status.glemo.io/receipts/",
+        "https://status.glemo.io:8443/a/b/",
+    ] {
+        let bundle = parse(&with(
+            payload(),
+            "/status_list_issuers/0/uri_prefix",
+            prefix.into(),
+        ))
+        .expect("a prefix that ends in a slash");
+        assert_eq!(bundle.status_list_issuers[0].uri_prefix, prefix);
+    }
+}
+
+#[test]
+fn no_status_list_prefix_is_a_prefix_of_or_equal_to_another() {
+    let a = (
+        "https://status-a.glemo.io",
+        "https://status.glemo.io/receipts/",
+    );
+    let equal = (
+        "https://status-b.glemo.io",
+        "https://status.glemo.io/receipts/",
+    );
+    let wider = ("https://status-b.glemo.io", "https://status.glemo.io/");
+    let deeper = (
+        "https://status-b.glemo.io",
+        "https://status.glemo.io/receipts/2026-11/",
+    );
+    for (entries, at) in [
+        (vec![a, equal], 1),
+        (vec![a, wider], 1),
+        (vec![wider, a], 1),
+        (vec![a, deeper], 1),
+        (vec![deeper, a], 1),
+    ] {
+        assert_eq!(
+            rejection(&with_status_issuers(&entries)),
+            schema(&format!("/status_list_issuers/{at}/uri_prefix")),
+            "{entries:?}"
+        );
+    }
+    let apart = (
+        "https://status-c.glemo.io",
+        "https://elsewhere.example/lists/",
+    );
+    assert_eq!(
+        rejection(&with_status_issuers(&[a, apart, wider])),
+        schema("/status_list_issuers/2/uri_prefix")
+    );
+    assert_eq!(
+        rejection(&with_status_issuers(&[deeper, apart, a])),
+        schema("/status_list_issuers/2/uri_prefix")
+    );
+    let error = parse(&with_status_issuers(&[a, equal])).expect_err("an overlap");
+    assert!(
+        error.detail.contains("another status_list_issuers entry"),
+        "{error}"
+    );
+}
+
+#[test]
+fn disjoint_status_list_prefixes_are_accepted() {
+    let pairs: [[(&str, &str); 2]; 3] = [
+        [
+            ("https://status-a.glemo.io", "https://status.glemo.io/a/"),
+            ("https://status-b.glemo.io", "https://status.glemo.io/b/"),
+        ],
+        [
+            ("https://status-a.glemo.io", "https://status.glemo.io/a/"),
+            ("https://status-b.glemo.io", "https://status.glemo.io/ab/"),
+        ],
+        [
+            (
+                "https://status-a.glemo.io",
+                "https://status.glemo.io/receipts/",
+            ),
+            (
+                "https://status-b.glemo.io",
+                "https://status.glemo.com/receipts/",
+            ),
+        ],
+    ];
+    for pair in pairs {
+        let bundle = parse(&with_status_issuers(&pair)).expect("disjoint prefixes");
+        assert_eq!(bundle.status_list_issuers.len(), 2, "{pair:?}");
+    }
+}
