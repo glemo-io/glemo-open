@@ -8,10 +8,11 @@
 
 use crate::bundle::canonical;
 use crate::corpus::Corpus;
-use crate::fixtures::{IAT, Keys, Spec, decision_receipt};
+use crate::fixtures::{IAT, Keys, NOW, Spec, decision_receipt};
 use crate::keys::{Signer, b64};
 use crate::manifest::{Entry, Expectation};
-use crate::tv_r::{Ctx, Options, Vector, add_vector, bundle};
+use crate::tv_r::{Ctx, Options, Vector, add_vector, bundle, bundle_with, set};
+use base64ct::{Base64UrlUnpadded, Encoding};
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use serde_json::{Value, json};
 
@@ -32,16 +33,24 @@ const TTL: u64 = 3_600;
 const FRESH: u64 = LIST_IAT + 1_800;
 /// The clock of S-006: the list is twice its `ttl` old and has a day to live.
 const STALE: u64 = LIST_IAT + 2 * TTL;
+/// The list of S-020, which the index of the receipt is beyond.
+const SHORT_ENTRIES: usize = 131_072;
+/// The list of S-021 is issued half an hour before the receipt.
+const OLDER_IAT: u64 = IAT - 1_800;
+/// The list of S-014 stays under a key that is revoked ten minutes after the list is issued.
+const REVOKED_AT: u64 = LIST_IAT + 600;
+/// The clock of S-023: ten minutes before the list was issued, twice the skew.
+const BEFORE: u64 = LIST_IAT - 600;
 /// The clock of S-007: one hour after the list expired, twelve times the skew.
 const EXPIRED: u64 = LIST_EXP + TTL;
 
-const README: &str = "# TV-S: status list vectors\n\nVectors S-001 to S-010 of the receipt profile: a receipt verified with the status list token that covers it, which step 10 of the verification algorithm of section 3.2 reads. A status list token is evidence of the state of a receipt as of its own `iat` and of nothing later, so the report of every vector that reads a state carries `status.as_of`, the `iat` of the list, and no vector says that the receipt is not revoked now.\n\nEach vector has `expected/exit_code` (the exit code of the manifest), `expected/report.json` (the report of the verifier, frozen byte for byte), `input/receipt.json` (the receipt), `input/trust.json` (the trust bundle), `input/pin` (the unpadded base64url SHA-256 of the payload of the trust bundle), `input/options.json` and the status list token: `input/status-list.json` for the JWS General form of the profile, signed with ES256 and then ML-DSA-65, and `input/status-list.jwt` for the compact JWT of draft-ietf-oauth-status-list-21, signed with ES256 only. `input/options.json` holds the clock `now` in Unix seconds, `max_skew`, `historical` and `strict_revocation` as in the other families and, when a vector needs them, `accept_suspended` (a suspended receipt is accepted, `--accept-suspended` on the command line), `require_status` (the result is `indeterminate` when no list gives the state, `--require-status`) and `status_max_age`, in seconds (`--status-max-age`). The expected result, first fatal code, warnings and exit code of each vector are in `../MANIFEST.json`, written from the profile text.\n\nAll ten vectors verify the same receipt, a `decision` receipt whose `status.status_list` names the list `https://status.glemo.io/receipts/2026-11/07` and the index 184635, against the same trust bundle. The keys of the lists are `status/es256` and `status/ml-dsa-65` in `../keys`, listed in the `status_list_issuers` entry whose `uri_prefix` is `https://status.glemo.io/receipts/`, derived from public seeds like every other key here and never production keys. S-001 is the list that every other vector changes in one thing: its `sub` is the URI of the receipt, its `iat` is 2026-11-01 14:00:00 UTC (1793541600), two hours after the receipt, its `exp` is 24 hours later, its `ttl` is 3600 seconds, its `bits` is 2 and its list has 262,144 entries, which the entry of the receipt reads as VALID. The clock of S-001 is half an hour after the `iat` of the list. S-002, S-003 and S-005 differ from S-001 only in the two bits of the entry of the receipt, which read INVALID, SUSPENDED and CONSUMED, and therefore in `lst` and in the signatures. S-004 is the list of S-003 verified with `accept_suspended`. S-006 is the list of S-001 at a clock two `ttl` after its `iat`, and S-007 the same list one hour after its `exp` with `require_status`. S-008 differs from S-001 only in `sub` and S-010 only in `bits`, and therefore in the signatures. S-009 is S-001 as a compact token without `sig_policy`, signed with ES256 only.\n\nThe entries of the list other than the one of the receipt are not VALID. Entry j of every list reads the state (j mod 3) + 1, which is INVALID, SUSPENDED or CONSUMED in turn, so that a reader that takes the wrong index, packs the bits from the wrong end of the byte or reads another width reads another state in S-001, and in at least three of S-001, S-002, S-003 and S-005 whatever it reads. The entry is read as section 4.1 of the draft says: entry `idx` of 2 bits starts at bit `idx * 2` of the inflated bytes, counted from the least significant bit of the first byte.\n\nThe clocks are chosen so that each vector exercises its own rule and no neighbouring one: no vector is within `max_skew` of a boundary unless the boundary is its subject. The receipts expire on 2026-12-01 12:00:00 UTC and the issuer and status keys are valid from 2026-10-02 to 2027-11-01.\n\n`lst` is the base64url of a zlib stream (RFC 1950) of the packed list, compressed by `miniz_oxide` 0.9.1 at level 6. A consumer must not expect to reproduce `lst` byte for byte with another compressor, only to inflate it and read the same list; the General token is signed over the canonical (RFC 8785) payload, so its signatures depend on the bytes of `lst` too. Regenerating with this emitter gives the same bytes; `../README.md` says how to check the directory and how to regenerate it.\n\nLicence: CC0-1.0.\n";
+const README: &str = "# TV-S: status list vectors\n\nVectors S-001 to S-023 of the receipt profile: a receipt verified with the status list token that covers it, which step 10 of the verification algorithm of section 3.2 reads. A status list token is evidence of the state of a receipt as of its own `iat` and of nothing later, so the report of every vector that reads a state carries `status.as_of`, the `iat` of the list, and no vector says that the receipt is not revoked now.\n\nEach vector has `expected/exit_code` (the exit code of the manifest), `expected/report.json` (the report of the verifier, frozen byte for byte), `input/receipt.json` (the receipt), `input/trust.json` (the trust bundle), `input/pin` (the unpadded base64url SHA-256 of the payload of the trust bundle), `input/options.json` and the status list token: `input/status-list.json` for the JWS General form of the profile, signed with ES256 and then ML-DSA-65, and `input/status-list.jwt` for the compact JWT of draft-ietf-oauth-status-list-21, signed with ES256 only. `input/options.json` holds the clock `now` in Unix seconds, `max_skew`, `historical` (S-022 sets it) and `strict_revocation` as in the other families and, when a vector needs them, `accept_suspended` (a suspended receipt is accepted, `--accept-suspended` on the command line), `require_status` (the result is `indeterminate` when no list gives the state, `--require-status`) and `status_max_age`, in seconds (`--status-max-age`). The expected result, first fatal code, warnings and exit code of each vector are in `../MANIFEST.json`, written from the profile text.\n\nAll the vectors verify the same receipt, a `decision` receipt whose `status.status_list` names the list `https://status.glemo.io/receipts/2026-11/07` and the index 184635, against the same trust bundle (S-014 excepted, whose bundle differs from the common one only in a `revoked_at`). The keys of the lists are `status/es256` and `status/ml-dsa-65` in `../keys`, listed in the `status_list_issuers` entry whose `uri_prefix` is `https://status.glemo.io/receipts/`, derived from public seeds like every other key here and never production keys. S-001 is the list that every other vector changes in one thing: its `sub` is the URI of the receipt, its `iat` is 2026-11-01 14:00:00 UTC (1793541600), two hours after the receipt, its `exp` is 24 hours later, its `ttl` is 3600 seconds, its `bits` is 2 and its list has 262,144 entries (every list has, except the one of S-020), which the entry of the receipt reads as VALID. The clock of S-001 is half an hour after the `iat` of the list. S-002, S-003 and S-005 differ from S-001 only in the two bits of the entry of the receipt, which read INVALID, SUSPENDED and CONSUMED, and therefore in `lst` and in the signatures. S-004 is the list of S-003 verified with `accept_suspended`. S-006 is the list of S-001 at a clock two `ttl` after its `iat`, and S-007 the same list one hour after its `exp` with `require_status`. S-008 differs from S-001 only in `sub` and S-010 only in `bits`, and therefore in the signatures. S-009 is S-001 as a compact token without `sig_policy`, signed with ES256 only.\n\nS-011 to S-023 catch a verifier that is broken in one place and passes the first ten. S-011 and S-012 change one bit of the ES256 and of the ML-DSA-65 signature of S-001. S-013 is S-001 signed by the keys of the issuer of receipts, which the bundle lists but not as status keys, with a `sig_policy` that names them. S-014 is S-001 with a bundle in which the ES256 status key has a `revoked_at` after the `iat` of the list and before the clock. S-015 and S-016 are the lists of S-002 and S-005 with `accept_suspended`. S-017 is the ES256 half of S-001 written as a compact token whose payload still declares its `sig_policy`. S-018 is S-001 with `status_max_age` of 900 seconds, below the age of the list and inside its `ttl`. S-019 is the list of S-002 at the clock of S-007. S-020 is S-001 with a list of 131,072 entries, which the index of the receipt is beyond (it is the one list that does not have 262,144 entries). S-021 is a list issued half an hour before the receipt, whose entry reads INVALID, at a clock that makes it neither stale nor expired. S-022 is S-001 at the clock of S-007 in historical mode. S-023 is S-001 at a clock ten minutes before its `iat`. The expected report of S-021 and S-007 carries `W_STATUS_UNKNOWN` on the skipped check `status`; the manifest leaves that code out of `warnings`, as it does everywhere.\n\nThe corpus is the only oracle that a verifier written elsewhere has, so each defect that a verifier can have is caught by a vector:\n\n| A verifier that | Fails |\n|---|---|\n| does not verify the ES256 signature of the token | S-011 |\n| does not verify the ML-DSA-65 signature of the token | S-012 |\n| takes a key of the issuer of receipts, or of anyone else, for a status key | S-013 |\n| asks only whether the key was valid at the `iat` of the list, and accepts a key that has a `revoked_at` | S-014 |\n| lets `accept_suspended` accept an INVALID entry | S-015 |\n| lets `accept_suspended` accept a CONSUMED entry | S-016 |\n| accepts the ES256 half of a dual token as a compact token | S-017 |\n| ignores `status_max_age`, or lets the `ttl` rule over it | S-018 |\n| takes an expired list that reads INVALID for no information | S-019 |\n| reads an index beyond the list as VALID | S-020 |\n| reads the entry of a list issued before the receipt | S-021 |\n| does not read an expired list in historical mode | S-022 |\n| accepts a list issued after the clock | S-023 |\n| accepts a suspension without `accept_suspended`, or never rejects INVALID or CONSUMED | S-002, S-003, S-005 |\n| does not warn of a stale list, or reads the state of an expired one in operational mode | S-006, S-007 |\n| compares `sub` loosely, reads `bits` other than 2, or does not warn of a compact token | S-008, S-010, S-009 |\n\nThe entries of the list other than the one of the receipt are not VALID. Entry j of every list reads the state (j mod 3) + 1, which is INVALID, SUSPENDED or CONSUMED in turn, so that a reader that takes the wrong index, packs the bits from the wrong end of the byte or reads another width reads another state in S-001, and in at least three of S-001, S-002, S-003 and S-005 whatever it reads. The entry is read as section 4.1 of the draft says: entry `idx` of 2 bits starts at bit `idx * 2` of the inflated bytes, counted from the least significant bit of the first byte.\n\nThe clocks are chosen so that each vector exercises its own rule and no neighbouring one: no vector is within `max_skew` of a boundary unless the boundary is its subject. The receipts expire on 2026-12-01 12:00:00 UTC and the issuer and status keys are valid from 2026-10-02 to 2027-11-01.\n\n`lst` is the base64url of a zlib stream (RFC 1950) of the packed list, compressed by `miniz_oxide` 0.9.1 at level 6. A consumer must not expect to reproduce `lst` byte for byte with another compressor, only to inflate it and read the same list; the General token is signed over the canonical (RFC 8785) payload, so its signatures depend on the bytes of `lst` too. Regenerating with this emitter gives the same bytes; `../README.md` says how to check the directory and how to regenerate it.\n\nLicence: CC0-1.0.\n";
 
-/// The list of `ENTRIES` entries of two bits, least significant bits first, whose entry `IDX` reads `state` and whose
-/// entry `j` otherwise reads `(j mod 3) + 1`.
-fn packed(state: u8) -> Vec<u8> {
-    let mut bytes = vec![0_u8; ENTRIES / 4];
-    for entry in 0..ENTRIES {
+/// The list of `entries` entries of two bits, least significant bits first, whose entry `IDX` reads `state` when the list
+/// reaches it and whose entry `j` otherwise reads `(j mod 3) + 1`.
+fn packed(state: u8, entries: usize) -> Vec<u8> {
+    let mut bytes = vec![0_u8; entries / 4];
+    for entry in 0..entries {
         let value = if entry == IDX {
             state
         } else {
@@ -58,6 +67,8 @@ struct List {
     sub: &'static str,
     bits: u64,
     state: u8,
+    iat: u64,
+    entries: usize,
 }
 
 impl List {
@@ -66,6 +77,8 @@ impl List {
             sub: URI,
             bits: 2,
             state,
+            iat: LIST_IAT,
+            entries: ENTRIES,
         }
     }
 
@@ -79,13 +92,23 @@ impl List {
         self
     }
 
+    const fn issued(mut self, iat: u64) -> Self {
+        self.iat = iat;
+        self
+    }
+
+    const fn with_entries(mut self, entries: usize) -> Self {
+        self.entries = entries;
+        self
+    }
+
     fn claims(&self) -> Value {
         json!({
             "sub": self.sub,
-            "iat": LIST_IAT,
-            "exp": LIST_EXP,
+            "iat": self.iat,
+            "exp": self.iat + 86_400,
             "ttl": TTL,
-            "status_list": {"bits": self.bits, "lst": b64(&compress_to_vec_zlib(&packed(self.state), 6))}
+            "status_list": {"bits": self.bits, "lst": b64(&compress_to_vec_zlib(&packed(self.state, self.entries), 6))}
         })
     }
 
@@ -124,6 +147,38 @@ impl List {
     }
 }
 
+/// `token`, a General token, with the first bit of the signature at `index` changed.
+fn with_signature_bit_flipped(token: &[u8], index: usize) -> Vec<u8> {
+    let mut object: Value = serde_json::from_slice(token).expect("a General token");
+    let mut signature = Base64UrlUnpadded::decode_vec(
+        object["signatures"][index]["signature"]
+            .as_str()
+            .expect("a signature"),
+    )
+    .expect("canonical base64url");
+    signature[0] ^= 1;
+    object["signatures"][index]["signature"] = b64(&signature).into();
+    serde_json::to_vec(&object).expect("serializable")
+}
+
+/// The ES256 half of `token`, a General token, written as a compact token: its first protected header, its payload,
+/// which still declares `sig_policy`, and its first signature.
+fn es256_half_as_compact(token: &[u8]) -> Vec<u8> {
+    let object: Value = serde_json::from_slice(token).expect("a General token");
+    format!(
+        "{}.{}.{}",
+        object["signatures"][0]["protected"]
+            .as_str()
+            .expect("protected"),
+        object["payload"].as_str().expect("a payload"),
+        object["signatures"][0]["signature"]
+            .as_str()
+            .expect("a signature"),
+    )
+    .into_bytes()
+}
+
+#[allow(clippy::too_many_lines)]
 fn all(keys: &Keys) -> Vec<Vector> {
     let cx = Ctx {
         keys,
@@ -261,6 +316,185 @@ fn all(keys: &Keys) -> Vec<Vector> {
         )
         .at(at(FRESH))
         .with_input("status-list.json", general(&List::new(0).with_bits(1))),
+    );
+    let tampered = general(&List::new(0));
+    v.push(
+        cx.vector(
+            "S-011",
+            "The ES256 signature of the list is changed by one bit",
+            "3.2 step 10, 5.5",
+            "The token of S-001 with one bit of its ES256 signature changed: the first bit of the signature. The payload, the protected headers and the ML-DSA-65 signature are S-001's, and the ML-DSA-65 signature still verifies, so the ES256 signature is the one thing that fails. A verifier that does not check every signature of the token accepts it as S-001 and would accept a forged list. Step 10 rejects the token with `E_STATUS_TOKEN`, and no state is read.",
+            receipt(),
+            Expectation::invalid("E_STATUS_TOKEN"),
+        )
+        .at(at(FRESH))
+        .with_input("status-list.json", with_signature_bit_flipped(&tampered, 0)),
+    );
+    v.push(
+        cx.vector(
+            "S-012",
+            "The ML-DSA-65 signature of the list is changed by one bit",
+            "3.2 step 10, 5.5",
+            "The token of S-001 with one bit of its ML-DSA-65 signature changed: the first bit of the signature. The ES256 signature is S-001's and still verifies, so the ML-DSA-65 signature is the one thing that fails, and a verifier that checks only the classical signature accepts the token. Step 10 rejects it with `E_STATUS_TOKEN`.",
+            receipt(),
+            Expectation::invalid("E_STATUS_TOKEN"),
+        )
+        .at(at(FRESH))
+        .with_input("status-list.json", with_signature_bit_flipped(&tampered, 1)),
+    );
+    v.push(
+        cx.vector(
+            "S-013",
+            "A list signed by the keys of the issuer of receipts",
+            "3.2 step 10, 3.3.2, 5.5",
+            "A General token whose claims are those of S-001, except that `sig_policy` names the keys `issuer/es256` and `issuer/ml-dsa-65`, which sign it, each under its own `kid`. The trust bundle lists both keys, valid at the `iat` of the list, but as keys of the issuer of receipts and not of a status list issuer, and both signatures verify. A key signs a status list only if the `status_list_issuers` entry that covers `sub` lists it, so step 10 rejects the token with `E_STATUS_TOKEN`.",
+            receipt(),
+            Expectation::invalid("E_STATUS_TOKEN"),
+        )
+        .at(at(FRESH))
+        .with_input(
+            "status-list.json",
+            List::new(0).general(&keys.issuer_es256, &keys.issuer_ml_dsa),
+        ),
+    );
+    v.push(
+        cx.vector(
+            "S-014",
+            "A list signed by a status key that is revoked after the list was issued",
+            "3.2 step 10, 3.3.2, 5.5",
+            "The token of S-001, with a trust bundle that differs from the common one only in that the ES256 key `status/es256` of the status list issuer has `revoked_at` 2026-11-01 14:10:00 UTC (1793542200): ten minutes after the `iat` of the list and twenty minutes before the clock. The key was valid when the list was issued, and both signatures verify. A key that has a `revoked_at` never signs a list that is accepted, so step 10 rejects the token with `E_STATUS_TOKEN`. A verifier that asks only whether the key was valid at the `iat` of the list accepts it.",
+            receipt(),
+            Expectation::invalid("E_STATUS_TOKEN"),
+        )
+        .with_bundle(bundle_with(keys, crate::tv_r::BUNDLE_IAT, |payload| {
+            set(
+                payload,
+                "/status_list_issuers/0/keys/0/revoked_at",
+                REVOKED_AT,
+            );
+        }))
+        .at(at(FRESH))
+        .with_input("status-list.json", general(&List::new(0))),
+    );
+    let mut accepting_invalid = at(FRESH);
+    accepting_invalid.accept_suspended = true;
+    v.push(
+        cx.vector(
+            "S-015",
+            "accept_suspended does not accept an INVALID entry",
+            "3.2 step 10, 3.7, 5.5",
+            "The list of S-002, whose entry reads INVALID, verified with `accept_suspended`. The option accepts a suspension and nothing else, so step 10 still rejects the receipt with `E_STATUS_INVALID`.",
+            receipt(),
+            Expectation::invalid("E_STATUS_INVALID"),
+        )
+        .at(accepting_invalid.clone())
+        .with_input("status-list.json", general(&List::new(1))),
+    );
+    v.push(
+        cx.vector(
+            "S-016",
+            "accept_suspended does not accept a CONSUMED entry",
+            "3.2 step 10, 3.7, 5.5",
+            "The list of S-005, whose entry reads CONSUMED, verified with `accept_suspended`. The option accepts a suspension and nothing else, so step 10 still rejects the receipt with `E_STATUS_CONSUMED`.",
+            receipt(),
+            Expectation::invalid("E_STATUS_CONSUMED"),
+        )
+        .at(accepting_invalid)
+        .with_input("status-list.json", general(&List::new(3))),
+    );
+    v.push(
+        cx.vector(
+            "S-017",
+            "The ES256 half of a dual token written as a compact token",
+            "3.2 step 10, 5.5",
+            "The first protected header, the payload and the ES256 signature of the token of S-001, joined as a compact JWT. The ES256 signature verifies, because the signing input is the same, but the payload still declares a `sig_policy` of two signers, so the token asks for a signature that a compact token cannot carry and the ML-DSA-65 signature is gone. The profile accepts a compact token only when its payload declares no policy (S-009), so step 10 rejects it with `E_STATUS_TOKEN`.",
+            receipt(),
+            Expectation::invalid("E_STATUS_TOKEN"),
+        )
+        .at(at(FRESH))
+        .with_input("status-list.jwt", es256_half_as_compact(&tampered)),
+    );
+    let mut capped = at(FRESH);
+    capped.status_max_age = Some(900);
+    v.push(
+        cx.vector(
+            "S-018",
+            "A list older than status_max_age and inside its ttl",
+            "3.2 step 10, 3.7, 5.5",
+            "The token of S-001 at the clock of S-001, with `status_max_age` of 900 seconds in `input/options.json` (`--status-max-age` on the command line). The list is 1800 seconds old, so it is inside its `ttl` of 3600 and beyond the limit that the option sets, which rules over the `ttl`. The receipt is valid with the warning `W_STATUS_STALE`, and the state is still read, VALID as of the `iat` of the list.",
+            receipt(),
+            cx.valid().warns(&["W_STATUS_STALE"]),
+        )
+        .at(capped)
+        .with_input("status-list.json", general(&List::new(0))),
+    );
+    v.push(
+        cx.vector(
+            "S-019",
+            "An expired list that reads INVALID",
+            "3.2 step 10, 3.7, 5.5",
+            "The token of S-002, whose entry reads INVALID, at the clock of S-007: an hour after its `exp`, without `require_status`. An expired list says nothing of whether a receipt is valid now, but a revocation is final and the list is still authentic, so step 10 rejects the receipt with `E_STATUS_INVALID`, and the report carries `W_STATUS_STALE` for the age of the list.",
+            receipt(),
+            Expectation::invalid("E_STATUS_INVALID").warns(&["W_STATUS_STALE"]),
+        )
+        .at(at(EXPIRED))
+        .with_input("status-list.json", general(&List::new(1))),
+    );
+    v.push(
+        cx.vector(
+            "S-020",
+            "The index of the receipt is beyond the list",
+            "3.2 step 10, 5.5",
+            "As S-001, except that the list has 131,072 entries and not 262,144, so the index 184635 of the receipt is beyond its last entry. The list differs from S-001 in `lst` and in both signatures and in nothing else. No statement about the state can be made, so step 10 rejects the token with `E_STATUS_TOKEN`; a verifier that reads the missing entry as VALID accepts it.",
+            receipt(),
+            Expectation::invalid("E_STATUS_TOKEN"),
+        )
+        .at(at(FRESH))
+        .with_input(
+            "status-list.json",
+            general(&List::new(0).with_entries(SHORT_ENTRIES)),
+        ),
+    );
+    v.push(
+        cx.vector(
+            "S-021",
+            "A list issued before the receipt",
+            "3.2 step 10, 3.7, 5.5",
+            "A list issued half an hour before the receipt, whose entry for the receipt reads INVALID, at the clock of the vectors of TV-R, two minutes after the `iat` of the receipt: the list is neither stale nor expired. It was issued before the receipt got its index, so it says nothing of the receipt, whatever the entry reads, and the state is `unknown`. The receipt is valid with no state: the check `status` is skipped with `W_STATUS_UNKNOWN`. A verifier that reads the entry rejects it.",
+            receipt(),
+            cx.valid(),
+        )
+        .at(at(NOW))
+        .with_input(
+            "status-list.json",
+            general(&List::new(1).issued(OLDER_IAT)),
+        ),
+    );
+    let mut historical = at(EXPIRED);
+    historical.historical = true;
+    v.push(
+        cx.vector(
+            "S-022",
+            "An expired list read in historical mode",
+            "3.2 step 10, 3.6, 3.7, 5.5",
+            "The token of S-001 at the clock of S-007, an hour after its `exp`, with `historical` set (`--historical` on the command line). In historical mode an expired list is used as a record of its date: the state is read, VALID as of the `iat` of the list, and the report carries `W_STATUS_STALE`.",
+            receipt(),
+            cx.valid().warns(&["W_STATUS_STALE"]),
+        )
+        .at(historical)
+        .with_input("status-list.json", general(&List::new(0))),
+    );
+    v.push(
+        cx.vector(
+            "S-023",
+            "A list issued after the clock",
+            "3.2 step 10, 5.5",
+            "The token of S-001 at a clock ten minutes before its `iat`, which is twice `max_skew`. A list from the future is not evidence of anything, so step 10 rejects the token with `E_STATUS_TOKEN`.",
+            receipt(),
+            Expectation::invalid("E_STATUS_TOKEN"),
+        )
+        .at(at(BEFORE))
+        .with_input("status-list.json", general(&List::new(0))),
     );
     v
 }
