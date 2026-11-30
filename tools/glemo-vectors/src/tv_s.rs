@@ -47,7 +47,7 @@ fn packed(state: u8) -> Vec<u8> {
         } else {
             u8::try_from(entry % 3 + 1).expect("a state")
         };
-        bytes[entry / 4] |= value << ((entry % 4) * 2);
+        bytes[entry / 4] += value << ((entry % 4) * 2);
     }
     bytes
 }
