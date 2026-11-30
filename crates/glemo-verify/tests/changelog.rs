@@ -64,12 +64,10 @@ fn the_changelog_gives_the_skew_of_iat_exp_and_nbf() {
             "the CHANGELOG does not say `{needle}`"
         );
     }
-    for stale in ["`exp` has not passed and `nbf` is not ahead"] {
-        assert!(
-            !changelog.contains(stale),
-            "the CHANGELOG still says `{stale}`"
-        );
-    }
+    assert!(
+        !changelog.contains("`exp` has not passed and `nbf` is not ahead"),
+        "the CHANGELOG still gives exp and nbf without the skew"
+    );
 }
 
 #[test]
