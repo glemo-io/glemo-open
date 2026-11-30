@@ -60,5 +60,20 @@ pub fn presentation_options() -> VerifyOptions {
     options
 }
 
+/// The four option sets that the `verify_receipt` target runs every input under: operational, historical, demanding
+/// (every requirement on, `i_am_audience` set) and [`presentation_options`].
+pub fn option_sets() -> [VerifyOptions; 4] {
+    let operational = VerifyOptions::new(RECEIPT_NOW);
+    let mut historical = VerifyOptions::new(RECEIPT_NOW);
+    historical.historical = true;
+    let mut demanding = VerifyOptions::new(RECEIPT_NOW);
+    demanding.strict_revocation = true;
+    demanding.require_inclusion = true;
+    demanding.require_status = true;
+    demanding.require_witnessed = true;
+    demanding.i_am_audience = true;
+    [operational, historical, demanding, presentation_options()]
+}
+
 #[cfg(test)]
 mod tests;
