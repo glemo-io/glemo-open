@@ -105,8 +105,9 @@ pub(crate) struct ReceiptArgs {
     /// The previous receipt that the receipt names in `prev`
     #[arg(long, value_name = "FILE")]
     pub(crate) prev: Option<PathBuf>,
-    /// The disclosures: a JSON array of base64url strings, or a receipt that carries them, which is read as a receipt
-    /// and refused as one when its envelope is malformed
+    /// The disclosures: a JSON array of base64url strings, or a receipt that carries them. A receipt is read as the
+    /// verifier reads one, and when steps 1 or 2 refuse it the file is an input error (exit 3) whose message names the
+    /// code that the same object would get as a receipt, such as E_PARSE or E_TYP
     #[arg(long, value_name = "FILE")]
     pub(crate) disclosures: Option<PathBuf>,
     /// The key-binding JWT of a presentation, as text: step 9 verifies it with the holder key of the receipt's `cnf`

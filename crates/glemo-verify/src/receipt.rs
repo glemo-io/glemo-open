@@ -87,7 +87,7 @@ fn disclosures(bytes: &[u8]) -> Result<Vec<Disclosure>, String> {
         Value::Object(_) => {
             let envelope = Envelope::parse(bytes).map_err(|error| {
                 format!(
-                    "neither a list of disclosures nor a receipt: {} ({error})",
+                    "an object that is refused as a receipt: {} ({error})",
                     error.code()
                 )
             })?;
