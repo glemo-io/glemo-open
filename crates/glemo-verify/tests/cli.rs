@@ -2864,6 +2864,49 @@ fn vectors_run_refuses_a_manifest_that_lists_an_unknown_expectation_and_checks_t
     );
 }
 
+fn manifest_with_result(corpus: &Path, id: &str, result: Option<&str>) {
+    let path = corpus.join("MANIFEST.json");
+    let mut manifest: Value =
+        serde_json::from_str(&fs::read_to_string(&path).expect("the manifest")).expect("JSON");
+    let entry = manifest["vectors"]
+        .as_array_mut()
+        .expect("the vectors")
+        .iter_mut()
+        .find(|entry| entry["id"] == id)
+        .expect("the entry");
+    match result {
+        Some(result) => entry["result"] = result.into(),
+        None => {
+            entry.as_object_mut().expect("an object").remove("result");
+        }
+    }
+    fs::write(&path, manifest.to_string()).expect("write");
+}
+
+#[test]
+fn vectors_run_refuses_a_manifest_entry_whose_result_is_missing_or_is_not_a_known_one() {
+    let corpus = corrupted("manifest-result");
+    for (result, message) in [
+        (None, "S-001 lists no result"),
+        (Some("maybe"), "S-001 lists the unknown result maybe"),
+    ] {
+        manifest_with_result(&corpus, "S-001", result);
+        let output = run_corpus(&corpus, "TV-S-*");
+        assert_eq!(code(&output), 3, "{result:?}: {}", stdout(&output));
+        assert!(
+            stdout(&output).is_empty(),
+            "{result:?}: {}",
+            stdout(&output)
+        );
+        let shown = stderr(&output);
+        assert!(shown.contains("MANIFEST.json"), "{result:?}: {shown}");
+        assert!(shown.contains(message), "{result:?}: {shown}");
+    }
+    manifest_with_result(&corpus, "S-001", Some("valid"));
+    let output = run_corpus(&corpus, "TV-S-*");
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+}
+
 #[test]
 fn vectors_run_refuses_a_vector_that_holds_two_status_list_tokens() {
     let corpus = corrupted("two-tokens");

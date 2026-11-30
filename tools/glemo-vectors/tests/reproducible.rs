@@ -510,6 +510,18 @@ fn help_says_how_to_regenerate_the_committed_corpus() {
 }
 
 #[test]
+fn the_readme_of_the_corpus_says_which_results_an_entry_has_and_that_the_runner_refuses_others() {
+    let readme = String::from_utf8_lossy(&generated().files()["README.md"]).into_owned();
+    for needle in [
+        "`result` is `valid`, `invalid`, `indeterminate` or `trust_error`",
+        "`glemo-verify vectors run` compares the result of each report with it",
+        "refuses a manifest whose entry has no `result` or has one that is none of these",
+    ] {
+        assert!(readme.contains(needle), "README.md: {needle}");
+    }
+}
+
+#[test]
 fn manifest_lists_every_vector_directory() {
     let out = generated_into("listed");
     let manifest: Value =

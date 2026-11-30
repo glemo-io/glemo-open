@@ -395,3 +395,18 @@ fn the_changelog_says_what_the_standalone_report_names_and_that_the_receipt_flag
         );
     }
 }
+
+#[test]
+fn the_changelog_says_which_results_a_manifest_entry_has_and_that_the_runner_refuses_others() {
+    let changelog = unreleased();
+    for needle in [
+        "compares the result of each report with the `result` of its entry in `MANIFEST.json`",
+        "`valid`, `invalid`, `indeterminate` or `trust_error`",
+        "refuses a manifest with an entry whose `result` is missing or is none of these (exit 3)",
+    ] {
+        assert!(
+            changelog.contains(needle),
+            "the CHANGELOG does not say `{needle}`"
+        );
+    }
+}
