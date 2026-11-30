@@ -114,6 +114,9 @@ RUSTFLAGS="--cfg miri" cargo kani -p glemo-verify-core -j 4 --output-format=ters
 
 cargo install --locked --version 27.1.0 cargo-mutants
 cargo mutants --package glemo-formats --package glemo-verify-core --jobs 8 --output /var/tmp/mutants
+# the command line crate, `glemo-verify`, on the lines that a change touches, against its own tests
+git diff origin/main > /var/tmp/change.diff
+cargo mutants --in-diff /var/tmp/change.diff --package glemo-verify --test-package glemo-verify --jobs 8 --output /var/tmp/mutants-cli
 ```
 
 `fuzz/seed.sh` deletes only in a seed directory that it created, marked by a `.fuzz-seed` file, and refuses any other non-empty one. A `fuzz/seeds` directory written by an earlier version of the script has no marker, so the first run refuses it and says so: delete `fuzz/seeds` once (it holds only generated seeds, and `fuzz/corpus`, where libFuzzer keeps what it found, is not touched) and run the script again.
