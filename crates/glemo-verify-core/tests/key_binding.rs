@@ -1273,6 +1273,204 @@ fn a_correct_key_binding_jwt_in_the_first_header_does_not_excuse_a_copy_in_a_lat
     accepted(&bed.run(&first_only, None, &[], &bed.options()));
 }
 
+/// Where a member can sit in the receipt outside every unprotected header.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Top,
+    Entry(usize),
+}
+
+const OUTSIDE: [Place; 3] = [Place::Top, Place::Entry(0), Place::Entry(1)];
+
+/// The receipt of `presentation` with `name` set to `value` at `place`, beside whatever `first` puts in the header.
+fn with_member_at(
+    presentation: &Presentation,
+    first: Option<&str>,
+    place: Place,
+    name: &str,
+    value: Value,
+) -> Vec<u8> {
+    let mut receipt: Value =
+        serde_json::from_slice(&presentation.receipt(&presentation.disclosures, first))
+            .expect("JSON");
+    match place {
+        Place::Top => receipt[name] = value,
+        Place::Entry(index) => receipt["signatures"][index][name] = value,
+    }
+    serde_json::to_vec(&receipt).expect("JSON")
+}
+
+const OUTSIDE_THE_FIRST: &str = "not in the unprotected header of the first signature";
+
+#[test]
+fn a_kb_jwt_at_the_top_level_or_in_a_signature_entry_is_e_kb_jwt_without_cnf() {
+    let bed = Bed::new();
+    let presentation = bed.unbound();
+    let stranger = bed
+        .token(&presentation, &bed.stranger, Some(bed.stranger.jwk.clone()))
+        .claim("nonce", "n-other")
+        .compact();
+    for place in OUTSIDE {
+        let bytes = with_member_at(&presentation, None, place, "kb_jwt", json!(stranger));
+        rejected(
+            &bed.run(&bytes, None, &[], &bed.options()),
+            OUTSIDE_THE_FIRST,
+        );
+        let mut audience = bed.options();
+        audience.i_am_audience = true;
+        rejected(&bed.run(&bytes, None, &[], &audience), OUTSIDE_THE_FIRST);
+    }
+    let plain = presentation.receipt(&presentation.disclosures, None);
+    assert_eq!(
+        bed.run(&plain, None, &[], &bed.options()).result,
+        Result3::Valid
+    );
+}
+
+#[test]
+fn a_kb_jwt_at_the_top_level_or_in_a_signature_entry_is_e_kb_jwt_with_cnf_and_i_am_audience() {
+    let bed = Bed::new();
+    let presentation = bed.bound(Binding::Key);
+    let stranger = bed
+        .token(&presentation, &bed.stranger, None)
+        .claim("nonce", "n-other")
+        .signed_by(&bed.stranger)
+        .compact();
+    let mut audience = bed.options();
+    audience.i_am_audience = true;
+    for place in OUTSIDE {
+        let bytes = with_member_at(&presentation, None, place, "kb_jwt", json!(stranger));
+        rejected(&bed.run(&bytes, None, &[], &audience), OUTSIDE_THE_FIRST);
+        rejected(
+            &bed.run(&bytes, None, &[], &bed.options()),
+            OUTSIDE_THE_FIRST,
+        );
+    }
+}
+
+#[test]
+fn a_correct_kb_jwt_in_the_first_header_does_not_excuse_a_stray_one_at_the_top_or_in_an_entry() {
+    let bed = Bed::new();
+    let presentation = bed.bound(Binding::Key);
+    let good = bed.token(&presentation, &bed.holder, None).compact();
+    let stranger = bed
+        .token(&presentation, &bed.stranger, None)
+        .claim("nonce", "n-other")
+        .signed_by(&bed.stranger)
+        .compact();
+    for place in OUTSIDE {
+        for stray in [&good, &stranger] {
+            let bytes = with_member_at(&presentation, Some(&good), place, "kb_jwt", json!(stray));
+            rejected(
+                &bed.run(&bytes, None, &[], &bed.options()),
+                OUTSIDE_THE_FIRST,
+            );
+            let apart = with_member_at(&presentation, None, place, "kb_jwt", json!(stray));
+            rejected(
+                &bed.run(&apart, Some(&good), &[], &bed.options()),
+                OUTSIDE_THE_FIRST,
+            );
+        }
+    }
+    let first_only = presentation.receipt(&presentation.disclosures, Some(&good));
+    accepted(&bed.run(&first_only, None, &[], &bed.options()));
+}
+
+#[test]
+fn a_kb_jwt_member_outside_every_header_is_e_kb_jwt_whatever_its_type() {
+    let bed = Bed::new();
+    for (name, value) in [
+        ("a number", json!(7)),
+        ("null", Value::Null),
+        ("an array", json!([])),
+        ("an object", json!({})),
+        ("a boolean", json!(false)),
+        ("an empty string", json!("")),
+    ] {
+        for presentation in [bed.unbound(), bed.bound(Binding::Key)] {
+            for place in OUTSIDE {
+                let bytes = with_member_at(&presentation, None, place, "kb_jwt", value.clone());
+                let mut audience = bed.options();
+                audience.i_am_audience = true;
+                let report = bed.run(&bytes, None, &[], &audience);
+                assert_eq!(failing(&report), [(KEY, Code::KbJwt)], "{name} {place:?}");
+                assert!(
+                    check(&report, KEY).detail.contains(OUTSIDE_THE_FIRST),
+                    "{name} {place:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn disclosures_at_the_top_level_or_in_a_signature_entry_are_e_parse_at_step_1() {
+    let bed = Bed::new();
+    for presentation in [bed.unbound(), bed.bound(Binding::Key)] {
+        for place in OUTSIDE {
+            for value in [
+                json!(presentation.disclosures),
+                json!([]),
+                json!(7),
+                Value::Null,
+            ] {
+                let bytes = with_member_at(&presentation, None, place, "disclosures", value);
+                let report = bed.run(&bytes, None, &[], &bed.options());
+                assert_eq!(report.result, Result3::Invalid, "{place:?}");
+                assert_eq!(failing(&report), [("envelope", Code::Parse)], "{place:?}");
+                assert!(!report.checks.iter().any(|check| check.id == KEY));
+            }
+        }
+    }
+}
+
+/// `presentation` with `kb_jwt` in the protected header at `index`, which the issuer signs again.
+fn with_a_kb_jwt_in_the_protected_header(
+    bed: &Bed,
+    mut presentation: Presentation,
+    index: usize,
+    value: &str,
+) -> Presentation {
+    let mut header: Value =
+        serde_json::from_slice(&common::b64_decode(&presentation.protected[index])).expect("JSON");
+    header["kb_jwt"] = json!(value);
+    let protected = b64(&serde_json::to_vec(&header).expect("JSON"));
+    let input = format!("{protected}.{}", presentation.payload);
+    presentation.signature[index] = b64(&bed.issuer[index].sign(input.as_bytes()));
+    presentation.protected[index] = protected;
+    presentation
+}
+
+#[test]
+fn a_kb_jwt_member_of_a_protected_header_stays_ignored() {
+    let bed = Bed::new();
+    for index in [0, 1] {
+        let unbound =
+            with_a_kb_jwt_in_the_protected_header(&bed, bed.unbound(), index, "not-a-jwt");
+        let bytes = unbound.receipt(&unbound.disclosures, None);
+        let mut audience = bed.options();
+        audience.i_am_audience = true;
+        for options in [bed.options(), audience] {
+            let report = bed.run(&bytes, None, &[], &options);
+            assert_eq!(
+                report.result,
+                Result3::Valid,
+                "{index}: {:?}",
+                report.checks
+            );
+            assert_eq!(check(&report, KEY).status, CheckStatus::Skipped);
+        }
+    }
+    let bound = with_a_kb_jwt_in_the_protected_header(&bed, bed.bound(Binding::Key), 1, "x.y.z");
+    let good = bed.token(&bound, &bed.holder, None).compact();
+    accepted(&bed.run(
+        &bound.receipt(&bound.disclosures, Some(&good)),
+        None,
+        &[],
+        &bed.options(),
+    ));
+}
+
 #[test]
 fn a_kb_jwt_member_of_a_later_header_is_e_kb_jwt_whatever_its_type() {
     let bed = Bed::new();

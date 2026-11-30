@@ -945,6 +945,52 @@ fn a_key_binding_jwt_that_is_given_is_verified_also_when_the_verifier_is_the_aud
 }
 
 #[test]
+fn a_key_binding_jwt_outside_the_first_header_is_e_kb_jwt_even_when_the_one_in_the_header_is_right()
+{
+    let case = Case::presentation("P-007");
+    let dir = scratch("kb-misplaced");
+    let original: Value =
+        serde_json::from_slice(&fs::read(case.input("receipt.json")).expect("receipt"))
+            .expect("JSON");
+    let token = original["signatures"][0]["header"]["kb_jwt"].clone();
+    let mut top = original.clone();
+    top["kb_jwt"] = token.clone();
+    let mut entry = original.clone();
+    entry["signatures"][0]["kb_jwt"] = token.clone();
+    let mut moved = original.clone();
+    moved["signatures"][0]["header"]
+        .as_object_mut()
+        .expect("a header")
+        .remove("kb_jwt");
+    moved["kb_jwt"] = token;
+    for (what, receipt) in [
+        ("a copy at the top level", &top),
+        ("a copy beside the header", &entry),
+        ("only at the top level", &moved),
+    ] {
+        let file = dir.join("receipt.json");
+        fs::write(&file, receipt.to_string()).expect("write");
+        let mut args = case.args();
+        args[1] = file.into();
+        args.extend(key_binding_flags(&case, None));
+        let output = run(&args);
+        assert_eq!(code(&output), 1, "{what}: {}", stderr(&output));
+        let report: Value = serde_json::from_str(&stdout(&output)).expect("a JSON report");
+        assert_eq!(report["result"], "invalid", "{what}");
+        let check = key_binding_check(&report);
+        assert_eq!(check["status"], "fail", "{what}");
+        assert_eq!(check["code"], "E_KB_JWT", "{what}");
+        assert!(
+            check["detail"]
+                .as_str()
+                .expect("a detail")
+                .contains("not in the unprotected header of the first signature"),
+            "{what}: {check}"
+        );
+    }
+}
+
+#[test]
 fn whitespace_around_the_key_binding_jwt_in_the_file_is_ignored_and_inside_it_is_not() {
     let case = Case::presentation("P-007");
     let dir = scratch("kb-whitespace");
@@ -1035,6 +1081,8 @@ fn the_help_of_the_key_binding_flags_says_what_they_do_now() {
     assert!(kb_jwt.contains("--nonce"), "{kb_jwt}");
     assert!(kb_jwt.contains("signatures[0].header.kb_jwt"), "{kb_jwt}");
     assert!(kb_jwt.contains("whitespace"), "{kb_jwt}");
+    assert!(kb_jwt.contains("anywhere else"), "{kb_jwt}");
+    assert!(kb_jwt.contains("protected"), "{kb_jwt}");
     assert!(line("--aud").contains("header"), "{}", line("--aud"));
     assert!(line("--aud").contains("--nonce"), "{}", line("--aud"));
     assert!(line("--nonce").contains("header"), "{}", line("--nonce"));

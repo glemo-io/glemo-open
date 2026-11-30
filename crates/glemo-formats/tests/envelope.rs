@@ -74,18 +74,26 @@ fn ml_dsa() -> Header {
 struct Sig {
     protected: String,
     header: Option<String>,
+    beside: Option<String>,
 }
 
 fn sig(protected: &Header) -> Sig {
     Sig {
         protected: b64(protected.json().as_bytes()),
         header: None,
+        beside: None,
     }
 }
 
 impl Sig {
     fn with_header(mut self, raw_json: &str) -> Self {
         self.header = Some(raw_json.into());
+        self
+    }
+
+    /// Raw members (`"name":value`) directly in the signature entry, beside `protected` and `signature`.
+    fn with_member(mut self, raw_members: &str) -> Self {
+        self.beside = Some(raw_members.into());
         self
     }
 }
@@ -99,8 +107,13 @@ fn envelope_text(payload: &str, signatures: &[Sig]) -> String {
                 .as_ref()
                 .map(|raw| format!(",\"header\":{raw}"))
                 .unwrap_or_default();
+            let beside = sig
+                .beside
+                .as_ref()
+                .map(|raw| format!(",{raw}"))
+                .unwrap_or_default();
             format!(
-                "{{\"protected\":\"{}\"{header},\"signature\":\"{}\"}}",
+                "{{\"protected\":\"{}\"{header}{beside},\"signature\":\"{}\"}}",
                 sig.protected,
                 b64(&[0xAA; 64])
             )
@@ -1028,17 +1041,150 @@ fn a_flattened_member_is_reported_at_step_1_before_any_header_error() {
 }
 
 #[test]
-fn other_top_level_members_are_still_ignored_and_never_read_as_unprotected_members() {
-    let text = with_top_level(
-        "\"unprotected\":{\"kb_jwt\":\"u\"},\"kb_jwt\":\"t\",\"disclosures\":[\"t\"],\
-         \"receipts\":[\"t\"],\"x-extra\":[1,2]",
-    );
+fn other_members_at_the_top_level_and_in_a_signature_entry_are_still_ignored() {
+    let text =
+        with_top_level("\"unprotected\":{\"kb_jwt\":\"u\"},\"receipts\":[\"t\"],\"x-extra\":[1,2]");
     let envelope = parse(&text).expect("members the profile does not define are ignored");
     let unprotected = envelope.unprotected();
     assert_eq!(unprotected.kb_jwt(), None);
     assert_eq!(unprotected.disclosures(), None);
     assert_eq!(unprotected.receipts(), None);
+    assert!(!envelope.kb_jwt_misplaced());
     assert_eq!(envelope.signatures().len(), 2);
+
+    let entries = parse(&envelope_text(
+        CLAIMS,
+        &[
+            sig(&es256()).with_member("\"receipts\":[\"e\"],\"unprotected\":{\"kb_jwt\":\"u\"}"),
+            sig(&ml_dsa()).with_member("\"x-extra\":null,\"receipts\":{}"),
+        ],
+    ))
+    .expect("members the profile does not define are ignored");
+    assert_eq!(entries.unprotected().receipts(), None);
+    assert_eq!(entries.unprotected().kb_jwt(), None);
+    assert!(!entries.kb_jwt_misplaced());
+}
+
+const EVERY_TYPE: [&str; 8] = ["\"k\"", "1", "null", "[]", "{}", "true", "\"\"", "[\"k\"]"];
+
+const PLACES: [Option<usize>; 4] = [None, Some(0), Some(1), Some(2)];
+
+/// The envelope with `member` at the top level, or directly in signature entry `index` of three.
+fn with_member_at(place: Option<usize>, member: &str) -> String {
+    let Some(index) = place else {
+        return with_top_level(member);
+    };
+    let signatures: Vec<Sig> = [es256(), ml_dsa(), es256()]
+        .iter()
+        .enumerate()
+        .map(|(position, header)| {
+            let entry = sig(header);
+            if position == index {
+                entry.with_member(member)
+            } else {
+                entry
+            }
+        })
+        .collect();
+    envelope_text(CLAIMS, &signatures)
+}
+
+#[test]
+fn a_kb_jwt_at_the_top_level_or_in_a_signature_entry_is_recorded_whatever_its_type() {
+    for value in EVERY_TYPE {
+        for place in PLACES {
+            let text = with_member_at(place, &format!("\"kb_jwt\":{value}"));
+            let envelope =
+                parse(&text).unwrap_or_else(|error| panic!("{value} {place:?}: {error:?}"));
+            assert!(envelope.kb_jwt_misplaced(), "{value} {place:?}");
+            assert_eq!(envelope.unprotected().kb_jwt(), None, "{value} {place:?}");
+            assert_eq!(envelope.signatures().len(), 3);
+        }
+    }
+}
+
+#[test]
+fn a_misplaced_kb_jwt_is_recorded_beside_a_well_placed_one_and_leaves_it_readable() {
+    for value in EVERY_TYPE {
+        let member = format!("\"kb_jwt\":{value}");
+        let mut signatures = three_with_header_at(0, "{\"kb_jwt\":\"k0\"}");
+        signatures[1] = sig(&ml_dsa()).with_member(&member);
+        let beside = parse(&envelope_text(CLAIMS, &signatures)).expect("a well-formed envelope");
+        assert!(beside.kb_jwt_misplaced(), "{value}");
+        assert_eq!(beside.unprotected().kb_jwt(), Some("k0"), "{value}");
+
+        let top = with_top_level(&member).replacen(
+            "\"signature\"",
+            "\"header\":{\"kb_jwt\":\"k0\"},\"signature\"",
+            1,
+        );
+        let top = parse(&top).expect("a well-formed envelope");
+        assert!(top.kb_jwt_misplaced(), "{value}");
+        assert_eq!(top.unprotected().kb_jwt(), Some("k0"), "{value}");
+    }
+}
+
+#[test]
+fn a_kb_jwt_in_a_protected_header_is_ignored() {
+    for value in EVERY_TYPE {
+        for index in [0, 1] {
+            let mut protected = [es256(), ml_dsa()];
+            protected[index] = protected[index].clone().set("kb_jwt", value);
+            let envelope = parse(&envelope_text(
+                CLAIMS,
+                &[sig(&protected[0]), sig(&protected[1])],
+            ))
+            .unwrap_or_else(|error| panic!("{value} at {index}: {error:?}"));
+            assert!(!envelope.kb_jwt_misplaced(), "{value} at {index}");
+            assert_eq!(envelope.unprotected().kb_jwt(), None, "{value} at {index}");
+        }
+    }
+    let envelope = parse(&envelope_text(
+        CLAIMS,
+        &[
+            sig(&es256()).with_header("{\"kb_jwt\":\"k0\"}"),
+            sig(&ml_dsa().set("kb_jwt", "\"p1\"")),
+        ],
+    ))
+    .expect("a well-formed envelope");
+    assert!(!envelope.kb_jwt_misplaced());
+    assert_eq!(envelope.unprotected().kb_jwt(), Some("k0"));
+}
+
+#[test]
+fn disclosures_at_the_top_level_or_in_a_signature_entry_are_e_parse_whatever_their_type() {
+    for value in ["[\"d\"]", "[]", "7", "null", "\"x\"", "{}", "[1]", "true"] {
+        for place in PLACES {
+            let text = with_member_at(place, &format!("\"disclosures\":{value}"));
+            assert_eq!(rejection(&text), Code::Parse, "{value} {place:?}");
+        }
+        let first = envelope_text(
+            CLAIMS,
+            &[sig(&es256())
+                .with_header("{\"disclosures\":[\"d0\"],\"kb_jwt\":\"k0\"}")
+                .with_member(&format!("\"disclosures\":{value}"))],
+        );
+        assert_eq!(rejection(&first), Code::Parse, "{value} beside a header");
+    }
+}
+
+#[test]
+fn step_1_reports_a_misplaced_disclosures_member_before_any_header_error() {
+    let wrong = es256().set("alg", "\"ES384\"");
+    let text = envelope_text(CLAIMS, &[sig(&wrong).with_header("{\"x5c\":[]}")]);
+    assert_eq!(rejection(&text), Code::AlgNotAllowed);
+    let body = text.strip_suffix('}').expect("an object");
+    assert_eq!(
+        rejection(&format!("{body},\"disclosures\":[]}}")),
+        Code::Parse
+    );
+    let entry = envelope_text(
+        CLAIMS,
+        &[sig(&wrong)
+            .with_header("{\"x5c\":[]}")
+            .with_member("\"disclosures\":[]")],
+    );
+    assert_eq!(rejection(&entry), Code::Parse);
 }
 
 proptest! {
