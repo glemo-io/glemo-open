@@ -31,3 +31,6 @@ pub fn held_bundle() -> &'static TrustBundle {
     static BUNDLE: OnceLock<TrustBundle> = OnceLock::new();
     BUNDLE.get_or_init(|| anchored(CHAIN_TRUST, CHAIN_PIN))
 }
+
+#[cfg(test)]
+mod tests;
