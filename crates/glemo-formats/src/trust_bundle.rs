@@ -6,7 +6,10 @@
 //! every member and the uniqueness of names and `kid`s. The rules that need a key, the root signatures, the
 //! thumbprint of each `kid`, the version chain and the clock, belong to the verification core.
 //!
-//! Only the first violation in reading order is reported: a trust root is accepted whole or not at all.
+//! Only the first violation in reading order is reported: a trust root is accepted whole or not at all. The one
+//! exception is an overlap of `status_list_issuers` prefixes, checked once every entry of that list has been read and
+//! before the members that follow it: among overlapping neighbours in byte order, each pair is named by its entry of
+//! the higher index, and the lowest of those is reported.
 
 use crate::base64url;
 use crate::claims::{
@@ -619,6 +622,10 @@ impl BundleClaims {
     /// - [`Code::EnumUnknown`] for an attestor `role` that the profile does not define, when the profile minor version
     ///   is 0.
     /// - [`Code::Schema`] for any other violation of the rules above, with the JSON Pointer of the member.
+    ///
+    /// The one exception to reading order is an overlap of `status_list_issuers` prefixes, checked once every entry of
+    /// that list has been read and before the members that follow it: among overlapping neighbours in byte order, each
+    /// pair is named by its entry of the higher index, and the lowest of those is reported.
     pub fn parse(payload: &[u8]) -> Result<Self, BundleError> {
         let value = match jcs::parse_canonical(payload) {
             Ok(value) => value,
