@@ -2302,6 +2302,40 @@ fn quiet_prints_no_report_and_keeps_the_exit_code() {
 }
 
 #[test]
+fn reexecute_says_on_stderr_that_the_policy_is_not_re_executed_and_quiet_says_nothing() {
+    let case = Case::vector("R-001");
+    let dir = scratch("reexecute-notice");
+    let policy = dir.join("policy.json");
+    let engine = dir.join("engine.wasm");
+    fs::write(&policy, b"{\"policy\":1}").expect("write");
+    fs::write(&engine, b"\0asm").expect("write");
+    let flags = [
+        OsStr::new("--policy"),
+        policy.as_os_str(),
+        OsStr::new("--engine"),
+        engine.as_os_str(),
+        OsStr::new("--reexecute"),
+    ];
+    let mut args = case.args();
+    args.extend(flags.iter().map(OsString::from));
+    let noisy = run(&args);
+    assert_eq!(code(&noisy), 2, "{}", stderr(&noisy));
+    let notice = stderr(&noisy);
+    assert!(
+        notice.starts_with("glemo-verify: --reexecute: ") && notice.ends_with("unsupported\n"),
+        "{notice}"
+    );
+    assert!(notice.contains("not available in this version"), "{notice}");
+    assert!(!noisy.stdout.is_empty());
+
+    args.push("--quiet".into());
+    let quiet = run(&args);
+    assert_eq!(code(&quiet), 2, "{}", stderr(&quiet));
+    assert!(quiet.stderr.is_empty(), "{}", stderr(&quiet));
+    assert!(quiet.stdout.is_empty());
+}
+
+#[test]
 fn the_audience_flag_changes_the_verdict_of_a_receipt_bound_to_a_holder_key() {
     let bound = vectors().join("TV-P/P-011");
     let audience = vectors().join("TV-P/P-012");
