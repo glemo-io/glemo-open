@@ -583,7 +583,7 @@ fn steps_8_to_14_report_skipped_without_inputs() {
     );
     let info = report.status.as_ref().expect("status info");
     assert_eq!(info.as_of, None);
-    assert_eq!(info.idx, 184_234);
+    assert_eq!(info.idx, Some(184_234));
     assert_eq!(info.uri, "https://status.glemo.io/receipts/2026-11/07");
     assert_eq!(info.state.as_str(), "unknown");
     let transparency = report.transparency.as_ref().expect("transparency info");
@@ -771,7 +771,6 @@ fn an_input_of_a_step_this_version_does_not_perform_is_never_ignored_into_valid(
     let attestation: &[u8] = &[0xD2, 0x84];
     let attestations = [attestation];
     for (id, fill) in [
-        ("status", 2),
         ("inclusion", 3),
         ("inclusion", 4),
         ("attestations", 5),
@@ -780,7 +779,6 @@ fn an_input_of_a_step_this_version_does_not_perform_is_never_ignored_into_valid(
     ] {
         let mut inputs = Inputs::new(&bundle_case.bundle);
         match fill {
-            2 => inputs.status_list_token = Some(b"token"),
             3 => inputs.checkpoint = Some(b"checkpoint"),
             4 => inputs.inclusion_receipt = Some(b"inclusion"),
             5 => inputs.attestations = &attestations,

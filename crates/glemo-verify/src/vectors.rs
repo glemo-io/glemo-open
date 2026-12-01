@@ -11,10 +11,14 @@ use glemo_formats::{base64url, jcs};
 use glemo_verify_core::VerifyOptions;
 use glemo_verify_core::trust::TrustBundle;
 
+/// The results a vector of the manifest can expect.
+const RESULTS: [&str; 4] = ["valid", "invalid", "indeterminate", "trust_error"];
+
 /// A vector the manifest lists: its name, and the exit code it expects when it has one.
 struct Listed {
     name: String,
     exit_code: Option<u64>,
+    result: String,
 }
 
 /// The vectors of `MANIFEST.json` that have a directory, and the names of the deferred ones.
@@ -33,9 +37,17 @@ fn listed(manifest: &[u8]) -> Result<Vec<Listed>, Failure> {
         if member(entry, "deferred").is_some() {
             continue;
         }
+        let result = match member(entry, "result") {
+            Some(Value::String(result)) if RESULTS.contains(&result.as_str()) => result.clone(),
+            Some(Value::String(result)) => {
+                return Err(invalid(&format!("{id} lists the unknown result {result}")));
+            }
+            _ => return Err(invalid(&format!("{id} lists no result"))),
+        };
         listed.push(Listed {
             name: format!("TV-{id}"),
             exit_code: number(entry, "exit_code"),
+            result,
         });
     }
     Ok(listed)
@@ -151,6 +163,8 @@ fn check(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
                     "pin",
                     "options.json",
                     "prev.json",
+                    "status-list.json",
+                    "status-list.jwt",
                 ],
                 &["report.json", "exit_code"],
             )?;
@@ -383,6 +397,8 @@ fn receipt(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
             "require_inclusion",
             "require_witnessed",
             "require_status",
+            "status_max_age",
+            "accept_suspended",
             "i_am_audience",
             "expected_aud",
             "expected_nonce",
@@ -398,6 +414,8 @@ fn receipt(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
     verify_options.require_inclusion = options.flag("require_inclusion")?;
     verify_options.require_witnessed = options.flag("require_witnessed")?;
     verify_options.require_status = options.flag("require_status")?;
+    verify_options.status_max_age = options.number("status_max_age")?;
+    verify_options.accept_suspended = options.flag("accept_suspended")?;
     verify_options.i_am_audience = options.flag("i_am_audience")?;
     verify_options.expected_aud = options.text("expected_aud")?;
     verify_options.expected_nonce = options.text("expected_nonce")?;
@@ -406,6 +424,11 @@ fn receipt(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
         .map_err(|error| format!("the trust bundle is not accepted: {error}"))?;
     let extras = Extras {
         prev: vector.files.get("input/prev.json").cloned(),
+        status_list: vector
+            .files
+            .get("input/status-list.json")
+            .or_else(|| vector.files.get("input/status-list.jwt"))
+            .cloned(),
         ..Extras::default()
     };
     let report = receipt::verify(
@@ -422,6 +445,15 @@ fn receipt(vector: &Vector, listed: Option<&Listed>) -> Result<(), String> {
             "the report differs from expected/report.json at byte {}",
             first_difference(actual.as_bytes(), expected)
         ));
+    }
+    if let Some(listed) = listed {
+        let result = report.result.as_str();
+        if result != listed.result {
+            return Err(format!(
+                "the result is {result}, the manifest says {}",
+                listed.result
+            ));
+        }
     }
     if let Some(expected_exit) = expected_exit {
         if report.exit_code().to_string() != expected_exit {

@@ -664,6 +664,7 @@ fn the_key_that_signs_checkpoints_may_also_sign_status_lists() {
     );
     let mut second_issuer = payload()["status_list_issuers"][0].clone();
     second_issuer["iss"] = "https://status2.glemo.io".into();
+    second_issuer["uri_prefix"] = "https://status2.glemo.io/receipts/".into();
     second_issuer["keys"] = json!([key(5)]);
     let mut issuers = payload()["status_list_issuers"].clone();
     issuers.as_array_mut().expect("a value").push(second_issuer);
@@ -1265,4 +1266,430 @@ fn only_a_known_name_has_a_value() {
     let bundle = parse(&later).expect("an algorithm of a later minor");
     assert_eq!(bundle.issuers[0].keys[0].alg.known(), None);
     assert_eq!(bundle.issuers[0].keys[1].alg.known(), Some(&Alg::Es256));
+}
+
+fn status_entry(n: usize, iss: &str, prefix: &str) -> Value {
+    json!({"iss": iss, "uri_prefix": prefix, "keys": [key(n)]})
+}
+
+fn with_status_issuers(entries: &[(&str, &str)]) -> Value {
+    let mut value = payload();
+    value["status_list_issuers"] = Value::Array(
+        entries
+            .iter()
+            .enumerate()
+            .map(|(index, (iss, prefix))| status_entry(40 + index, iss, prefix))
+            .collect(),
+    );
+    value
+}
+
+#[test]
+fn a_status_list_prefix_ends_in_a_slash_and_has_no_query_or_fragment() {
+    for prefix in [
+        "https://status.glemo.io",
+        "https://status.glemo.io/receipts",
+        "https://status.glemo.io/rec",
+        "https://status.glemo",
+        "https://status.glemo.io/receipts/2026-11/0",
+        "https://status.glemo.io/r/?",
+        "https://status.glemo.io/r/?x=1/",
+        "https://status.glemo.io/r/#",
+        "https://status.glemo.io/r/#a/",
+        "https://status.glemo.io/r?x=/",
+        "https://",
+        "https:///",
+        "https:///receipts/",
+        "https://?/",
+    ] {
+        assert_eq!(
+            rejection(&with(
+                payload(),
+                "/status_list_issuers/0/uri_prefix",
+                prefix.into()
+            )),
+            schema("/status_list_issuers/0/uri_prefix"),
+            "{prefix}"
+        );
+    }
+    for prefix in [
+        "https://status.glemo.io/",
+        "https://status.glemo.io/receipts/",
+        "https://status.glemo.io:8443/a/b/",
+    ] {
+        let bundle = parse(&with(
+            payload(),
+            "/status_list_issuers/0/uri_prefix",
+            prefix.into(),
+        ))
+        .expect("a prefix that ends in a slash");
+        assert_eq!(bundle.status_list_issuers[0].uri_prefix, prefix);
+    }
+}
+
+#[test]
+fn no_status_list_prefix_is_a_prefix_of_or_equal_to_another() {
+    let a = (
+        "https://status-a.glemo.io",
+        "https://status.glemo.io/receipts/",
+    );
+    let equal = (
+        "https://status-b.glemo.io",
+        "https://status.glemo.io/receipts/",
+    );
+    let wider = ("https://status-b.glemo.io", "https://status.glemo.io/");
+    let deeper = (
+        "https://status-b.glemo.io",
+        "https://status.glemo.io/receipts/2026-11/",
+    );
+    for (entries, at) in [
+        (vec![a, equal], 1),
+        (vec![a, wider], 1),
+        (vec![wider, a], 1),
+        (vec![a, deeper], 1),
+        (vec![deeper, a], 1),
+    ] {
+        assert_eq!(
+            rejection(&with_status_issuers(&entries)),
+            schema(&format!("/status_list_issuers/{at}/uri_prefix")),
+            "{entries:?}"
+        );
+    }
+    let apart = (
+        "https://status-c.glemo.io",
+        "https://elsewhere.example/lists/",
+    );
+    assert_eq!(
+        rejection(&with_status_issuers(&[a, apart, wider])),
+        schema("/status_list_issuers/2/uri_prefix")
+    );
+    assert_eq!(
+        rejection(&with_status_issuers(&[deeper, apart, a])),
+        schema("/status_list_issuers/2/uri_prefix")
+    );
+    let error = parse(&with_status_issuers(&[a, equal])).expect_err("an overlap");
+    assert!(
+        error.detail.contains("another status_list_issuers entry"),
+        "{error}"
+    );
+}
+
+#[test]
+fn disjoint_status_list_prefixes_are_accepted() {
+    let pairs: [[(&str, &str); 2]; 3] = [
+        [
+            ("https://status-a.glemo.io", "https://status.glemo.io/a/"),
+            ("https://status-b.glemo.io", "https://status.glemo.io/b/"),
+        ],
+        [
+            ("https://status-a.glemo.io", "https://status.glemo.io/a/"),
+            ("https://status-b.glemo.io", "https://status.glemo.io/ab/"),
+        ],
+        [
+            (
+                "https://status-a.glemo.io",
+                "https://status.glemo.io/receipts/",
+            ),
+            (
+                "https://status-b.glemo.io",
+                "https://status.glemo.com/receipts/",
+            ),
+        ],
+    ];
+    for pair in pairs {
+        let bundle = parse(&with_status_issuers(&pair)).expect("disjoint prefixes");
+        assert_eq!(bundle.status_list_issuers.len(), 2, "{pair:?}");
+    }
+}
+
+fn prefix_rejection(prefix: &str) -> Option<BundleError> {
+    parse(&with(
+        payload(),
+        "/status_list_issuers/0/uri_prefix",
+        prefix.into(),
+    ))
+    .err()
+}
+
+#[test]
+fn a_status_list_prefix_has_one_spelling() {
+    for (prefix, detail) in [
+        (
+            "https://status.glemo.io/%72eceipts/",
+            "percent-encoded octet",
+        ),
+        (
+            "https://status.glemo.io/receipts%2F",
+            "percent-encoded octet",
+        ),
+        ("https://status.glemo.io/a%2Fb/", "percent-encoded octet"),
+        (
+            "https://status.glemo.io//receipts/",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io/receipts//",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io//",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io/./receipts/",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io/receipts/./",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io/../receipts/",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        (
+            "https://status.glemo.io/receipts/../",
+            "empty, \".\" or \"..\" path segment",
+        ),
+        ("https://status.glemo.io:443/receipts/", "port"),
+        ("https://status.glemo.io:00443/receipts/", "port"),
+        ("https://status.glemo.io:0443/receipts/", "port"),
+        ("https://status.glemo.io:08443/receipts/", "port"),
+        ("https://status.glemo.io:0/receipts/", "https URI"),
+        ("https://status.glemo.io:65536/receipts/", "https URI"),
+        ("https://status.glemo.io:/receipts/", "https URI"),
+        ("https://Status.glemo.io/receipts/", "https URI"),
+        ("HTTPS://status.glemo.io/receipts/", "https URI"),
+        ("https://status.glemo.io./receipts/", "https URI"),
+        ("https://user@status.glemo.io/receipts/", "https URI"),
+        ("https:///receipts/", "https URI"),
+    ] {
+        let error = prefix_rejection(prefix).unwrap_or_else(|| panic!("{prefix} is accepted"));
+        assert_eq!(error.code, Code::Schema, "{prefix}");
+        assert_eq!(error.path, "/status_list_issuers/0/uri_prefix", "{prefix}");
+        assert!(error.detail.contains(detail), "{prefix}: {error}");
+    }
+    for prefix in [
+        "https://status.glemo.io/",
+        "https://status.glemo.io/receipts/",
+        "https://host/a/b/",
+        "https://status.glemo.io:8443/a/",
+        "https://status.glemo.io:1/a/",
+        "https://status.glemo.io:65535/a/",
+        "https://status.glemo.io:444/a/",
+        "https://s-1.h2-3.example/a-b/c_d/e.f/",
+        "https://status.glemo.io/a./b../...x/",
+    ] {
+        assert!(prefix_rejection(prefix).is_none(), "{prefix}");
+    }
+}
+
+fn segment() -> impl Strategy<Value = String> {
+    "[a-z0-9][a-z0-9-]{0,5}".prop_map(String::from)
+}
+
+proptest! {
+    #[test]
+    fn no_accepted_prefix_has_a_second_accepted_spelling(
+        host in "[a-z][a-z0-9]{0,8}(-[a-z0-9]{1,3})?\\.example",
+        port in prop::option::of(prop::sample::select(vec!["1", "80", "444", "8443", "65535"])),
+        segments in prop::collection::vec(segment(), 1..4),
+    ) {
+        let authority = port.map_or(host.clone(), |port| format!("{host}:{port}"));
+        let path = format!("/{}/", segments.join("/"));
+        let canonical = format!("https://{authority}{path}");
+        prop_assert!(prefix_rejection(&canonical).is_none(), "{canonical}");
+        let first = &segments[0];
+        let mut spellings = vec![
+            format!("https://{authority}/.{path}"),
+            format!("https://{authority}/{first}/../{}/", segments.join("/")),
+            format!("https://{authority}/{path}"),
+            format!("https://{authority}{path}/"),
+            format!(
+                "https://{authority}/%{:02x}{}/",
+                first.as_bytes()[0],
+                &segments.join("/")[1..]
+            ),
+        ];
+        spellings.push(format!("https://{host}:443{path}"));
+        spellings.push(format!("https://{host}:00443{path}"));
+        if let Some(port) = port {
+            spellings.push(format!("https://{host}:0{port}{path}"));
+        }
+        for spelling in spellings {
+            prop_assert!(prefix_rejection(&spelling).is_some(), "{spelling} is a spelling of {canonical}");
+        }
+    }
+}
+
+const ADDRESS: &str = "must name a host by a DNS name, not by an address";
+
+const LOOPBACK_SPELLINGS: [&str; 5] = [
+    "https://127.0.0.1/r/",
+    "https://2130706433/r/",
+    "https://127.1/r/",
+    "https://0x7f000001/r/",
+    "https://0177.0.0.1/r/",
+];
+
+fn assert_address_rejection(error: Option<BundleError>, prefix: &str) {
+    let error = error.unwrap_or_else(|| panic!("{prefix} is accepted"));
+    assert_eq!(error.code, Code::Schema, "{prefix}");
+    assert_eq!(error.path, "/status_list_issuers/0/uri_prefix", "{prefix}");
+    assert_eq!(error.detail, ADDRESS, "{prefix}");
+}
+
+#[test]
+fn a_status_list_prefix_names_its_host_by_a_dns_name() {
+    for prefix in LOOPBACK_SPELLINGS.into_iter().chain([
+        "https://10.0.0.1:8443/r/",
+        "https://status.123/r/",
+        "https://status.glemo.0/r/",
+        "https://status.0x7f/r/",
+        "https://h.example.0x1/r/",
+        "https://status.glemo.9io/r/",
+        "https://1e/r/",
+    ]) {
+        assert_address_rejection(prefix_rejection(prefix), prefix);
+    }
+    for prefix in [
+        "https://1.example/r/",
+        "https://a1.example/r/",
+        "https://example.co1/r/",
+        "https://status.glemo.io/receipts/",
+        "https://127.0.0.1.example/r/",
+        "https://0x7f000001.example:8443/r/",
+        "https://x0/r/",
+    ] {
+        assert!(prefix_rejection(prefix).is_none(), "{prefix}");
+    }
+}
+
+#[test]
+fn one_bundle_cannot_list_five_spellings_of_one_address() {
+    let issuers: Vec<String> = (0..LOOPBACK_SPELLINGS.len())
+        .map(|n| format!("https://s{n}.example"))
+        .collect();
+    let entries: Vec<(&str, &str)> = issuers
+        .iter()
+        .map(String::as_str)
+        .zip(LOOPBACK_SPELLINGS)
+        .collect();
+    let error = parse(&with_status_issuers(&entries)).err();
+    assert_address_rejection(error, "five spellings of 127.0.0.1");
+}
+
+#[test]
+fn the_address_rule_applies_to_uri_prefix_only() {
+    let bundle = parse(&with_status_issuers(&[(
+        "https://127.0.0.1",
+        "https://status.glemo.io/receipts/",
+    )]))
+    .expect("an issuer URL that is an address");
+    assert_eq!(bundle.status_list_issuers[0].iss, "https://127.0.0.1");
+}
+
+fn host_label() -> impl Strategy<Value = String> {
+    "[a-z0-9]([a-z0-9-]{0,4}[a-z0-9])?".prop_map(String::from)
+}
+
+proptest! {
+    #[test]
+    fn an_accepted_prefix_never_has_a_last_host_label_that_begins_with_a_digit(
+        labels in prop::collection::vec(host_label(), 1..4),
+        port in prop::option::of(prop::sample::select(vec!["1", "8443"])),
+    ) {
+        let host = labels.join(".");
+        let authority = port.map_or(host.clone(), |port| format!("{host}:{port}"));
+        let prefix = format!("https://{authority}/r/");
+        let address = labels
+            .last()
+            .and_then(|label| label.bytes().next())
+            .is_some_and(|first| first.is_ascii_digit());
+        match prefix_rejection(&prefix) {
+            None => prop_assert!(!address, "{prefix} is accepted"),
+            Some(error) => {
+                prop_assert!(address, "{prefix}: {error}");
+                prop_assert_eq!(error.detail, ADDRESS, "{}", prefix);
+            }
+        }
+    }
+
+    #[test]
+    fn no_spelling_of_an_ipv4_address_is_an_accepted_prefix(address in any::<u32>()) {
+        let [a, b, c, d] = address.to_be_bytes();
+        for host in [
+            format!("{a}.{b}.{c}.{d}"),
+            format!("{address}"),
+            format!("0x{address:x}"),
+            format!("0{address:o}"),
+            format!("{a}.{}", address & 0x00ff_ffff),
+            format!("{a}.{b}.{}", address & 0xffff),
+            format!("0x{a:x}.0x{b:x}.0x{c:x}.0x{d:x}"),
+            format!("0{a:o}.0{b:o}.0{c:o}.0{d:o}"),
+        ] {
+            let prefix = format!("https://{host}/r/");
+            let error = prefix_rejection(&prefix);
+            prop_assert!(error.is_some(), "{prefix} is accepted");
+            prop_assert_eq!(error.map(|error| error.detail), Some(ADDRESS), "{}", prefix);
+        }
+    }
+}
+
+fn many_status_issuers(count: usize, extra: Option<(usize, &str)>) -> Value {
+    let mut value = payload();
+    let mut entries: Vec<Value> = (0..count)
+        .map(|n| {
+            json!({
+                "iss": format!("https://s{n}.glemo.io"),
+                "uri_prefix": format!("https://s{n}.glemo.io/receipts/"),
+                "keys": []
+            })
+        })
+        .collect();
+    if let Some((index, prefix)) = extra {
+        entries[index]["uri_prefix"] = prefix.into();
+    }
+    value["status_list_issuers"] = Value::Array(entries);
+    value
+}
+
+#[test]
+fn thousands_of_status_list_prefixes_are_checked_for_overlap() {
+    let bundle = parse(&many_status_issuers(3000, None)).expect("3000 disjoint prefixes");
+    assert_eq!(bundle.status_list_issuers.len(), 3000);
+    for (index, prefix, at) in [
+        (2999, "https://s5.glemo.io/", 2999),
+        (1500, "https://s5.glemo.io/receipts/2026/", 1500),
+        (7, "https://s2999.glemo.io/receipts/", 2999),
+        (2, "https://s2999.glemo.io/", 2999),
+        (2998, "https://s0.glemo.io/receipts/", 2998),
+    ] {
+        assert_eq!(
+            rejection(&many_status_issuers(3000, Some((index, prefix)))),
+            schema(&format!("/status_list_issuers/{at}/uri_prefix")),
+            "{index} {prefix}"
+        );
+    }
+}
+
+#[test]
+fn the_overlap_is_reported_at_the_lowest_later_entry_of_the_overlapping_pairs_found() {
+    let a = ("https://a.example", "https://status.glemo.io/a/");
+    let b = ("https://b.example", "https://status.glemo.io/b/");
+    let under_a = ("https://c.example", "https://status.glemo.io/a/x/");
+    let also_under_a = ("https://d.example", "https://status.glemo.io/a/y/");
+    for (entries, at) in [
+        (vec![a, b, under_a], 2),
+        (vec![under_a, b, a], 2),
+        (vec![a, under_a, b], 1),
+        (vec![b, a, under_a, also_under_a], 2),
+        (vec![also_under_a, b, under_a, a], 3),
+    ] {
+        assert_eq!(
+            rejection(&with_status_issuers(&entries)),
+            schema(&format!("/status_list_issuers/{at}/uri_prefix")),
+            "{entries:?}"
+        );
+    }
 }

@@ -5,7 +5,8 @@
 //! the JWK handling that resolves the key of a signature (section 3.2, steps 5 and 6). [`trust`] holds the trust bundle
 //! that those keys come from (section 3.3.2): how the first bundle is accepted against a pin and how each later one
 //! chains from the one held. [`key_binding`] holds the digest and the time rules of the key-binding JWT of a
-//! presentation (section 3.4).
+//! presentation (section 3.4). [`verify_status_list_token`] checks a status list token and reads the state of a receipt
+//! in it (sections 3.7 and 5.5), as of the date of the list.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -20,6 +21,7 @@ mod options;
 mod receipt;
 mod report;
 pub mod sig;
+mod status;
 pub mod trust;
 
 pub use options::{AgentIdentity, Disclosure, Inputs, SmtProof, VerifyOptions};
@@ -27,6 +29,7 @@ pub use receipt::verify_receipt;
 pub use report::{
     AssertedBy, Check, CheckStatus, Report, Result3, StatusInfo, StatusState, TransparencyInfo,
 };
+pub use status::verify_status_list_token;
 
 /// Entry points that only exist in builds made by `cargo fuzz`, which sets `--cfg fuzzing`, so that the fuzz targets
 /// reach code that has no public entry point of its own. They are not part of the API.

@@ -134,6 +134,7 @@ jobs:
           - trust_bundle
           - disclosures
           - kb_jwt
+          - status_list
           - verify_receipt
     env:
       FUZZ_TOOLCHAIN: nightly-2026-11-28

@@ -623,3 +623,368 @@ fn r_020_is_the_authorization_fixture_without_its_mandate() {
         .expect("a mandate");
     assert_eq!(claims("R-020"), fixture);
 }
+
+/// One way in which a verifier written elsewhere can be wrong in step 10, which the walk below can be told to have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Defect {
+    SkipsEs256,
+    SkipsMlDsa65,
+    TakesAnyKeyOfTheBundle,
+    TakesAKeyFromAnyStatusEntry,
+    IgnoresTheKeyWindow,
+    SelectsTheKeyByAlgorithm,
+    IgnoresRevokedAt,
+    AcceptSuspendedAcceptsEverything,
+    AcceptsAPolicyInACompactToken,
+    IgnoresStatusMaxAge,
+    TakesAnExpiredListForNoInformation,
+    ReadsAnIndexBeyondTheListAsValid,
+    ReadsAListOlderThanTheReceipt,
+    IgnoresHistoricalMode,
+    AcceptsAListFromTheFuture,
+}
+
+/// A key found in the JSON of the trust bundle.
+struct FoundKey {
+    alg: String,
+    nbf: u64,
+    exp: u64,
+    revoked_at: Option<u64>,
+    key: glemo_verify_core::sig::PublicKey,
+}
+
+/// The key that a verifier reading the JSON of the bundle itself takes for a signature `kid` of algorithm `alg` of a
+/// list `sub`: in the `status_list_issuers` entry whose `uri_prefix` starts `sub`, the key whose `kid` it is.
+fn find_status_key(
+    bundle: &Value,
+    sub: &str,
+    kid: &str,
+    alg: &str,
+    defect: Option<Defect>,
+) -> Option<FoundKey> {
+    let status = bundle["status_list_issuers"].as_array().expect("entries");
+    let mut holders: Vec<&Value> = status
+        .iter()
+        .filter(|entry| {
+            defect == Some(Defect::TakesAKeyFromAnyStatusEntry)
+                || defect == Some(Defect::TakesAnyKeyOfTheBundle)
+                || sub.starts_with(entry["uri_prefix"].as_str().expect("a prefix"))
+        })
+        .collect();
+    if defect == Some(Defect::TakesAnyKeyOfTheBundle) {
+        for section in ["issuers", "logs", "deciders"] {
+            holders.extend(bundle[section].as_array().expect("entries"));
+        }
+    }
+    let key = holders
+        .into_iter()
+        .flat_map(|entry| entry["keys"].as_array().expect("keys"))
+        .find(|key| {
+            if defect == Some(Defect::SelectsTheKeyByAlgorithm) {
+                key["alg"] == alg
+            } else {
+                key["kid"] == kid
+            }
+        })?;
+    let jwk = json::parse(&serde_json::to_vec(&key["jwk"]).expect("JSON")).ok()?;
+    Some(FoundKey {
+        alg: key["alg"].as_str()?.to_owned(),
+        nbf: key["nbf"].as_u64()?,
+        exp: key["exp"].as_u64()?,
+        revoked_at: key["revoked_at"].as_u64(),
+        key: glemo_verify_core::sig::PublicKey::from_jwk(&jwk).ok()?,
+    })
+}
+
+/// What the walk finds: the fatal codes, the warnings, and whether no state was read.
+type Outcome = (Vec<String>, BTreeSet<String>, bool);
+
+/// Step 10 walked with the status list parser, its own key lookup over the JSON of the bundle and the signature
+/// backends, collecting every fatal check, with `defect` as the one thing the walker gets wrong; `unknown` is set when
+/// no state is read.
+fn status_run(id: &str) -> (Run, bool) {
+    let (run, unknown) = status_walk(id, None);
+    (run, unknown)
+}
+
+#[allow(clippy::too_many_lines)]
+fn status_walk(id: &str, defect: Option<Defect>) -> (Run, bool) {
+    use glemo_formats::status_list::{StatusListToken, TokenForm};
+    let mut run = Run::default();
+    let path = |name: &str| {
+        generated()
+            .files()
+            .get(&format!("TV-S/{id}/input/{name}"))
+            .map(Vec::as_slice)
+    };
+    let options: Value =
+        serde_json::from_slice(path("options.json").expect("options")).expect("JSON");
+    let now = options["now"].as_u64().expect("now");
+    let skew = options["max_skew"].as_u64().expect("max_skew");
+    let accept_suspended = options["accept_suspended"].as_bool().unwrap_or(false);
+    let historical = options["historical"].as_bool().unwrap_or(false)
+        && defect != Some(Defect::IgnoresHistoricalMode);
+    let max_age = options["status_max_age"].as_u64();
+    let pin: [u8; 32] = decode(std::str::from_utf8(path("pin").expect("a pin")).expect("text"))
+        .try_into()
+        .expect("a 32-byte pin");
+    let _accepted = TrustBundle::from_anchor(path("trust.json").expect("a bundle"), &pin)
+        .unwrap_or_else(|error| panic!("{id}: the trust bundle is accepted: {error}"));
+    let bundle_json: Value = {
+        let object: Value =
+            serde_json::from_slice(path("trust.json").expect("a bundle")).expect("JSON");
+        serde_json::from_slice(&decode(object["payload"].as_str().expect("a payload")))
+            .expect("the claims of the bundle")
+    };
+    let receipt: Value =
+        serde_json::from_slice(path("receipt.json").expect("a receipt")).expect("JSON");
+    let claims: Value =
+        serde_json::from_slice(&decode(receipt["payload"].as_str().expect("a payload")))
+            .expect("claims");
+    let uri = claims["status"]["status_list"]["uri"]
+        .as_str()
+        .expect("a uri");
+    let idx = claims["status"]["status_list"]["idx"]
+        .as_u64()
+        .expect("an idx");
+    let receipt_iat = claims["iat"].as_u64().expect("an iat");
+    let bytes = path("status-list.json")
+        .or_else(|| path("status-list.jwt"))
+        .expect("a status list token");
+
+    let mut signing_input: Option<Vec<u8>> = None;
+    let token = match StatusListToken::parse(bytes) {
+        Ok(token) => token,
+        Err(_)
+            if defect == Some(Defect::AcceptsAPolicyInACompactToken)
+                && bytes.first() != Some(&b'{') =>
+        {
+            let text = std::str::from_utf8(bytes).expect("text");
+            let parts: Vec<&str> = text.split('.').collect();
+            let mut payload: Value = serde_json::from_slice(&decode(parts[1])).expect("claims");
+            payload
+                .as_object_mut()
+                .expect("an object")
+                .remove("sig_policy");
+            let rewritten = format!(
+                "{}.{}.{}",
+                parts[0],
+                encode(&serde_json::to_vec(&payload).expect("JSON")),
+                parts[2]
+            );
+            signing_input = Some(format!("{}.{}", parts[0], parts[1]).into_bytes());
+            let Ok(token) = StatusListToken::parse(rewritten.as_bytes()) else {
+                run.fail("E_STATUS_TOKEN");
+                return (run, false);
+            };
+            token
+        }
+        Err(_) => {
+            run.fail("E_STATUS_TOKEN");
+            return (run, false);
+        }
+    };
+    if token.sub() != uri {
+        run.fail("E_STATUS_TOKEN");
+        return (run, false);
+    }
+    for signature in token.signatures() {
+        let name = signature.alg().as_str();
+        if (defect == Some(Defect::SkipsEs256) && name == "ES256")
+            || (defect == Some(Defect::SkipsMlDsa65) && name == "ML-DSA-65")
+        {
+            continue;
+        }
+        let input = signing_input
+            .as_deref()
+            .unwrap_or_else(|| signature.signing_input());
+        let verified = find_status_key(&bundle_json, token.sub(), signature.kid(), name, defect)
+            .filter(|found| {
+                found.alg == name
+                    && (found.revoked_at.is_none() || defect == Some(Defect::IgnoresRevokedAt))
+                    && (defect == Some(Defect::IgnoresTheKeyWindow)
+                        || (token.iat() >= found.nbf && token.iat() <= found.exp))
+            })
+            .zip(backend(name))
+            .is_some_and(|(found, backend)| {
+                backend
+                    .verify(&found.key, input, signature.signature())
+                    .is_ok()
+            });
+        if !verified {
+            run.fail("E_STATUS_TOKEN");
+            return (run, false);
+        }
+    }
+    if token.iat() > now + skew && defect != Some(Defect::AcceptsAListFromTheFuture) {
+        run.fail("E_STATUS_TOKEN");
+        return (run, false);
+    }
+    let Ok(list) = token.inflate() else {
+        run.fail("E_STATUS_TOKEN");
+        return (run, false);
+    };
+    let entry = match list.get(idx) {
+        Some(entry) => entry,
+        None if defect == Some(Defect::ReadsAnIndexBeyondTheListAsValid) => 0,
+        None => {
+            run.fail("E_STATUS_TOKEN");
+            return (run, false);
+        }
+    };
+    if token.form() == TokenForm::Compact {
+        run.warn("W_STATUS_CLASSICAL_ONLY");
+    }
+    let limit = if defect == Some(Defect::IgnoresStatusMaxAge) {
+        token.ttl()
+    } else {
+        max_age.or(token.ttl())
+    };
+    let expired = now > token.exp() + skew;
+    if limit.is_some_and(|limit| now.saturating_sub(token.iat()) > limit) || expired {
+        run.warn("W_STATUS_STALE");
+    }
+    if token.iat() + skew < receipt_iat && defect != Some(Defect::ReadsAListOlderThanTheReceipt) {
+        return (run, true);
+    }
+    let terminal = entry == 1 || entry == 3;
+    if expired
+        && !historical
+        && (!terminal || defect == Some(Defect::TakesAnExpiredListForNoInformation))
+    {
+        return (run, true);
+    }
+    match entry {
+        1 | 3 if defect == Some(Defect::AcceptSuspendedAcceptsEverything) && accept_suspended => {
+            run.warn("W_STATUS_SUSPENDED");
+        }
+        1 => run.fail("E_STATUS_INVALID"),
+        2 if accept_suspended => run.warn("W_STATUS_SUSPENDED"),
+        2 => run.fail("E_STATUS_SUSPENDED"),
+        3 => run.fail("E_STATUS_CONSUMED"),
+        _ => {}
+    }
+    (run, false)
+}
+
+/// What the manifest and the frozen report of `id` say a verifier must find.
+fn status_expected(id: &str) -> Outcome {
+    let entry = manifest()["vectors"]
+        .as_array()
+        .expect("vectors")
+        .iter()
+        .find(|entry| entry["suite"] == "TV-S" && entry["id"] == id)
+        .expect("a listed vector")
+        .clone();
+    let fatal: Vec<String> = entry["code"]
+        .as_str()
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    let warnings = entry["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .map(|code| code.as_str().expect("a code").to_owned())
+        .collect();
+    let frozen: Value =
+        serde_json::from_slice(&generated().files()[&format!("TV-S/{id}/expected/report.json")])
+            .expect("JSON");
+    (fatal, warnings, frozen["status"]["state"] == "unknown")
+}
+
+fn status_outcome(id: &str, defect: Option<Defect>) -> Outcome {
+    let (run, unknown) = status_walk(id, defect);
+    (run.fatal, run.warnings, unknown)
+}
+
+#[test]
+fn a_verifier_with_one_defect_fails_a_vector_of_the_corpus_that_the_readme_names() {
+    let ids: Vec<String> = (1..=26).map(|n| format!("S-{n:03}")).collect();
+    for id in &ids {
+        assert_eq!(
+            status_outcome(id, None),
+            status_expected(id),
+            "{id}: the walk without a defect"
+        );
+    }
+    for (defect, caught_by) in [
+        (Defect::SkipsEs256, vec!["S-011", "S-014", "S-025", "S-026"]),
+        (Defect::SkipsMlDsa65, vec!["S-012"]),
+        (Defect::TakesAnyKeyOfTheBundle, vec!["S-013", "S-024"]),
+        (Defect::TakesAKeyFromAnyStatusEntry, vec!["S-024"]),
+        (Defect::IgnoresTheKeyWindow, vec!["S-025"]),
+        (Defect::SelectsTheKeyByAlgorithm, vec!["S-026"]),
+        (Defect::IgnoresRevokedAt, vec!["S-014"]),
+        (
+            Defect::AcceptSuspendedAcceptsEverything,
+            vec!["S-015", "S-016"],
+        ),
+        (Defect::AcceptsAPolicyInACompactToken, vec!["S-017"]),
+        (Defect::IgnoresStatusMaxAge, vec!["S-018"]),
+        (Defect::TakesAnExpiredListForNoInformation, vec!["S-019"]),
+        (Defect::ReadsAnIndexBeyondTheListAsValid, vec!["S-020"]),
+        (Defect::ReadsAListOlderThanTheReceipt, vec!["S-021"]),
+        (Defect::IgnoresHistoricalMode, vec!["S-022"]),
+        (Defect::AcceptsAListFromTheFuture, vec!["S-023"]),
+    ] {
+        let failing: Vec<&str> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| status_outcome(id, Some(defect)) != status_expected(id))
+            .collect();
+        assert_eq!(failing, caught_by, "{defect:?} fails exactly these vectors");
+    }
+}
+
+#[test]
+fn every_status_vector_fails_exactly_the_check_it_names_in_the_libraries() {
+    let mut checked = 0;
+    for entry in manifest()["vectors"].as_array().expect("vectors") {
+        if entry["suite"] != "TV-S" {
+            continue;
+        }
+        let id = entry["id"].as_str().expect("an id");
+        let (found, unknown) = status_run(id);
+        match entry["code"].as_str() {
+            Some(code) => assert_eq!(found.fatal, vec![code.to_owned()], "{id}"),
+            None => assert!(found.fatal.is_empty(), "{id}: {:?}", found.fatal),
+        }
+        let expected: BTreeSet<String> = entry["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .map(|code| code.as_str().expect("a code").to_owned())
+            .collect();
+        assert_eq!(found.warnings, expected, "{id}: the warnings");
+        let required = file_of(id, "options.json")["require_status"] == true;
+        let result = if !found.fatal.is_empty() {
+            "invalid"
+        } else if unknown && required {
+            "indeterminate"
+        } else {
+            "valid"
+        };
+        assert_eq!(entry["result"], result, "{id}");
+        checked += 1;
+    }
+    assert_eq!(checked, 26);
+}
+
+fn file_of(id: &str, name: &str) -> Value {
+    serde_json::from_slice(&generated().files()[&format!("TV-S/{id}/input/{name}")]).expect("JSON")
+}
+
+#[test]
+fn every_status_vector_passes_steps_1_to_7_in_the_libraries_and_is_read_by_them() {
+    for number in 1..=26 {
+        let id = format!("TV-S/S-{number:03}");
+        let found = run(&id);
+        assert!(found.fatal.is_empty(), "{id}: {:?}", found.fatal);
+        let receipt = file(&id, "receipt.json").expect("a receipt");
+        let envelope = Envelope::parse(receipt).unwrap_or_else(|error| panic!("{id}: {error}"));
+        let parsed = jcs::parse_canonical(envelope.payload())
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+        Claims::from_value(&parsed).unwrap_or_else(|findings| panic!("{id}: {findings:?}"));
+    }
+}

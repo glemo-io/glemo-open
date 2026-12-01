@@ -1,7 +1,7 @@
 //! The command line: arguments, their checks and the dispatch to the commands.
 
 use crate::output::{self, Failure, USAGE};
-use crate::{receipt, trust, vectors};
+use crate::{receipt, status, trust, vectors};
 use clap::{Args, Parser, Subcommand};
 use glemo_formats::{jcs, json};
 use std::ffi::OsString;
@@ -13,6 +13,15 @@ Exit codes:
   1   invalid (also: a conformance vector differs from its frozen output)
   2   indeterminate
   3   input error: a file cannot be read, is larger than 16 MiB or is not well-formed JSON
+  4   trust error: the trust bundle is not pinned, not accepted or expired
+  64  usage error";
+
+const STATUS_EXIT_CODES: &str = "\
+Exit codes:
+  0   valid
+  1   invalid (also: a file that is not a status list token, E_STATUS_TOKEN)
+  2   indeterminate
+  3   input error: a file cannot be read or is larger than 16 MiB, or a trust bundle that is not well-formed JSON
   4   trust error: the trust bundle is not pinned, not accepted or expired
   64  usage error";
 
@@ -47,6 +56,9 @@ struct Cli {
 enum Command {
     /// Verify a receipt against a trust bundle
     Receipt(Box<ReceiptArgs>),
+    /// Check a status list token and read the state of one entry in it, as of the date of the list
+    #[command(after_help = STATUS_EXIT_CODES)]
+    Status(Box<StatusArgs>),
     /// Print the RFC 8785 canonical form of a JSON file
     Jcs(JcsArgs),
     /// Show or update a trust bundle
@@ -75,7 +87,7 @@ pub(crate) struct ReceiptArgs {
     /// The clock skew in seconds that the time checks tolerate
     #[arg(long, value_name = "SECONDS", default_value_t = 300)]
     pub(crate) skew: u32,
-    /// Historical mode: an expired receipt or bundle is a warning
+    /// Historical mode: an expired receipt, bundle or status list is a warning
     #[arg(long)]
     pub(crate) historical: bool,
     /// Treat a key revoked after iat as fatal
@@ -87,9 +99,17 @@ pub(crate) struct ReceiptArgs {
     /// Require a witnessed checkpoint, or the result is indeterminate
     #[arg(long)]
     pub(crate) require_witnessed: bool,
-    /// Require a status list, or the result is indeterminate
+    /// Require a status list that gives the state of the receipt, or the result is indeterminate
     #[arg(long)]
     pub(crate) require_status: bool,
+    /// Accept a receipt whose entry in the status list is SUSPENDED, with the warning W_STATUS_SUSPENDED; an entry that is
+    /// INVALID or CONSUMED still fails; needs --status-list
+    #[arg(long, requires = "status_list")]
+    pub(crate) accept_suspended: bool,
+    /// The age in seconds beyond which a status list is stale, in place of its own ttl; a stale list is still read, with
+    /// the warning W_STATUS_STALE; needs --status-list
+    #[arg(long, value_name = "SECONDS", requires = "status_list")]
+    pub(crate) status_max_age: Option<u64>,
     /// The verifier is the audience of the receipt, which excuses a missing key-binding JWT; one that is given is
     /// verified all the same
     #[arg(long)]
@@ -98,8 +118,8 @@ pub(crate) struct ReceiptArgs {
     #[arg(long)]
     pub(crate) quiet: bool,
     /// Exit 1 instead of 0 when a valid result carries any warning (a W_ code); other exit codes are unchanged. In this
-    /// version every valid result carries W_STATUS_UNKNOWN and W_INCLUSION_UNKNOWN, because status lists and log
-    /// inclusion are not verified yet, so with this flag a valid receipt exits 1
+    /// version every valid result carries W_INCLUSION_UNKNOWN, because log inclusion is not verified yet, and one
+    /// without a status list also carries W_STATUS_UNKNOWN, so with this flag a valid receipt exits 1
     #[arg(long)]
     pub(crate) warnings_as_errors: bool,
     /// The previous receipt that the receipt names in `prev`
@@ -125,7 +145,8 @@ pub(crate) struct ReceiptArgs {
     /// receipt; needs --aud
     #[arg(long, value_name = "NONCE", requires = "aud")]
     pub(crate) nonce: Option<String>,
-    /// A status list token (not verified in this version)
+    /// A status list token that covers the receipt, in the JWS General form of the profile or as the compact JWT of the
+    /// standard: step 10 verifies it and reads the state of the receipt as of the date of the list
     #[arg(long, value_name = "FILE")]
     pub(crate) status_list: Option<PathBuf>,
     /// A checkpoint of the log (not verified in this version)
@@ -153,6 +174,52 @@ pub(crate) struct ReceiptArgs {
     #[arg(long)]
     pub(crate) online: bool,
     /// The output format: json is the report, text is one line per check and the result
+    #[arg(long, value_name = "json|text", default_value = "json", value_parser = parse_format)]
+    pub(crate) format: Format,
+}
+
+/// Arguments of `glemo-verify status`.
+#[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct StatusArgs {
+    /// The status list token, in the JWS General form of the profile or as the compact JWT of the standard: a file that
+    /// cannot be read is an input error (exit 3), and one that is not a valid token is E_STATUS_TOKEN (exit 1)
+    pub(crate) list: PathBuf,
+    /// The index of the entry to read, whose state is reported as of the date of the list; without it only the token is
+    /// checked and no entry is read
+    #[arg(long, value_name = "INDEX")]
+    pub(crate) idx: Option<u64>,
+    /// The trust bundle, a JSON file: not well-formed JSON is an input error (exit 3), JSON that is not accepted as a
+    /// bundle is a trust error (exit 4)
+    #[arg(long, value_name = "BUNDLE")]
+    pub(crate) trust: PathBuf,
+    /// The unpadded base64url SHA-256 of the payload of the trust bundle; without it the bundle is not accepted
+    #[arg(long, value_name = "SHA256", value_parser = trust::parse_pin)]
+    pub(crate) trust_pin: Option<Pin>,
+    /// The time of the verification in Unix seconds; the system clock when absent
+    #[arg(long, value_name = "UNIX")]
+    pub(crate) now: Option<u64>,
+    /// The clock skew in seconds that the time checks tolerate
+    #[arg(long, value_name = "SECONDS", default_value_t = 300)]
+    pub(crate) skew: u32,
+    /// Historical mode: an expired trust bundle or status list is used, with a warning
+    #[arg(long)]
+    pub(crate) historical: bool,
+    /// The age in seconds beyond which the list is stale, in place of its own ttl; a stale list is still read, with the
+    /// warning W_STATUS_STALE
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) status_max_age: Option<u64>,
+    /// Accept an entry that reads SUSPENDED, with the warning W_STATUS_SUSPENDED; needs --idx
+    #[arg(long, requires = "idx")]
+    pub(crate) accept_suspended: bool,
+    /// Print no report; the exit code is the only output
+    #[arg(long)]
+    pub(crate) quiet: bool,
+    /// Exit 1 instead of 0 when a valid result carries any warning (a W_ code); other exit codes are unchanged
+    #[arg(long)]
+    pub(crate) warnings_as_errors: bool,
+    /// The output format: json is the report, text is one line per check, the state with the date it is as of, and the
+    /// result
     #[arg(long, value_name = "json|text", default_value = "json", value_parser = parse_format)]
     pub(crate) format: Format,
 }
@@ -244,6 +311,7 @@ pub(crate) fn run(args: impl IntoIterator<Item = OsString>) -> Result<u8, Failur
     };
     match cli.command {
         Command::Receipt(args) => receipt::run(&args),
+        Command::Status(args) => status::run(&args),
         Command::Jcs(args) => canonicalize(&args),
         Command::Trust(TrustArgs {
             command: TrustCommand::Show(args),

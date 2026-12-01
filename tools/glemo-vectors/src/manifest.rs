@@ -39,6 +39,17 @@ impl Expectation {
         }
     }
 
+    /// A receipt that no check rejects and that the inputs cannot establish, as a required status list that gives no state.
+    pub(crate) fn indeterminate() -> Self {
+        Self {
+            result: "indeterminate",
+            code: None,
+            warnings: Vec::new(),
+            exit_code: Some(2),
+            asserted_by_decision: None,
+        }
+    }
+
     /// A trust bundle that is not accepted, with `code`.
     pub(crate) fn trust_error(code: &'static str) -> Self {
         Self {

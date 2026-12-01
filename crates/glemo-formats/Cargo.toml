@@ -16,6 +16,7 @@ std = ["base64ct/std"]
 
 [dependencies]
 base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 
 [dev-dependencies]
 proptest = { version = "~1.11.0", default-features = false, features = ["std"] }

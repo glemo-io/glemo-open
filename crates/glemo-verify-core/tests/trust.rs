@@ -870,10 +870,26 @@ fn the_lookups_resolve_each_role_only_in_its_own_section() {
     assert!(bundle.attestor_key(&issuer.kid).is_none());
 
     let found = bundle
-        .status_list_key("https://status.glemo.io", &status.kid)
+        .status_key("https://status.glemo.io/receipts/2026-11/07", &status.kid)
         .expect("a status list key");
     assert_eq!(found.key().expect("loaded").alg(), Alg::MlDsa65);
-    assert!(bundle.status_list_key(iss, &status.kid).is_none());
+    assert!(
+        bundle
+            .status_key("https://issuer.glemo.io/receipts/2026-11/07", &status.kid)
+            .is_none(),
+        "a list that no entry covers has no key"
+    );
+    assert!(
+        bundle
+            .status_key("https://status.glemo.io/receipts", &status.kid)
+            .is_none(),
+        "the prefix ends in a slash and the uri must start with it"
+    );
+    assert!(
+        bundle
+            .status_key("https://status.glemo.io/receipts/2026-11/07", &issuer.kid)
+            .is_none()
+    );
 
     let found = bundle.root_key(&roots.ml_dsa.kid).expect("a root key");
     assert_eq!(found.entry.alg, Alg::MlDsa65);
@@ -1368,7 +1384,7 @@ fn the_key_that_signs_checkpoints_may_also_sign_status_lists() {
         .log_key("glemo-log-us-east-1-2026", kid)
         .expect("a log key");
     let as_status = bundle
-        .status_list_key("https://status.glemo.io", kid)
+        .status_key("https://status.glemo.io/receipts/2026-11/07", kid)
         .expect("a status key");
     assert_eq!(as_log.key().expect("loaded").alg(), Alg::Es256);
     assert_eq!(as_status.key().expect("loaded").alg(), Alg::Es256);

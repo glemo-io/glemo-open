@@ -34,6 +34,12 @@ pub(crate) struct Options {
     pub(crate) expected_aud: Option<String>,
     /// The nonce a key binding JWT must carry, which the verifier is asked for.
     pub(crate) expected_nonce: Option<String>,
+    /// Whether a suspended receipt is accepted.
+    pub(crate) accept_suspended: bool,
+    /// Whether the result is `indeterminate` when no list gives the state.
+    pub(crate) require_status: bool,
+    /// The age in seconds beyond which a list is stale, in place of its own `ttl`.
+    pub(crate) status_max_age: Option<u64>,
 }
 
 impl Options {
@@ -45,6 +51,9 @@ impl Options {
             i_am_audience: false,
             expected_aud: None,
             expected_nonce: None,
+            accept_suspended: false,
+            require_status: false,
+            status_max_age: None,
         }
     }
 
@@ -69,8 +78,21 @@ impl Options {
                 )
             })
         };
+        let accept = if self.accept_suspended {
+            "\"accept_suspended\":true,"
+        } else {
+            ""
+        };
+        let require = if self.require_status {
+            "\"require_status\":true,"
+        } else {
+            ""
+        };
+        let age = self
+            .status_max_age
+            .map_or_else(String::new, |age| format!("\"status_max_age\":{age},"));
         format!(
-            "{{{}{}\"historical\":{},{audience}\"max_skew\":300,\"now\":{},\"strict_revocation\":{}}}\n",
+            "{{{accept}{}{}\"historical\":{},{audience}\"max_skew\":300,\"now\":{},{require}{age}\"strict_revocation\":{}}}\n",
             expected("expected_aud", &self.expected_aud),
             expected("expected_nonce", &self.expected_nonce),
             self.historical,
@@ -94,6 +116,9 @@ impl Options {
         options.i_am_audience = self.i_am_audience;
         options.expected_aud.clone_from(&self.expected_aud);
         options.expected_nonce.clone_from(&self.expected_nonce);
+        options.accept_suspended = self.accept_suspended;
+        options.require_status = self.require_status;
+        options.status_max_age = self.status_max_age;
         options
     }
 }
@@ -827,6 +852,11 @@ pub(crate) fn verify(vector: &Vector, edit: impl FnOnce(&mut Inputs<'_>)) -> Rep
         .iter()
         .find(|(name, _)| *name == "prev.json")
         .map(|(_, bytes)| bytes.as_slice());
+    inputs.status_list_token = vector
+        .extra
+        .iter()
+        .find(|(name, _)| name.starts_with("status-list."))
+        .map(|(_, bytes)| bytes.as_slice());
     edit(&mut inputs);
     verify_receipt(&vector.receipt, &inputs, &vector.options.verify_options())
 }
@@ -837,16 +867,15 @@ pub(crate) fn report(vector: &Vector) -> String {
 }
 
 fn readme(vector: &Vector) -> String {
-    let inputs = if vector.extra.is_empty() {
-        String::new()
-    } else {
-        let names: Vec<String> = vector
-            .extra
-            .iter()
-            .map(|(name, _)| format!("`input/{name}`"))
-            .collect();
-        format!(" {} is the previous receipt.", names.join(" and "))
-    };
+    let inputs: String = vector
+        .extra
+        .iter()
+        .map(|(name, _)| match *name {
+            "status-list.json" => " `input/status-list.json` is the status list token that covers the receipt, in the JWS General form.".to_owned(),
+            "status-list.jwt" => " `input/status-list.jwt` is the status list token that covers the receipt, as a compact JWT.".to_owned(),
+            other => format!(" `input/{other}` is the previous receipt."),
+        })
+        .collect();
     let mut options = vec![format!("the clock is Unix time {}", vector.options.now)];
     if vector.options.historical {
         options.push("`historical` is set".to_owned());
@@ -857,6 +886,15 @@ fn readme(vector: &Vector) -> String {
     if vector.options.i_am_audience {
         options.push("`i_am_audience` is set".to_owned());
     }
+    if vector.options.accept_suspended {
+        options.push("`accept_suspended` is set".to_owned());
+    }
+    if vector.options.require_status {
+        options.push("`require_status` is set".to_owned());
+    }
+    if let Some(age) = vector.options.status_max_age {
+        options.push(format!("`status_max_age` is {age} seconds"));
+    }
     if let (Some(aud), Some(nonce)) = (&vector.options.expected_aud, &vector.options.expected_nonce)
     {
         options.push(format!(
@@ -865,6 +903,17 @@ fn readme(vector: &Vector) -> String {
     }
     let expectation = &vector.expectation;
     let outcome = match expectation.code {
+        None if expectation.result == "indeterminate" => {
+            let warnings = if expectation.warnings.is_empty() {
+                "no warning of its own".to_owned()
+            } else {
+                format!("the warning `{}`", expectation.warnings.join("`, `"))
+            };
+            format!(
+                "The receipt is `indeterminate` with {warnings} and no fatal check, and the exit code is {}.",
+                expectation.exit_code.unwrap_or_default()
+            )
+        }
         Some(code) => format!(
             "The receipt is `{}` with `{code}` as its first fatal check, and the exit code is {}.",
             expectation.result,

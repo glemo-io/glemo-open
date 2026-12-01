@@ -288,14 +288,25 @@ impl TrustBundle {
         self.timed(&witness.keys, kid)
     }
 
-    /// The key `kid` of the status list issuer `iss`, which signs status list tokens.
+    /// The key `kid` of the status list issuer that covers the status list `uri`, which signs the status list token
+    /// whose `sub` is `uri` (profile section 5.5).
+    ///
+    /// A status list token has no `iss`. The entry that covers it is the one whose `uri_prefix` is, as a string, the
+    /// beginning of its `sub`, and the key is looked up in that entry only: a bundle is not accepted when one prefix is
+    /// a prefix of, or equal to, another, so at most one entry covers a `uri`. Were two to cover it, the lookup answers
+    /// `None` for both rather than merge their keys. A key of an issuer of receipts, of a log, of a witness or of any
+    /// other entry, or of a status list issuer that does not cover `uri`, is not found.
     #[must_use]
-    pub fn status_list_key(&self, iss: &str, kid: &str) -> Option<Trusted<'_, Key>> {
-        let issuer = self
+    pub fn status_key(&self, uri: &str, kid: &str) -> Option<Trusted<'_, Key>> {
+        let mut covering = self
             .claims
             .status_list_issuers
             .iter()
-            .find(|issuer| issuer.iss == iss)?;
+            .filter(|issuer| uri.starts_with(issuer.uri_prefix.as_str()));
+        let issuer = covering.next()?;
+        if covering.next().is_some() {
+            return None;
+        }
         self.timed(&issuer.keys, kid)
     }
 
@@ -630,3 +641,6 @@ fn load(
     keys.entry(kid.clone()).or_insert(key);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

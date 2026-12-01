@@ -13,6 +13,7 @@ publish = false
 base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
 glemo-formats = { workspace = true, features = ["std"] }
 glemo-verify-core = { workspace = true, features = ["std"] }
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }

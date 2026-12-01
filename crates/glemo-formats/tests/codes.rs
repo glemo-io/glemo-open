@@ -4,6 +4,7 @@
 extern crate alloc;
 
 use alloc::collections::BTreeSet;
+use glemo_formats::status_list::StatusTokenReason;
 use glemo_formats::{Code, FormatError};
 
 const FATAL: [&str; 71] = [
@@ -80,7 +81,7 @@ const FATAL: [&str; 71] = [
     "E_REVOKED_BEFORE_CONSUME",
 ];
 
-const WARNINGS: [&str; 16] = [
+const WARNINGS: [&str; 17] = [
     "W_EXPIRED",
     "W_KEY_REVOKED_AFTER_IAT",
     "W_COSIGNER_MISSING",
@@ -89,6 +90,7 @@ const WARNINGS: [&str; 16] = [
     "W_STATUS_STALE",
     "W_STATUS_UNKNOWN",
     "W_STATUS_CLASSICAL_ONLY",
+    "W_STATUS_SUSPENDED",
     "W_INCLUSION_UNKNOWN",
     "W_WITNESS_INVALID",
     "W_PREV_MISMATCH",
@@ -146,7 +148,26 @@ fn format_errors_map_to_the_code_of_the_step_that_rejects_them() {
         (FormatError::AlgNotAllowed, Code::AlgNotAllowed),
         (FormatError::HeaderForbidden, Code::HeaderForbidden),
         (FormatError::CritUnsupported, Code::CritUnsupported),
+        (
+            FormatError::StatusToken(StatusTokenReason::Bits),
+            Code::StatusToken,
+        ),
     ] {
         assert_eq!(error.code(), code, "{error:?}");
     }
+}
+
+#[test]
+fn the_warning_for_an_accepted_suspended_receipt_follows_the_other_status_warnings() {
+    let names: Vec<&str> = Code::ALL.iter().map(|code| code.as_str()).collect();
+    let suspended = names
+        .iter()
+        .position(|name| *name == "W_STATUS_SUSPENDED")
+        .expect("W_STATUS_SUSPENDED is in the registry");
+    assert_eq!(names[suspended - 1], "W_STATUS_CLASSICAL_ONLY");
+    assert_eq!(names[suspended + 1], "W_INCLUSION_UNKNOWN");
+    assert!(Code::ALL[suspended].is_warning());
+    assert_eq!(WARNINGS.len(), 17);
+    assert_eq!(FATAL.len(), 71);
+    assert_eq!(Code::ALL.len(), 88);
 }

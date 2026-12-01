@@ -54,6 +54,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "status_list"
+path = "fuzz_targets/status_list.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "verify_receipt"
 path = "fuzz_targets/verify_receipt.rs"
 test = false

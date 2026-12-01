@@ -72,7 +72,8 @@ impl CheckStatus {
 #[non_exhaustive]
 pub struct Check {
     /// The check: `envelope`, `headers`, `payload`, `sig_policy`, `trust_bundle`, `decision_signer`, `keys`,
-    /// `signature.N` for the signature at index N, `time`, `disclosures`, `key_binding`, `status`, `inclusion`,
+    /// `signature.N` for the signature at index N, `time`, `disclosures`, `key_binding`, `status_token`,
+    /// `status_freshness`, `status`, `inclusion`,
     /// `attestations`, `policy_document`, `nullifiers`, `prev`, `mandate_chain` or `agent_identity`.
     pub id: String,
     /// What became of it.
@@ -95,12 +96,22 @@ pub struct AssertedBy {
     pub policy: String,
 }
 
-/// The state of a receipt in its status list (profile section 3.7).
+/// The state of a receipt in its status list (profile sections 3.7 and 5.5.2).
+///
+/// A state read from a list is the state as of the `iat` of that list, never the state now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StatusState {
-    /// No status list was given, so the state is not known.
+    /// No state was read: no status list was given, or the list does not say the state of the receipt now or at all.
     Unknown,
+    /// The entry reads `0x00`: the receipt was valid.
+    Valid,
+    /// The entry reads `0x01`: the receipt was revoked, finally.
+    Invalid,
+    /// The entry reads `0x02`: the receipt was suspended, which can be undone.
+    Suspended,
+    /// The entry reads `0x03`: the receipt was consumed, which a receipt must never be.
+    Consumed,
 }
 
 impl StatusState {
@@ -109,6 +120,20 @@ impl StatusState {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unknown => "unknown",
+            Self::Valid => "valid",
+            Self::Invalid => "invalid",
+            Self::Suspended => "suspended",
+            Self::Consumed => "consumed",
+        }
+    }
+
+    /// The state an entry of two bits holds: `0x00` to `0x03`.
+    pub(crate) const fn from_entry(entry: u8) -> Self {
+        match entry & 3 {
+            0 => Self::Valid,
+            1 => Self::Invalid,
+            2 => Self::Suspended,
+            _ => Self::Consumed,
         }
     }
 }
@@ -119,12 +144,14 @@ impl StatusState {
 pub struct StatusInfo {
     /// The state.
     pub state: StatusState,
-    /// The `iat` of the status list the state comes from; `None` while the state is unknown.
+    /// The `iat` of the status list the state comes from: the date the state is as of. `None` while the state is
+    /// unknown.
     pub as_of: Option<u64>,
     /// The URI of the status list.
     pub uri: String,
-    /// The index of the receipt in it.
-    pub idx: u64,
+    /// The index of the entry that was asked for: the one of the receipt, or the one given to
+    /// [`verify_status_list_token`](crate::verify_status_list_token), and `None` when that call gave none.
+    pub idx: Option<u64>,
 }
 
 /// What the report says about the log.
@@ -261,7 +288,9 @@ impl Report {
                 number(&mut out, status.as_of);
                 out.push_str(",\"uri\":");
                 string(&mut out, &status.uri);
-                let _ = write!(out, ",\"idx\":{}}}", status.idx);
+                out.push_str(",\"idx\":");
+                number(&mut out, status.idx);
+                out.push('}');
             }
             None => out.push_str("null"),
         }

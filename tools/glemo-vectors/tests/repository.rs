@@ -88,7 +88,7 @@ fn listed_mutants() -> BTreeSet<String> {
 #[test]
 fn every_excluded_mutant_is_listed_with_its_reason_and_matched_exactly() {
     let listed = listed_mutants();
-    assert_eq!(listed.len(), 21, "{listed:#?}");
+    assert_eq!(listed.len(), 22, "{listed:#?}");
     let expected: BTreeSet<String> = listed
         .iter()
         .map(|name| format!("^{}$", regex_escape(name)))
@@ -117,7 +117,7 @@ fn every_fuzz_command_names_the_same_dated_nightly() {
         (".github/workflows/ci.yml", 1),
         (".github/workflows/fuzz.yml", 1),
         ("CONTRIBUTING.md", 2),
-        ("README.md", 1),
+        ("README.md", 2),
     ] {
         let found = dated_nightlies(&read(path));
         assert_eq!(found.len(), count, "{path}: {found:?}");
@@ -535,11 +535,12 @@ fn contributing_lists_the_commands_of_every_ci_job_in_order() {
     }
 }
 
-const FUZZ_TARGETS: [&str; 6] = [
+const FUZZ_TARGETS: [&str; 7] = [
     "disclosures",
     "envelope",
     "json_jcs",
     "kb_jwt",
+    "status_list",
     "trust_bundle",
     "verify_receipt",
 ];
@@ -871,6 +872,108 @@ fn the_seed_script_seeds_the_presentation_receipts_and_their_key_binding_tokens(
         .filter(|text| text.starts_with("eyJhbGciOiAiRVMyNTYi"))
         .count();
     assert_eq!(from_rfc, 2, "the seeds of RFC 9901 are kept");
+}
+
+#[test]
+fn the_seed_script_seeds_the_status_list_target_with_a_compact_and_a_general_token() {
+    use glemo_formats::status_list::{StatusListToken, TokenForm};
+    let tree = seed_tree("seed-status-list");
+    seed(&tree);
+    let seeds: Vec<Vec<u8>> = fs::read_dir(tree.join("fuzz/seeds/status_list"))
+        .expect("fuzz/seeds/status_list")
+        .map(|entry| fs::read(entry.expect("an entry").path()).expect("a seed"))
+        .collect();
+    let forms: BTreeSet<&str> = seeds
+        .iter()
+        .filter_map(|seed| StatusListToken::parse(seed).ok())
+        .map(|token| match token.form() {
+            TokenForm::Compact => "compact",
+            TokenForm::General => "general",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(forms, BTreeSet::from(["compact", "general"]));
+    assert!(
+        seeds.iter().any(|seed| StatusListToken::parse(seed)
+            .and_then(|token| token.inflate())
+            .is_ok_and(|list| list.entries() == 1_048_576)),
+        "a seed holds the two-bit list of Appendix C.2 of the draft"
+    );
+    assert!(
+        seeds
+            .iter()
+            .any(|seed| StatusListToken::parse(seed).is_err()),
+        "a seed is a near miss that the parser refuses"
+    );
+}
+
+#[test]
+fn the_seed_script_seeds_the_status_list_target_with_every_token_of_tv_s() {
+    use glemo_formats::status_list::{StatusListToken, TokenForm};
+    let tree = seed_tree("seed-status-vectors");
+    seed(&tree);
+    let seeds: BTreeSet<Vec<u8>> = fs::read_dir(tree.join("fuzz/seeds/status_list"))
+        .expect("fuzz/seeds/status_list")
+        .map(|entry| fs::read(entry.expect("an entry").path()).expect("a seed"))
+        .collect();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/TV-S");
+    let mut compact = 0;
+    let mut tokens = BTreeSet::new();
+    for number in 1..=26 {
+        let input = root.join(format!("S-{number:03}/input"));
+        let token = fs::read(input.join("status-list.json"))
+            .or_else(|_| fs::read(input.join("status-list.jwt")))
+            .expect("a token of the vector");
+        assert!(seeds.contains(&token), "S-{number:03} is a seed");
+        let parsed = StatusListToken::parse(&token);
+        if let Ok(parsed) = &parsed {
+            compact += usize::from(parsed.form() == TokenForm::Compact);
+            let entries = if number == 20 { 131_072 } else { 262_144 };
+            assert_eq!(parsed.inflate().expect("a list").entries(), entries);
+        }
+        tokens.insert(token);
+    }
+    assert_eq!(
+        tokens.len(),
+        15,
+        "eleven vectors reuse the token of another: S-004, S-006, S-007, S-014, S-015, S-016, S-018, S-019, S-022, S-023, S-025"
+    );
+    assert_eq!(
+        compact, 1,
+        "one compact token parses: S-009, and S-017 does not"
+    );
+    let refused = tokens
+        .iter()
+        .filter(|token| StatusListToken::parse(token).is_err())
+        .count();
+    assert_eq!(
+        refused, 2,
+        "S-010 is refused by the parser, its bits are not 2, and so is S-017, a compact token that declares a policy"
+    );
+}
+
+#[test]
+fn tv_s_readme_names_the_inputs_the_options_and_the_pattern_of_the_entries() {
+    let readme = read("vectors/TV-S/README.md");
+    for needle in [
+        "S-001",
+        "S-010",
+        "status-list.json",
+        "status-list.jwt",
+        "accept_suspended",
+        "status_max_age",
+        "require_status",
+        "262,144",
+        "(j mod 3) + 1",
+        "miniz_oxide",
+        "byte for byte",
+    ] {
+        assert!(
+            readme.contains(needle),
+            "vectors/TV-S/README.md does not name {needle}"
+        );
+    }
+    assert!(read("vectors/README.md").contains("TV-S"));
 }
 
 fn link(target: &Path, at: &Path) {

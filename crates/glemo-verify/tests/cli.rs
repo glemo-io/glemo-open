@@ -10,6 +10,7 @@ use glemo_formats::{Code, base64url};
 use glemo_verify_core::trust::TrustBundle;
 use glemo_verify_core::{
     CheckStatus, Disclosure, Inputs, Report, Result3, SmtProof, VerifyOptions, verify_receipt,
+    verify_status_list_token,
 };
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
@@ -81,6 +82,9 @@ struct Case {
     i_am_audience: bool,
     expected_aud: Option<String>,
     expected_nonce: Option<String>,
+    require_status: bool,
+    accept_suspended: bool,
+    status_max_age: Option<u64>,
 }
 
 impl Case {
@@ -96,6 +100,9 @@ impl Case {
             i_am_audience: options["i_am_audience"].as_bool().unwrap_or(false),
             expected_aud: options["expected_aud"].as_str().map(str::to_owned),
             expected_nonce: options["expected_nonce"].as_str().map(str::to_owned),
+            require_status: options["require_status"].as_bool().unwrap_or(false),
+            accept_suspended: options["accept_suspended"].as_bool().unwrap_or(false),
+            status_max_age: options["status_max_age"].as_u64(),
             dir,
         }
     }
@@ -108,8 +115,19 @@ impl Case {
         Self::new(vectors().join("TV-P").join(id))
     }
 
+    fn status(id: &str) -> Self {
+        Self::new(vectors().join("TV-S").join(id))
+    }
+
     fn input(&self, name: &str) -> PathBuf {
         self.dir.join("input").join(name)
+    }
+
+    fn status_list(&self) -> Option<PathBuf> {
+        ["status-list.json", "status-list.jwt"]
+            .iter()
+            .map(|name| self.input(name))
+            .find(|path| path.exists())
     }
 
     fn pin(&self) -> String {
@@ -142,6 +160,20 @@ impl Case {
             args.push("--prev".into());
             args.push(self.input("prev.json").into());
         }
+        if let Some(list) = self.status_list() {
+            args.push("--status-list".into());
+            args.push(list.into());
+        }
+        if self.require_status {
+            args.push("--require-status".into());
+        }
+        if self.accept_suspended {
+            args.push("--accept-suspended".into());
+        }
+        if let Some(age) = self.status_max_age {
+            args.push("--status-max-age".into());
+            args.push(age.to_string().into());
+        }
         args
     }
 
@@ -162,6 +194,9 @@ impl Case {
         options.i_am_audience = self.i_am_audience;
         options.expected_aud.clone_from(&self.expected_aud);
         options.expected_nonce.clone_from(&self.expected_nonce);
+        options.require_status = self.require_status;
+        options.accept_suspended = self.accept_suspended;
+        options.status_max_age = self.status_max_age;
         options
     }
 
@@ -185,7 +220,12 @@ impl Case {
     fn report(&self) -> Report {
         let bundle = self.bundle();
         let prev = fs::read(self.input("prev.json")).ok();
-        self.core(&bundle, prev.as_deref(), |_, _| {})
+        let list = self
+            .status_list()
+            .map(|path| fs::read(path).expect("a status list token"));
+        self.core(&bundle, prev.as_deref(), |inputs, _| {
+            inputs.status_list_token = list.as_deref();
+        })
     }
 }
 
@@ -430,10 +470,27 @@ fn no_other_exit_code_is_ever_used() {
         let output = run(Case::new(dir.clone()).args());
         assert!(allowed.contains(&code(&output)), "{}", dir.display());
     }
+    for dir in vector_dirs("TV-S") {
+        let case = Case::new(dir.clone());
+        assert!(
+            allowed.contains(&code(&run(case.args()))),
+            "{}",
+            dir.display()
+        );
+        for idx in [None, Some(RECEIPT_IDX), Some(u64::MAX)] {
+            assert!(
+                allowed.contains(&code(&run(status_args(&case, idx)))),
+                "{} {idx:?}",
+                dir.display()
+            );
+        }
+    }
     for args in [
         vec!["--version"],
         vec!["--help"],
         vec!["receipt", "--help"],
+        vec!["status", "--help"],
+        vec!["status"],
         vec!["trust", "show", "--help"],
         vec!["bogus"],
     ] {
@@ -594,7 +651,6 @@ fn inputs_of_later_slices_are_passed_to_the_core_and_never_ignored() {
         fs::write(&path, contents).expect("write");
         path
     };
-    let tsl = file("status.bin", b"a status list token");
     let checkpoint = file("checkpoint.json", b"{\"checkpoint\":1}");
     let inclusion = file("inclusion.cose", b"an inclusion receipt");
     let attestation_a = file("a.cose", b"first attestation");
@@ -612,13 +668,6 @@ fn inputs_of_later_slices_are_passed_to_the_core_and_never_ignored() {
     let argument = |path: &Path| path.to_string_lossy().into_owned();
 
     let attempts: Vec<(&str, Vec<String>, Report)> = vec![
-        (
-            "--status-list",
-            vec!["--status-list".into(), argument(&tsl)],
-            case.core(&bundle, None, |inputs, _| {
-                inputs.status_list_token = Some(b"a status list token");
-            }),
-        ),
         (
             "--checkpoint",
             vec!["--checkpoint".into(), argument(&checkpoint)],
@@ -692,6 +741,32 @@ fn inputs_of_later_slices_are_passed_to_the_core_and_never_ignored() {
             "{flag}: the core says that the input is not verified"
         );
     }
+}
+
+#[test]
+fn a_status_list_that_is_given_is_verified_and_a_file_that_is_not_one_is_invalid() {
+    let case = Case::vector("R-001");
+    let dir = scratch("status-list-flag");
+    let tsl = dir.join("status.bin");
+    fs::write(&tsl, b"a status list token").expect("write");
+    let bundle = case.bundle();
+    let expected = case.core(&bundle, None, |inputs, _| {
+        inputs.status_list_token = Some(b"a status list token");
+    });
+    let mut args = case.args();
+    args.extend([OsString::from("--status-list"), tsl.into_os_string()]);
+    let output = run(&args);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(stdout(&output), expected.to_json());
+    assert_eq!(expected.result, Result3::Invalid);
+    assert_eq!(expected.code(), Some(Code::StatusToken));
+    assert!(
+        expected
+            .checks
+            .iter()
+            .all(|check| check.status != CheckStatus::Unsupported),
+        "the core verifies a status list that is given"
+    );
 }
 
 #[test]
@@ -1092,12 +1167,7 @@ fn the_help_of_the_key_binding_flags_says_what_they_do_now() {
         "{}",
         line("--i-am-audience")
     );
-    for flag in [
-        "--status-list",
-        "--checkpoint",
-        "--inclusion",
-        "--attestation",
-    ] {
+    for flag in ["--checkpoint", "--inclusion", "--attestation"] {
         assert!(
             line(flag).contains("not verified in this version"),
             "{flag}"
@@ -1821,7 +1891,7 @@ fn vectors_run_passes_embedded_corpus() {
     assert!(output.stderr.is_empty(), "{}", stderr(&output));
     let shown = stdout(&output);
     let lines: Vec<&str> = shown.lines().collect();
-    let total = 45 + 13 + 7 + 5 + 1;
+    let total = 45 + 13 + 26 + 7 + 5 + 1;
     assert_eq!(lines.len(), total + 1, "{shown}");
     assert_eq!(
         lines.last().copied(),
@@ -1832,6 +1902,10 @@ fn vectors_run_passes_embedded_corpus() {
         "TV-R-047",
         "TV-P-001",
         "TV-P-013",
+        "TV-S-001",
+        "TV-S-010",
+        "TV-S-023",
+        "TV-S-026",
         "TV-K-001",
         "TV-K-007",
         "TV-C-001",
@@ -1866,6 +1940,11 @@ fn vectors_run_filters_by_name_with_a_glob() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert_eq!(stdout(&output).lines().count(), 13 + 1);
     assert!(stdout(&output).ends_with("13 passed, 0 failed\n"));
+
+    let output = run(["vectors", "run", "--filter", "TV-S-*"]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(stdout(&output).lines().count(), 26 + 1);
+    assert!(stdout(&output).ends_with("26 passed, 0 failed\n"));
 
     let output = run(["vectors", "run", "--filter", "fixtures/*"]);
     assert_eq!(code(&output), 0);
@@ -1920,7 +1999,7 @@ fn vectors_run_over_a_directory_passes_the_committed_corpus() {
     let output = run_corpus(&corpus, "*");
     assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
     assert!(
-        stdout(&output).ends_with("71 passed, 0 failed\n"),
+        stdout(&output).ends_with("97 passed, 0 failed\n"),
         "{}",
         stdout(&output)
     );
@@ -1939,7 +2018,7 @@ fn vectors_run_fails_when_a_vector_differs() {
     let shown = stdout(&output);
     assert!(shown.contains("FAIL TV-R-001: "), "{shown}");
     assert!(shown.contains("ok TV-R-002"), "{shown}");
-    assert!(shown.ends_with("70 passed, 1 failed\n"), "{shown}");
+    assert!(shown.ends_with("96 passed, 1 failed\n"), "{shown}");
 }
 
 #[test]
@@ -1978,7 +2057,7 @@ fn vectors_run_fails_on_each_kind_of_difference() {
     assert!(shown.contains("extra.json"), "{shown}");
     assert!(shown.contains("nested"), "{shown}");
     assert!(shown.contains("notes.txt"), "{shown}");
-    assert!(shown.ends_with("57 passed, 14 failed\n"), "{shown}");
+    assert!(shown.ends_with("83 passed, 14 failed\n"), "{shown}");
 }
 
 #[test]
@@ -2004,12 +2083,12 @@ fn vectors_run_fails_a_vector_that_holds_anything_besides_input_and_expected() {
         );
     }
     assert!(shown.contains("ok TV-R-002"), "{shown}");
-    assert!(shown.ends_with("67 passed, 4 failed\n"), "{shown}");
+    assert!(shown.ends_with("93 passed, 4 failed\n"), "{shown}");
 }
 
 #[test]
 fn vectors_run_rejects_a_suite_that_holds_a_file_that_is_not_a_vector() {
-    for suite in ["TV-R", "TV-K", "TV-C", "TV-P", "fixtures"] {
+    for suite in ["TV-R", "TV-K", "TV-C", "TV-P", "TV-S", "fixtures"] {
         let corpus = corrupted(&format!("suite-stray-{suite}"));
         fs::write(corpus.join(suite).join("stray.json"), "{}").expect("write");
         let output = run_corpus(&corpus, "*");
@@ -2056,7 +2135,7 @@ fn vectors_run_checks_the_corpus_against_the_manifest() {
         shown.contains("TV-R-099: not listed in MANIFEST.json"),
         "{shown}"
     );
-    assert!(shown.ends_with("65 passed, 7 failed\n"), "{shown}");
+    assert!(shown.ends_with("91 passed, 7 failed\n"), "{shown}");
     let failed = shown
         .lines()
         .filter(|line| line.starts_with("FAIL "))
@@ -2122,7 +2201,7 @@ fn vectors_run_fails_a_vector_with_options_or_inputs_it_does_not_know() {
         shown.contains("FAIL TV-K-001: unknown option extra"),
         "{shown}"
     );
-    assert!(shown.ends_with("68 passed, 3 failed\n"), "{shown}");
+    assert!(shown.ends_with("94 passed, 3 failed\n"), "{shown}");
 }
 
 #[test]
@@ -2220,6 +2299,40 @@ fn quiet_prints_no_report_and_keeps_the_exit_code() {
     let output = run(&args);
     assert_eq!(code(&output), 3, "a failure still says why on stderr");
     assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn reexecute_says_on_stderr_that_the_policy_is_not_re_executed_and_quiet_says_nothing() {
+    let case = Case::vector("R-001");
+    let dir = scratch("reexecute-notice");
+    let policy = dir.join("policy.json");
+    let engine = dir.join("engine.wasm");
+    fs::write(&policy, b"{\"policy\":1}").expect("write");
+    fs::write(&engine, b"\0asm").expect("write");
+    let flags = [
+        OsStr::new("--policy"),
+        policy.as_os_str(),
+        OsStr::new("--engine"),
+        engine.as_os_str(),
+        OsStr::new("--reexecute"),
+    ];
+    let mut args = case.args();
+    args.extend(flags.iter().map(OsString::from));
+    let noisy = run(&args);
+    assert_eq!(code(&noisy), 2, "{}", stderr(&noisy));
+    let notice = stderr(&noisy);
+    assert!(
+        notice.starts_with("glemo-verify: --reexecute: ") && notice.ends_with("unsupported\n"),
+        "{notice}"
+    );
+    assert!(notice.contains("not available in this version"), "{notice}");
+    assert!(!noisy.stdout.is_empty());
+
+    args.push("--quiet".into());
+    let quiet = run(&args);
+    assert_eq!(code(&quiet), 2, "{}", stderr(&quiet));
+    assert!(quiet.stderr.is_empty(), "{}", stderr(&quiet));
+    assert!(quiet.stdout.is_empty());
 }
 
 #[test]
@@ -2413,6 +2526,455 @@ fn vectors_run_applies_the_expected_audience_and_nonce_and_still_refuses_unknown
     assert!(shown.ends_with("9 passed, 4 failed\n"), "{shown}");
 }
 
+/// What section 6.6 of the profile and the rules of this corpus give each vector of TV-S: the exit code, the result,
+/// the first fatal code, the warning codes that the report carries besides `W_STATUS_UNKNOWN` and
+/// `W_INCLUSION_UNKNOWN`, and the state it reads.
+type Status<'a> = (
+    &'a str,
+    i32,
+    &'a str,
+    Option<&'a str>,
+    &'a [&'a str],
+    Option<&'a str>,
+);
+
+const STATUS_VECTORS: [Status; 26] = [
+    ("S-001", 0, "valid", None, &[], Some("valid")),
+    (
+        "S-002",
+        1,
+        "invalid",
+        Some("E_STATUS_INVALID"),
+        &[],
+        Some("invalid"),
+    ),
+    (
+        "S-003",
+        1,
+        "invalid",
+        Some("E_STATUS_SUSPENDED"),
+        &[],
+        Some("suspended"),
+    ),
+    (
+        "S-004",
+        0,
+        "valid",
+        None,
+        &["W_STATUS_SUSPENDED"],
+        Some("suspended"),
+    ),
+    (
+        "S-005",
+        1,
+        "invalid",
+        Some("E_STATUS_CONSUMED"),
+        &[],
+        Some("consumed"),
+    ),
+    (
+        "S-006",
+        0,
+        "valid",
+        None,
+        &["W_STATUS_STALE"],
+        Some("valid"),
+    ),
+    (
+        "S-007",
+        2,
+        "indeterminate",
+        None,
+        &["W_STATUS_STALE"],
+        Some("unknown"),
+    ),
+    ("S-008", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    (
+        "S-009",
+        0,
+        "valid",
+        None,
+        &["W_STATUS_CLASSICAL_ONLY"],
+        Some("valid"),
+    ),
+    ("S-010", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-011", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-012", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-013", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-014", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    (
+        "S-015",
+        1,
+        "invalid",
+        Some("E_STATUS_INVALID"),
+        &[],
+        Some("invalid"),
+    ),
+    (
+        "S-016",
+        1,
+        "invalid",
+        Some("E_STATUS_CONSUMED"),
+        &[],
+        Some("consumed"),
+    ),
+    ("S-017", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    (
+        "S-018",
+        0,
+        "valid",
+        None,
+        &["W_STATUS_STALE"],
+        Some("valid"),
+    ),
+    (
+        "S-019",
+        1,
+        "invalid",
+        Some("E_STATUS_INVALID"),
+        &["W_STATUS_STALE"],
+        Some("invalid"),
+    ),
+    ("S-020", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-021", 0, "valid", None, &[], Some("unknown")),
+    (
+        "S-022",
+        0,
+        "valid",
+        None,
+        &["W_STATUS_STALE"],
+        Some("valid"),
+    ),
+    ("S-023", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-024", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-025", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+    ("S-026", 1, "invalid", Some("E_STATUS_TOKEN"), &[], None),
+];
+
+#[test]
+fn every_status_vector_has_the_exit_code_it_expects_and_the_frozen_report() {
+    let dirs = vector_dirs("TV-S");
+    assert_eq!(dirs.len(), 26);
+    for (dir, (id, exit, result, fatal, warnings, state)) in dirs.iter().zip(STATUS_VECTORS) {
+        assert_eq!(dir.file_name().and_then(|name| name.to_str()), Some(id));
+        let case = Case::status(id);
+        assert_eq!(expected_exit(dir), exit, "{id}");
+        let frozen = fs::read(dir.join("expected/report.json")).expect("a frozen report");
+
+        let core = case.report();
+        assert_eq!(
+            core.to_json().as_bytes(),
+            frozen.as_slice(),
+            "{id}: the library"
+        );
+        assert_eq!(i32::from(core.exit_code()), exit, "{id}: the library");
+
+        let report: Value = serde_json::from_slice(&frozen).expect("JSON");
+        assert_eq!(report["result"], result, "{id}");
+        let checks = report["checks"].as_array().expect("checks");
+        let first_fatal = checks
+            .iter()
+            .find(|check| check["status"] == "fail")
+            .and_then(|check| check["code"].as_str());
+        assert_eq!(first_fatal, fatal, "{id}");
+        let mut warned: Vec<&str> = checks
+            .iter()
+            .filter(|check| check["status"] == "warn")
+            .filter_map(|check| check["code"].as_str())
+            .collect();
+        warned.sort_unstable();
+        assert_eq!(warned, warnings, "{id}");
+        assert_eq!(report["status"]["state"].as_str(), state, "{id}");
+        assert_eq!(report["status"].is_null(), state.is_none(), "{id}");
+        assert_eq!(
+            report["status"]["as_of"].is_null(),
+            state.is_none_or(|state| state == "unknown"),
+            "{id}: as_of is the date of the list whenever a state was read, and null when none was"
+        );
+
+        let output = run(case.args());
+        assert_eq!(code(&output), exit, "{id}: {}", stderr(&output));
+        assert_eq!(output.stdout, frozen, "{id}: the command line");
+    }
+}
+
+#[test]
+fn the_status_vectors_read_the_state_as_of_the_date_of_the_list() {
+    for id in [
+        "S-001", "S-002", "S-003", "S-004", "S-005", "S-006", "S-009", "S-015", "S-016", "S-018",
+        "S-019", "S-022",
+    ] {
+        let dir = vectors().join("TV-S").join(id);
+        let report: Value =
+            serde_json::from_slice(&fs::read(dir.join("expected/report.json")).expect("report"))
+                .expect("JSON");
+        let list = status_list_claims(&dir);
+        assert_eq!(
+            report["status"]["as_of"], list["iat"],
+            "{id}: as_of is the iat of the list"
+        );
+        assert_eq!(report["status"]["uri"], list["sub"], "{id}");
+        let receipt = receipt_claims(&dir);
+        assert_eq!(
+            report["status"]["idx"], receipt["status"]["status_list"]["idx"],
+            "{id}"
+        );
+        assert_eq!(
+            report["status"]["uri"], receipt["status"]["status_list"]["uri"],
+            "{id}"
+        );
+    }
+}
+
+fn payload_of(text: &str) -> Value {
+    serde_json::from_slice(&base64url::decode(text).expect("base64url")).expect("JSON")
+}
+
+fn status_list_claims(dir: &Path) -> Value {
+    let input = dir.join("input");
+    if let Ok(general) = fs::read(input.join("status-list.json")) {
+        let object: Value = serde_json::from_slice(&general).expect("JSON");
+        payload_of(object["payload"].as_str().expect("a payload"))
+    } else {
+        let compact = text(&input.join("status-list.jwt"));
+        payload_of(compact.split('.').nth(1).expect("a payload"))
+    }
+}
+
+fn receipt_claims(dir: &Path) -> Value {
+    let object: Value =
+        serde_json::from_slice(&fs::read(dir.join("input/receipt.json")).expect("receipt"))
+            .expect("JSON");
+    payload_of(object["payload"].as_str().expect("a payload"))
+}
+
+#[test]
+fn the_status_vectors_carry_the_list_in_the_form_they_name() {
+    for (id, general) in [
+        ("S-001", true),
+        ("S-002", true),
+        ("S-003", true),
+        ("S-004", true),
+        ("S-005", true),
+        ("S-006", true),
+        ("S-007", true),
+        ("S-008", true),
+        ("S-009", false),
+        ("S-010", true),
+        ("S-011", true),
+        ("S-012", true),
+        ("S-013", true),
+        ("S-014", true),
+        ("S-015", true),
+        ("S-016", true),
+        ("S-017", false),
+        ("S-018", true),
+        ("S-019", true),
+        ("S-020", true),
+        ("S-021", true),
+        ("S-022", true),
+        ("S-023", true),
+        ("S-024", true),
+        ("S-025", true),
+        ("S-026", true),
+    ] {
+        let input = vectors().join("TV-S").join(id).join("input");
+        assert_eq!(input.join("status-list.json").exists(), general, "{id}");
+        assert_eq!(input.join("status-list.jwt").exists(), !general, "{id}");
+    }
+    for (id, key, value) in [
+        ("S-004", "accept_suspended", Value::Bool(true)),
+        ("S-007", "require_status", Value::Bool(true)),
+        ("S-015", "accept_suspended", Value::Bool(true)),
+        ("S-016", "accept_suspended", Value::Bool(true)),
+        ("S-018", "status_max_age", Value::from(900)),
+        ("S-022", "historical", Value::Bool(true)),
+    ] {
+        let options: Value = serde_json::from_slice(
+            &fs::read(vectors().join("TV-S").join(id).join("input/options.json")).expect("options"),
+        )
+        .expect("JSON");
+        assert_eq!(options[key], value, "{id}");
+    }
+    let options: Value = serde_json::from_slice(
+        &fs::read(vectors().join("TV-S/S-001/input/options.json")).expect("options"),
+    )
+    .expect("JSON");
+    for key in ["accept_suspended", "require_status", "status_max_age"] {
+        assert!(options.get(key).is_none(), "S-001 sets no {key}");
+    }
+}
+
+#[test]
+fn vectors_run_applies_the_status_options_and_still_refuses_unknown_ones() {
+    let corpus = corrupted("status-options");
+    let options = |id: &str| corpus.join("TV-S").join(id).join("input/options.json");
+    let read = |id: &str| -> Value {
+        serde_json::from_slice(&fs::read(options(id)).expect("options")).expect("JSON")
+    };
+
+    let mut declined = read("S-004");
+    declined["accept_suspended"] = false.into();
+    fs::write(options("S-004"), declined.to_string()).expect("write");
+
+    let mut capped = read("S-001");
+    capped["status_max_age"] = 60.into();
+    fs::write(options("S-001"), capped.to_string()).expect("write");
+
+    let mut lifted = read("S-006");
+    lifted["status_max_age"] = 86_400.into();
+    fs::write(options("S-006"), lifted.to_string()).expect("write");
+
+    let mut unknown = read("S-002");
+    unknown["accept_suspend"] = true.into();
+    fs::write(options("S-002"), unknown.to_string()).expect("write");
+
+    let mut mistyped = read("S-003");
+    mistyped["accept_suspended"] = "yes".into();
+    fs::write(options("S-003"), mistyped.to_string()).expect("write");
+
+    let mut mistyped = read("S-005");
+    mistyped["status_max_age"] = "soon".into();
+    fs::write(options("S-005"), mistyped.to_string()).expect("write");
+
+    let mut mistyped = read("S-007");
+    mistyped["require_status"] = 1.into();
+    fs::write(options("S-007"), mistyped.to_string()).expect("write");
+
+    fs::write(corpus.join("TV-S/S-008/input/status-list.bin"), "a list").expect("write");
+    fs::remove_file(corpus.join("TV-S/S-010/input/status-list.json")).expect("remove");
+
+    let output = run_corpus(&corpus, "TV-S-*");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    let shown = stdout(&output);
+    for line in [
+        "FAIL TV-S-004: the report differs",
+        "FAIL TV-S-001: the report differs",
+        "FAIL TV-S-006: the report differs",
+        "FAIL TV-S-002: unknown option accept_suspend",
+        "FAIL TV-S-003: option accept_suspended is not true or false",
+        "FAIL TV-S-005: option status_max_age is not a natural number",
+        "FAIL TV-S-007: option require_status is not true or false",
+        "FAIL TV-S-008: unknown input file status-list.bin",
+        "FAIL TV-S-010: the report differs",
+    ] {
+        assert!(shown.contains(line), "{line}: {shown}");
+    }
+    assert!(shown.contains("ok TV-S-009"), "{shown}");
+    assert!(shown.ends_with("17 passed, 9 failed\n"), "{shown}");
+}
+
+#[test]
+fn vectors_run_refuses_a_manifest_that_lists_an_unknown_expectation_and_checks_the_result_it_lists()
+{
+    let corpus = corrupted("manifest-expectation");
+    let path = corpus.join("MANIFEST.json");
+    let manifest = fs::read_to_string(&path).expect("the manifest");
+    let listed = "\"result\": \"indeterminate\"";
+    assert_eq!(
+        manifest.matches(listed).count(),
+        1,
+        "S-007 is the one indeterminate vector"
+    );
+
+    fs::write(&path, manifest.replace(listed, "\"result\": \"perhaps\"")).expect("write");
+    let output = run_corpus(&corpus, "TV-S-*");
+    assert_eq!(code(&output), 3, "{}", stdout(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    assert!(stderr(&output).contains("perhaps"), "{}", stderr(&output));
+
+    fs::write(&path, manifest.replace(listed, "\"result\": \"valid\"")).expect("write");
+    let output = run_corpus(&corpus, "TV-S-*");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    assert!(
+        stdout(&output)
+            .contains("FAIL TV-S-007: the result is indeterminate, the manifest says valid"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(
+        stdout(&output).ends_with("25 passed, 1 failed\n"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+fn manifest_with_result(corpus: &Path, id: &str, result: Option<&str>) {
+    let path = corpus.join("MANIFEST.json");
+    let mut manifest: Value =
+        serde_json::from_str(&fs::read_to_string(&path).expect("the manifest")).expect("JSON");
+    let entry = manifest["vectors"]
+        .as_array_mut()
+        .expect("the vectors")
+        .iter_mut()
+        .find(|entry| entry["id"] == id)
+        .expect("the entry");
+    match result {
+        Some(result) => entry["result"] = result.into(),
+        None => {
+            entry.as_object_mut().expect("an object").remove("result");
+        }
+    }
+    fs::write(&path, manifest.to_string()).expect("write");
+}
+
+#[test]
+fn vectors_run_refuses_a_manifest_entry_whose_result_is_missing_or_is_not_a_known_one() {
+    let corpus = corrupted("manifest-result");
+    for (result, message) in [
+        (None, "S-001 lists no result"),
+        (Some("maybe"), "S-001 lists the unknown result maybe"),
+    ] {
+        manifest_with_result(&corpus, "S-001", result);
+        let output = run_corpus(&corpus, "TV-S-*");
+        assert_eq!(code(&output), 3, "{result:?}: {}", stdout(&output));
+        assert!(
+            stdout(&output).is_empty(),
+            "{result:?}: {}",
+            stdout(&output)
+        );
+        let shown = stderr(&output);
+        assert!(shown.contains("MANIFEST.json"), "{result:?}: {shown}");
+        assert!(shown.contains(message), "{result:?}: {shown}");
+    }
+    manifest_with_result(&corpus, "S-001", Some("valid"));
+    let output = run_corpus(&corpus, "TV-S-*");
+    assert_eq!(code(&output), 0, "{}{}", stdout(&output), stderr(&output));
+}
+
+#[test]
+fn vectors_run_refuses_a_vector_that_holds_two_status_list_tokens() {
+    let corpus = corrupted("two-tokens");
+    fs::copy(
+        corpus.join("TV-S/S-009/input/status-list.jwt"),
+        corpus.join("TV-S/S-001/input/status-list.jwt"),
+    )
+    .expect("copy");
+    let output = run_corpus(&corpus, "TV-S-*");
+    assert_eq!(code(&output), 3, "{}", stdout(&output));
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    let shown = stderr(&output);
+    assert!(
+        shown.contains("input/status-list.json") && shown.contains("input/status-list.jwt"),
+        "{shown}"
+    );
+    assert!(shown.contains("TV-S/S-001"), "{shown}");
+
+    let alone = corrupted("one-token");
+    fs::copy(
+        alone.join("TV-S/S-009/input/status-list.jwt"),
+        alone.join("TV-S/S-001/input/status-list.json"),
+    )
+    .expect("copy");
+    let output = run_corpus(&alone, "TV-S-001");
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("FAIL TV-S-001: "),
+        "{}",
+        stdout(&output)
+    );
+}
+
 #[test]
 fn the_binary_is_not_published_until_the_corpus_is_part_of_the_package() {
     let manifest = text(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"));
@@ -2449,7 +3011,7 @@ fn help_lists_every_command_and_exits_zero() {
     assert_eq!(code(&output), 0);
     assert!(output.stderr.is_empty());
     let help = stdout(&output);
-    for word in ["Usage", "receipt", "jcs", "trust", "vectors"] {
+    for word in ["Usage", "receipt", "status", "jcs", "trust", "vectors"] {
         assert!(help.contains(word), "{word}: {help}");
     }
     let output = run(["receipt", "--help"]);
@@ -2466,6 +3028,8 @@ fn help_lists_every_command_and_exits_zero() {
         "--format",
         "--disclosures",
         "--status-list",
+        "--status-max-age",
+        "--accept-suspended",
         "--checkpoint",
         "--inclusion",
         "--attestation",
@@ -2487,9 +3051,10 @@ fn help_lists_every_command_and_exits_zero() {
     }
     assert!(help.contains("well-formed JSON"), "{help}");
     assert!(help.contains("any warning"), "{help}");
-    for flag in ["--accept-suspended", "--status-max-age", "--min-pq-from"] {
-        assert!(!help.contains(flag), "{flag} is not a flag of the profile");
-    }
+    assert!(
+        !help.contains("--min-pq-from"),
+        "--min-pq-from is not a flag of the profile"
+    );
     assert!(stdout(&run(["--help"])).contains("well-formed JSON"));
 }
 
@@ -2725,4 +3290,1447 @@ fn warnings_as_errors_turns_every_valid_receipt_of_this_version_into_exit_1_and_
     assert_eq!(code(&run(&args)), 0);
     args.push("--warnings-as-errors".into());
     assert_eq!(code(&run(&args)), 1);
+}
+
+const RECEIPT_IDX: u64 = 184_635;
+const LIST_ENTRIES: u64 = 262_144;
+const LIST_DATE: &str = "2026-11-01T14:00:00Z (1793541600)";
+
+fn state_line(state: &str) -> String {
+    format!("state: {state}, as of {LIST_DATE}")
+}
+
+fn status_args(case: &Case, idx: Option<u64>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "status".into(),
+        case.status_list().expect("a status list").into(),
+        "--trust".into(),
+        case.input("trust.json").into(),
+        "--trust-pin".into(),
+        case.pin().into(),
+        "--now".into(),
+        case.now.to_string().into(),
+        "--skew".into(),
+        case.skew.to_string().into(),
+    ];
+    if let Some(idx) = idx {
+        args.push("--idx".into());
+        args.push(idx.to_string().into());
+    }
+    args
+}
+
+fn status_with(case: &Case, idx: Option<u64>, extra: &[&str]) -> Vec<OsString> {
+    let mut args = status_args(case, idx);
+    args.extend(extra.iter().map(OsString::from));
+    args
+}
+
+fn status_core(case: &Case, idx: Option<u64>, edit: impl FnOnce(&mut VerifyOptions)) -> Report {
+    let token = fs::read(case.status_list().expect("a status list")).expect("a token");
+    let bundle = case.bundle();
+    let mut options = case.options();
+    options.require_status = false;
+    edit(&mut options);
+    verify_status_list_token(&token, &bundle, idx, &options)
+}
+
+fn json(output: &Output) -> Value {
+    serde_json::from_str(&stdout(output))
+        .unwrap_or_else(|_| panic!("a JSON report: {}{}", stdout(output), stderr(output)))
+}
+
+fn check_of<'a>(report: &'a Value, id: &str) -> &'a Value {
+    report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|check| check["id"] == id)
+        .unwrap_or_else(|| panic!("no check {id}: {report}"))
+}
+
+fn check_ids(report: &Value) -> Vec<&str> {
+    report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .map(|check| check["id"].as_str().expect("an id"))
+        .collect()
+}
+
+fn fatal_of(report: &Value) -> &Value {
+    report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .find(|check| check["status"] == "fail")
+        .unwrap_or_else(|| panic!("no failed check: {report}"))
+}
+
+fn warned(report: &Value) -> Vec<&str> {
+    report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .filter(|check| check["status"] == "warn")
+        .filter_map(|check| check["code"].as_str())
+        .collect()
+}
+
+fn assert_fails(what: &str, output: &Output, exit: i32, error: &str, detail: &str) {
+    assert_eq!(
+        code(output),
+        exit,
+        "{what}: {}{}",
+        stdout(output),
+        stderr(output)
+    );
+    let report = json(output);
+    assert_eq!(report["result"], "invalid", "{what}");
+    let failed = fatal_of(&report);
+    assert_eq!(failed["code"], error, "{what}: {failed}");
+    assert!(
+        failed["detail"]
+            .as_str()
+            .expect("a detail")
+            .contains(detail),
+        "{what}: {failed}"
+    );
+}
+
+fn tampered(case: &Case, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
+    let mut token: Value = serde_json::from_slice(
+        &fs::read(case.status_list().expect("a status list")).expect("a token"),
+    )
+    .expect("a General token");
+    edit(&mut token);
+    let path = scratch(name).join("status-list.json");
+    fs::write(&path, token.to_string()).expect("write");
+    path
+}
+
+fn with_list(case: &Case, list: &Path) -> Vec<OsString> {
+    let mut args = status_args(case, Some(RECEIPT_IDX));
+    args[1] = list.as_os_str().to_owned();
+    args
+}
+
+#[test]
+fn receipt_with_a_status_list_reads_the_state_and_says_the_date_it_is_of() {
+    let case = Case::status("S-001");
+    let output = run(with(&case, &["--format", "text"]));
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    let text = stdout(&output);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[lines.len() - 2],
+        "state: valid, as of 2026-11-01T14:00:00Z (1793541600)"
+    );
+    assert_eq!(lines[lines.len() - 1], "result: valid");
+    assert!(
+        lines.contains(
+            &"pass status: the entry reads VALID in the list issued at 1793541600: the state as of that date, not the state now"
+        ),
+        "{text}"
+    );
+    let output = run(case.args());
+    let report = json(&output);
+    assert_eq!(report["status"]["state"], "valid");
+    assert_eq!(report["status"]["as_of"], 1_793_541_600);
+    assert_eq!(report["status"]["idx"], RECEIPT_IDX);
+}
+
+#[test]
+fn the_text_of_every_status_vector_says_the_date_of_the_state_it_reads_and_never_claims_the_present()
+ {
+    for (id, exit, result, _, _, state) in STATUS_VECTORS {
+        let case = Case::status(id);
+        let output = run(with(&case, &["--format", "text"]));
+        assert_eq!(code(&output), exit, "{id}: {}", stderr(&output));
+        let text = stdout(&output);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.last().copied(),
+            Some(format!("result: {result}").as_str()),
+            "{id}"
+        );
+        let states: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("state:"))
+            .collect();
+        match state {
+            Some(state) if state != "unknown" => {
+                assert_eq!(states, [state_line(state)], "{id}: {text}");
+                assert_eq!(lines[lines.len() - 2], state_line(state), "{id}");
+            }
+            _ => assert!(
+                states.is_empty(),
+                "{id}: a state that was not read has no date: {text}"
+            ),
+        }
+        for claim in [
+            "currently",
+            "at present",
+            "still valid",
+            "not revoked",
+            "valid now",
+            "is valid today",
+        ] {
+            assert!(!text.contains(claim), "{id}: `{claim}` in {text}");
+        }
+        assert!(
+            states.iter().all(|line| !line.contains("now")),
+            "{id}: {states:?}"
+        );
+    }
+    let case = Case::vector("R-001");
+    let output = run(with(&case, &["--format", "text"]));
+    assert!(
+        !stdout(&output)
+            .lines()
+            .any(|line| line.starts_with("state:")),
+        "a receipt with no status list has no state to date"
+    );
+}
+
+#[test]
+fn a_status_list_is_accepted_in_both_forms_whatever_surrounds_the_compact_one() {
+    let dir = scratch("compact-whitespace");
+    let case = Case::status("S-009");
+    let list = fs::read_to_string(case.status_list().expect("a list")).expect("a compact token");
+    let expected = run(case.args());
+    assert_eq!(code(&expected), 0, "{}", stderr(&expected));
+    let report = json(&expected);
+    assert_eq!(warned(&report), ["W_STATUS_CLASSICAL_ONLY"]);
+    for (name, text) in [
+        ("newline", format!("{}\n", list.trim())),
+        ("padded", format!("\n  {}\r\n\n", list.trim())),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, text).expect("write");
+        let mut args = case.args();
+        let at = args
+            .iter()
+            .position(|arg| arg == "--status-list")
+            .expect("the flag");
+        args[at + 1] = path.into_os_string();
+        let output = run(&args);
+        assert_eq!(code(&output), 0, "{name}: {}", stderr(&output));
+        assert_eq!(output.stdout, expected.stdout, "{name}");
+    }
+    let general = Case::status("S-001");
+    let output = run(general.args());
+    assert_eq!(code(&output), 0);
+    assert!(warned(&json(&output)).is_empty());
+}
+
+#[test]
+fn accept_suspended_accepts_a_suspension_with_a_warning_and_nothing_else() {
+    let case = Case::status("S-003");
+    let without = run(case.args());
+    assert_fails(
+        "a suspension",
+        &without,
+        1,
+        "E_STATUS_SUSPENDED",
+        "the entry reads SUSPENDED in the list issued at 1793541600",
+    );
+    assert_eq!(json(&without)["status"]["state"], "suspended");
+
+    let accepted = run(with(&case, &["--accept-suspended"]));
+    assert_eq!(code(&accepted), 0, "{}", stderr(&accepted));
+    let report = json(&accepted);
+    assert_eq!(report["result"], "valid");
+    let status = check_of(&report, "status");
+    assert_eq!(status["status"], "warn");
+    assert_eq!(status["code"], "W_STATUS_SUSPENDED");
+    assert_eq!(report["status"]["state"], "suspended");
+    assert_eq!(report["status"]["as_of"], 1_793_541_600);
+    let bundle = case.bundle();
+    let token = fs::read(case.status_list().expect("a list")).expect("a token");
+    let expected = case.core(&bundle, None, |inputs, options| {
+        options.accept_suspended = true;
+        inputs.status_list_token = Some(&token);
+    });
+    assert_eq!(stdout(&accepted), expected.to_json());
+
+    for (id, error, name) in [
+        ("S-002", "E_STATUS_INVALID", "INVALID"),
+        ("S-005", "E_STATUS_CONSUMED", "CONSUMED"),
+    ] {
+        let case = Case::status(id);
+        let output = run(with(&case, &["--accept-suspended"]));
+        assert_fails(
+            id,
+            &output,
+            1,
+            error,
+            &format!("the entry reads {name} in the list issued at 1793541600"),
+        );
+        assert_eq!(output.stdout, run(case.args()).stdout, "{id}: no effect");
+    }
+
+    let case = Case::status("S-001");
+    let output = run(with(&case, &["--accept-suspended"]));
+    assert_eq!(code(&output), 0);
+    assert_eq!(
+        output.stdout,
+        run(case.args()).stdout,
+        "a valid entry: no effect"
+    );
+}
+
+#[test]
+fn status_max_age_replaces_the_ttl_of_the_list_in_both_directions() {
+    let case = Case::status("S-001");
+    assert_eq!(case.now - 1_793_541_600, 1800);
+    let fresh = run(case.args());
+    assert!(
+        warned(&json(&fresh)).is_empty(),
+        "the ttl of 3600 allows 1800"
+    );
+
+    let stale = run(with(&case, &["--status-max-age", "1799"]));
+    assert_eq!(code(&stale), 0, "{}", stderr(&stale));
+    let report = json(&stale);
+    assert_eq!(warned(&report), ["W_STATUS_STALE"]);
+    let freshness = check_of(&report, "status_freshness");
+    assert_eq!(freshness["code"], "W_STATUS_STALE");
+    assert_eq!(
+        freshness["detail"],
+        "the list is 1800 seconds old and status_max_age allows 1799"
+    );
+    assert_eq!(
+        report["status"]["state"], "valid",
+        "a stale list is still read"
+    );
+    assert_eq!(report["status"]["as_of"], 1_793_541_600);
+
+    let exact = run(with(&case, &["--status-max-age", "1800"]));
+    assert_eq!(code(&exact), 0);
+    assert!(
+        warned(&json(&exact)).is_empty(),
+        "stale one second later, not at 1800"
+    );
+
+    let old = Case::status("S-006");
+    let by_ttl = json(&run(old.args()));
+    assert_eq!(
+        check_of(&by_ttl, "status_freshness")["detail"],
+        "the list is 7200 seconds old and the ttl of the token allows 3600"
+    );
+    let larger = run(with(&old, &["--status-max-age", "7200"]));
+    assert_eq!(code(&larger), 0);
+    assert!(
+        warned(&json(&larger)).is_empty(),
+        "a larger age than the ttl"
+    );
+    let smaller = run(with(&old, &["--status-max-age", "7199"]));
+    let report = json(&smaller);
+    assert_eq!(warned(&report), ["W_STATUS_STALE"]);
+    assert_eq!(
+        check_of(&report, "status_freshness")["detail"],
+        "the list is 7200 seconds old and status_max_age allows 7199"
+    );
+
+    let zero = run(with(&case, &["--status-max-age", "0"]));
+    assert_eq!(warned(&json(&zero)), ["W_STATUS_STALE"]);
+}
+
+#[test]
+fn an_expired_list_with_require_status_is_indeterminate_and_without_it_the_state_stays_unknown() {
+    let case = Case::status("S-007");
+    let output = run(case.args());
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(report["result"], "indeterminate");
+    assert_eq!(report["status"]["state"], "unknown");
+    assert!(report["status"]["as_of"].is_null());
+    let status = check_of(&report, "status");
+    assert_eq!(status["status"], "skipped");
+    assert_eq!(status["code"], "W_STATUS_UNKNOWN");
+    assert_eq!(
+        status["detail"],
+        "the list has expired, so it says nothing of the state now"
+    );
+    let freshness = check_of(&report, "status_freshness");
+    assert_eq!(freshness["code"], "W_STATUS_STALE");
+    assert!(
+        freshness["detail"]
+            .as_str()
+            .expect("a detail")
+            .contains("the token expired at 1793628000"),
+        "{freshness}"
+    );
+
+    let mut args = case.args();
+    args.retain(|arg| arg != "--require-status");
+    let output = run(&args);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(report["result"], "valid");
+    assert_eq!(warned(&report), ["W_STATUS_STALE"]);
+    assert_eq!(check_of(&report, "status")["code"], "W_STATUS_UNKNOWN");
+    assert_eq!(report["status"]["state"], "unknown");
+}
+
+fn index_of_each_state() -> [(u64, &'static str, &'static str, i32); 4] {
+    [
+        (0, "E_STATUS_INVALID", "INVALID", 1),
+        (1, "E_STATUS_SUSPENDED", "SUSPENDED", 1),
+        (2, "E_STATUS_CONSUMED", "CONSUMED", 1),
+        (3, "E_STATUS_INVALID", "INVALID", 1),
+    ]
+}
+
+#[test]
+fn status_reads_the_state_of_the_entry_and_exits_with_the_verdict_of_that_state() {
+    let table = [
+        ("S-001", 0, "valid", None, "valid"),
+        ("S-002", 1, "invalid", Some("E_STATUS_INVALID"), "invalid"),
+        (
+            "S-003",
+            1,
+            "invalid",
+            Some("E_STATUS_SUSPENDED"),
+            "suspended",
+        ),
+        ("S-005", 1, "invalid", Some("E_STATUS_CONSUMED"), "consumed"),
+    ];
+    for (id, exit, result, fatal, state) in table {
+        let case = Case::status(id);
+        let output = run(status_args(&case, Some(RECEIPT_IDX)));
+        assert_eq!(
+            code(&output),
+            exit,
+            "{id}: {}{}",
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(output.stderr.is_empty(), "{id}: {}", stderr(&output));
+        let report = json(&output);
+        assert_eq!(report["result"], result, "{id}");
+        assert_eq!(
+            report["checks"]
+                .as_array()
+                .expect("checks")
+                .iter()
+                .find(|check| check["status"] == "fail")
+                .and_then(|check| check["code"].as_str()),
+            fatal,
+            "{id}"
+        );
+        assert_eq!(
+            report["status"],
+            serde_json::json!({
+                "state": state,
+                "as_of": 1_793_541_600_u64,
+                "uri": "https://status.glemo.io/receipts/2026-11/07",
+                "idx": RECEIPT_IDX,
+            }),
+            "{id}"
+        );
+        assert!(report["claims"].is_null(), "{id}");
+        assert_eq!(
+            output.stdout,
+            status_core(&case, Some(RECEIPT_IDX), |_| {})
+                .to_json()
+                .into_bytes(),
+            "{id}: the report of the library, unchanged"
+        );
+        let ids = check_ids(&report);
+        assert_eq!(
+            &ids[..3],
+            ["trust_bundle", "status_token", "status"],
+            "{id}"
+        );
+    }
+
+    let case = Case::status("S-004");
+    let output = run(status_with(
+        &case,
+        Some(RECEIPT_IDX),
+        &["--accept-suspended"],
+    ));
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(report["result"], "valid");
+    assert_eq!(check_of(&report, "status")["code"], "W_STATUS_SUSPENDED");
+    assert_eq!(report["status"]["state"], "suspended");
+    let without = run(status_args(&case, Some(RECEIPT_IDX)));
+    assert_fails(
+        "S-004 without the flag",
+        &without,
+        1,
+        "E_STATUS_SUSPENDED",
+        "the entry reads SUSPENDED",
+    );
+    let consumed = Case::status("S-002");
+    let output = run(status_with(
+        &consumed,
+        Some(RECEIPT_IDX),
+        &["--accept-suspended"],
+    ));
+    assert_fails(
+        "a revoked entry with --accept-suspended",
+        &output,
+        1,
+        "E_STATUS_INVALID",
+        "the entry reads INVALID in the list issued at 1793541600",
+    );
+}
+
+#[test]
+fn status_reads_any_entry_of_the_list_by_its_index() {
+    let case = Case::status("S-001");
+    for (idx, error, name, exit) in index_of_each_state() {
+        let output = run(status_args(&case, Some(idx)));
+        assert_fails(
+            &format!("entry {idx}"),
+            &output,
+            exit,
+            error,
+            &format!("the entry reads {name} in the list issued at 1793541600"),
+        );
+        let report = json(&output);
+        assert_eq!(report["status"]["idx"], idx);
+        assert_eq!(report["status"]["state"], name.to_lowercase());
+    }
+    let last = run(status_args(&case, Some(LIST_ENTRIES - 1)));
+    assert_fails(
+        "the last entry",
+        &last,
+        1,
+        "E_STATUS_INVALID",
+        "the entry reads INVALID",
+    );
+    assert_eq!(json(&last)["status"]["idx"], LIST_ENTRIES - 1);
+}
+
+#[test]
+fn an_index_beyond_the_list_is_a_token_error_and_no_statement_about_the_status() {
+    let case = Case::status("S-001");
+    for idx in [LIST_ENTRIES, LIST_ENTRIES + 1, u64::MAX] {
+        let output = run(status_args(&case, Some(idx)));
+        assert_fails(
+            &format!("index {idx}"),
+            &output,
+            1,
+            "E_STATUS_TOKEN",
+            &format!("the index {idx} is beyond the {LIST_ENTRIES} entries of the list"),
+        );
+        let report = json(&output);
+        assert!(report["status"].is_null(), "no state is claimed");
+        assert!(report["claims"].is_null());
+    }
+}
+
+#[test]
+fn status_without_an_index_checks_only_the_token_and_reads_no_entry() {
+    for id in ["S-001", "S-002", "S-003", "S-005"] {
+        let case = Case::status(id);
+        let output = run(status_args(&case, None));
+        assert_eq!(
+            code(&output),
+            0,
+            "{id}: {}{}",
+            stdout(&output),
+            stderr(&output)
+        );
+        let report = json(&output);
+        assert_eq!(report["result"], "valid", "{id}");
+        assert_eq!(check_ids(&report), ["trust_bundle", "status_token"], "{id}");
+        assert_eq!(
+            report["status"],
+            serde_json::json!({
+                "state": "unknown",
+                "as_of": null,
+                "uri": "https://status.glemo.io/receipts/2026-11/07",
+                "idx": null,
+            }),
+            "{id}: the list is named and no entry is read"
+        );
+        assert_eq!(
+            output.stdout,
+            status_core(&case, None, |_| {}).to_json().into_bytes(),
+            "{id}"
+        );
+    }
+    let case = Case::status("S-009");
+    let output = run(status_args(&case, None));
+    assert_eq!(code(&output), 0);
+    assert_eq!(warned(&json(&output)), ["W_STATUS_CLASSICAL_ONLY"]);
+    let case = Case::status("S-010");
+    let output = run(status_args(&case, None));
+    assert_fails(
+        "bits of 1",
+        &output,
+        1,
+        "E_STATUS_TOKEN",
+        "status list token status_list.bits is missing or is not 2",
+    );
+    let case = Case::status("S-008");
+    let output = run(status_args(&case, None));
+    assert_eq!(
+        code(&output),
+        0,
+        "without a receipt there is no uri that the sub must equal"
+    );
+}
+
+#[test]
+fn status_on_a_stale_list_warns_and_on_an_expired_list_reads_no_state() {
+    let stale = Case::status("S-006");
+    let output = run(status_args(&stale, Some(RECEIPT_IDX)));
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(warned(&report), ["W_STATUS_STALE"]);
+    assert_eq!(report["status"]["state"], "valid");
+    assert_eq!(report["status"]["as_of"], 1_793_541_600);
+    assert_eq!(
+        check_of(&report, "status_freshness")["detail"],
+        "the list is 7200 seconds old and the ttl of the token allows 3600"
+    );
+    let output = run(status_with(
+        &stale,
+        Some(RECEIPT_IDX),
+        &["--status-max-age", "7200"],
+    ));
+    assert!(warned(&json(&output)).is_empty());
+    let output = run(status_args(&stale, None));
+    assert_eq!(code(&output), 0);
+    assert_eq!(warned(&json(&output)), ["W_STATUS_STALE"]);
+
+    let expired = Case::status("S-007");
+    let output = run(status_args(&expired, Some(RECEIPT_IDX)));
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(report["result"], "indeterminate");
+    assert_eq!(
+        report["status"],
+        serde_json::json!({
+            "state": "unknown",
+            "as_of": null,
+            "uri": "https://status.glemo.io/receipts/2026-11/07",
+            "idx": RECEIPT_IDX,
+        }),
+        "an expired list gives no state, and the report still names the list and the entry"
+    );
+    assert_eq!(warned(&report), ["W_STATUS_STALE"]);
+    assert_eq!(check_of(&report, "status")["code"], "W_STATUS_UNKNOWN");
+    assert_eq!(
+        output.stdout,
+        status_core(&expired, Some(RECEIPT_IDX), |_| {})
+            .to_json()
+            .into_bytes()
+    );
+
+    let output = run(status_args(&expired, None));
+    assert_eq!(code(&output), 0, "the token alone is still a good token");
+    let report = json(&output);
+    assert_eq!(warned(&report), ["W_STATUS_STALE"]);
+    assert_eq!(report["status"]["state"], "unknown");
+    assert_eq!(
+        report["status"]["uri"],
+        "https://status.glemo.io/receipts/2026-11/07"
+    );
+    assert!(report["status"]["idx"].is_null());
+
+    let output = run(status_with(&expired, Some(RECEIPT_IDX), &["--historical"]));
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(report["status"]["state"], "valid");
+    assert_eq!(report["status"]["as_of"], 1_793_541_600);
+    assert_eq!(warned(&report), ["W_STATUS_STALE"]);
+}
+
+#[test]
+fn status_skew_decides_whether_a_list_from_the_future_is_one() {
+    let case = Case::status("S-001");
+    let early = (1_793_541_600_u64 - 600).to_string();
+    let mut args = status_args(&case, Some(RECEIPT_IDX));
+    let at = args.iter().position(|arg| arg == "--now").expect("--now");
+    args[at + 1] = early.clone().into();
+    let output = run(&args);
+    assert_fails(
+        "a list issued 600 seconds after the clock, with a skew of 300",
+        &output,
+        1,
+        "E_STATUS_TOKEN",
+        "iat is in the future beyond the skew",
+    );
+    let at = args.iter().position(|arg| arg == "--skew").expect("--skew");
+    args[at + 1] = "600".into();
+    let output = run(&args);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(json(&output)["status"]["state"], "valid");
+    args[at + 1] = "599".into();
+    assert_eq!(code(&run(&args)), 1);
+}
+
+#[test]
+fn status_refuses_a_token_that_does_not_verify_and_says_which_signature() {
+    let case = Case::status("S-001");
+    let flip = |text: &mut Value, index: usize| {
+        let signature = text["signatures"][index]["signature"]
+            .as_str()
+            .expect("a signature")
+            .to_owned();
+        let first = if signature.starts_with('A') { 'B' } else { 'A' };
+        text["signatures"][index]["signature"] = format!("{first}{}", &signature[1..]).into();
+    };
+    for (index, name) in [
+        (0, "signature 0 (ES256) does not verify"),
+        (1, "signature 1 (ML-DSA-65) does not verify"),
+    ] {
+        let path = tampered(&case, &format!("flip-{index}"), |token| flip(token, index));
+        let output = run(with_list(&case, &path));
+        assert_fails(name, &output, 1, "E_STATUS_TOKEN", name);
+        assert!(json(&output)["status"].is_null());
+        let mut args = with_list(&case, &path);
+        args.retain(|arg| arg != "--idx" && arg != RECEIPT_IDX.to_string().as_str());
+        assert_fails(
+            &format!("{name}, no index"),
+            &run(&args),
+            1,
+            "E_STATUS_TOKEN",
+            name,
+        );
+    }
+    let payload = tampered(&case, "payload", |token| {
+        let text = token["payload"].as_str().expect("a payload").to_owned();
+        let first = if text.starts_with('e') { 'f' } else { 'e' };
+        token["payload"] = format!("{first}{}", &text[1..]).into();
+    });
+    let output = run(with_list(&case, &payload));
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    assert_eq!(json(&output)["result"], "invalid");
+    assert_eq!(fatal_of(&json(&output))["code"], "E_STATUS_TOKEN");
+
+    let one_signature = tampered(&case, "one-signature", |token| {
+        token["signatures"]
+            .as_array_mut()
+            .expect("signatures")
+            .truncate(1);
+    });
+    let output = run(with_list(&case, &one_signature));
+    assert_eq!(code(&output), 1, "{}", stdout(&output));
+    assert_eq!(fatal_of(&json(&output))["code"], "E_STATUS_TOKEN");
+}
+
+#[test]
+fn status_refuses_a_file_that_is_not_a_token_with_a_message_and_exit_1() {
+    let case = Case::status("S-001");
+    let dir = scratch("not-a-token");
+    for (name, contents) in [
+        ("text", "this is not a token".as_bytes().to_vec()),
+        ("empty", Vec::new()),
+        ("json", b"{\"payload\": 1}".to_vec()),
+        ("array", b"[]".to_vec()),
+        ("compact", b"a.b.c".to_vec()),
+        ("binary", vec![0xff, 0xfe, 0x00, 0x01]),
+        (
+            "a receipt",
+            fs::read(case.input("receipt.json")).expect("a receipt"),
+        ),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, contents).expect("write");
+        for idx in [None, Some(RECEIPT_IDX)] {
+            let mut args = status_args(&case, idx);
+            args[1] = path.clone().into_os_string();
+            let output = run(&args);
+            assert_fails(
+                name,
+                &output,
+                1,
+                "E_STATUS_TOKEN",
+                "not a well-formed status list token",
+            );
+            assert!(output.stderr.is_empty(), "{name}: {}", stderr(&output));
+            let report = json(&output);
+            assert!(report["status"].is_null(), "{name}");
+            assert_eq!(
+                check_ids(&report),
+                ["trust_bundle", "status_token"],
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn status_input_and_trust_errors_have_the_exit_codes_of_the_receipt_command() {
+    let case = Case::status("S-001");
+    let dir = scratch("status-inputs");
+    let missing = dir.join("missing");
+
+    let mut args = status_args(&case, Some(RECEIPT_IDX));
+    args[1] = missing.clone().into_os_string();
+    let output = run(&args);
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr(&output).starts_with("glemo-verify: cannot read status list token "),
+        "{}",
+        stderr(&output)
+    );
+    assert!(stderr(&output).contains("missing"), "{}", stderr(&output));
+
+    let mut args = status_args(&case, Some(RECEIPT_IDX));
+    args[1] = dir.clone().into_os_string();
+    let output = run(&args);
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("not a regular file"),
+        "{}",
+        stderr(&output)
+    );
+
+    let large = dir.join("large");
+    let file = fs::File::create(&large).expect("a file");
+    file.set_len(MAX_INPUT_BYTES + 1).expect("a sparse file");
+    let mut args = status_args(&case, Some(RECEIPT_IDX));
+    args[1] = large.into_os_string();
+    let output = run(&args);
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("larger than"),
+        "{}",
+        stderr(&output)
+    );
+
+    let mut args = status_args(&case, Some(RECEIPT_IDX));
+    args[3] = missing.into_os_string();
+    let output = run(&args);
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("cannot read trust bundle"),
+        "{}",
+        stderr(&output)
+    );
+
+    let garbage = dir.join("garbage.json");
+    fs::write(&garbage, "this is not a trust bundle").expect("write");
+    let mut args = status_args(&case, Some(RECEIPT_IDX));
+    args[3] = garbage.into_os_string();
+    let output = run(&args);
+    assert_eq!(code(&output), 3, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("not well-formed JSON"),
+        "{}",
+        stderr(&output)
+    );
+
+    let not_a_bundle = dir.join("not-a-bundle.json");
+    fs::write(&not_a_bundle, "{\"payload\": 1}").expect("write");
+    let mut args = status_args(&case, Some(RECEIPT_IDX));
+    args[3] = not_a_bundle.into_os_string();
+    let output = run(&args);
+    assert_eq!(code(&output), 4, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr(&output).contains("trust bundle not accepted"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn status_without_a_pin_or_with_another_one_is_a_trust_error_as_it_is_for_a_receipt() {
+    let case = Case::status("S-001");
+    let receipt = run({
+        let mut args = case.args();
+        args.drain(4..6);
+        args
+    });
+    assert_eq!(code(&receipt), 4);
+
+    let mut args = status_args(&case, Some(RECEIPT_IDX));
+    args.drain(4..6);
+    let output = run(&args);
+    assert_eq!(code(&output), 4, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        stderr(&output),
+        stderr(&receipt),
+        "the same message as `receipt`"
+    );
+    assert!(
+        stderr(&output).contains("--trust-pin"),
+        "{}",
+        stderr(&output)
+    );
+
+    let mut args = status_args(&case, Some(RECEIPT_IDX));
+    args[5] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
+    let output = run(&args);
+    assert_eq!(code(&output), 4, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr(&output).contains("E_KEY_UNKNOWN"),
+        "{}",
+        stderr(&output)
+    );
+
+    let mut args = status_args(&case, Some(RECEIPT_IDX));
+    args[7] = "1900000000".into();
+    let output = run(&args);
+    assert_eq!(
+        code(&output),
+        4,
+        "an expired bundle in operational mode: {}",
+        stderr(&output)
+    );
+    let report = json(&output);
+    assert_eq!(report["result"], "invalid");
+    assert_eq!(check_of(&report, "trust_bundle")["code"], "E_TIME_EXP");
+    args.push("--historical".into());
+    let output = run(&args);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(
+        check_of(&report, "trust_bundle")["code"],
+        "W_BUNDLE_EXPIRED"
+    );
+    assert_eq!(report["status"]["state"], "valid");
+}
+
+#[test]
+fn status_usage_errors_are_exit_64_with_a_message_and_nothing_on_stdout() {
+    let case = Case::status("S-001");
+    let missing = "/nonexistent/status-list.json";
+    let cases: Vec<(&str, Vec<OsString>, &str)> = vec![
+        ("no list", vec!["status".into()], "<LIST>"),
+        (
+            "no trust bundle",
+            vec!["status".into(), missing.into()],
+            "--trust",
+        ),
+        (
+            "an unknown flag",
+            status_with(&case, None, &["--bogus"]),
+            "--bogus",
+        ),
+        (
+            "--require-status, which the index already asks",
+            status_with(&case, Some(RECEIPT_IDX), &["--require-status"]),
+            "--require-status",
+        ),
+        (
+            "--strict-revocation, which a list has no use for",
+            status_with(&case, None, &["--strict-revocation"]),
+            "--strict-revocation",
+        ),
+        (
+            "--status-list, which `status` takes as its argument",
+            status_with(&case, None, &["--status-list", missing]),
+            "--status-list",
+        ),
+        (
+            "--online",
+            status_with(&case, None, &["--online"]),
+            "--online",
+        ),
+        (
+            "--accept-suspended without an index",
+            status_with(&case, None, &["--accept-suspended"]),
+            "--idx",
+        ),
+        (
+            "a second list",
+            status_with(&case, None, &[missing]),
+            "unexpected argument",
+        ),
+        (
+            "an index that is not a number",
+            status_with(&case, None, &["--idx", "first"]),
+            "--idx",
+        ),
+        (
+            "a negative index",
+            status_with(&case, None, &["--idx", "-1"]),
+            "unexpected argument '-1'",
+        ),
+        (
+            "an index beyond 64 bits",
+            status_with(&case, None, &["--idx", "18446744073709551616"]),
+            "--idx",
+        ),
+        (
+            "an empty index",
+            status_with(&case, None, &["--idx", ""]),
+            "--idx",
+        ),
+        (
+            "an index twice",
+            status_with(&case, Some(1), &["--idx", "2"]),
+            "--idx",
+        ),
+        (
+            "a flag without its value",
+            status_with(&case, None, &["--idx"]),
+            "--idx",
+        ),
+        (
+            "a clock that is not a number",
+            status_with(&case, None, &["--now", "yesterday"]),
+            "--now",
+        ),
+        (
+            "a negative skew",
+            status_with(&case, None, &["--skew", "-1"]),
+            "unexpected argument '-1'",
+        ),
+        (
+            "a maximum age that is not a number",
+            status_with(&case, None, &["--status-max-age", "soon"]),
+            "--status-max-age",
+        ),
+        (
+            "a negative maximum age",
+            status_with(&case, None, &["--status-max-age", "-5"]),
+            "unexpected argument '-5'",
+        ),
+        (
+            "a pin that is not a hash",
+            {
+                let mut args = status_args(&case, None);
+                args[5] = "not-a-pin".into();
+                args
+            },
+            "--trust-pin",
+        ),
+        (
+            "an unknown format",
+            status_with(&case, None, &["--format", "xml"]),
+            "expected json or text",
+        ),
+        (
+            "the sarif format",
+            status_with(&case, None, &["--format", "sarif"]),
+            "not available",
+        ),
+    ];
+    for (what, args, message) in cases {
+        let output = run(&args);
+        assert_eq!(code(&output), 64, "{what}: {}", stderr(&output));
+        assert!(output.stdout.is_empty(), "{what}: nothing on stdout");
+        assert!(
+            stderr(&output).contains(message),
+            "{what}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn status_prints_text_quietly_or_as_an_error_on_a_warning_as_the_receipt_command_does() {
+    let case = Case::status("S-001");
+    let output = run(status_with(&case, Some(RECEIPT_IDX), &["--format", "text"]));
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "pass trust_bundle: the trust bundle is current\n\
+         pass status_token: the status list token is signed by ES256 and ML-DSA-65 keys of a status list issuer\n\
+         pass status: the entry reads VALID in the list issued at 1793541600: the state as of that date, not the state now\n\
+         list: https://status.glemo.io/receipts/2026-11/07\n\
+         state: entry 184635 is valid, as of 2026-11-01T14:00:00Z (1793541600)\n\
+         result: valid\n"
+    );
+    let output = run(status_with(&case, None, &["--format", "text"]));
+    assert_eq!(
+        stdout(&output),
+        "pass trust_bundle: the trust bundle is current\n\
+         pass status_token: the status list token is signed by ES256 and ML-DSA-65 keys of a status list issuer\n\
+         list: https://status.glemo.io/receipts/2026-11/07\n\
+         state: no entry was read, because no --idx was given: only the token was checked\n\
+         result: valid\n",
+        "no entry was read, and the output says so"
+    );
+    let revoked = Case::status("S-002");
+    let output = run(status_with(
+        &revoked,
+        Some(RECEIPT_IDX),
+        &["--format", "text"],
+    ));
+    assert_eq!(code(&output), 1);
+    assert!(
+        stdout(&output).ends_with(&format!(
+            "fail status E_STATUS_INVALID: the entry reads INVALID in the list issued at 1793541600\nlist: https://status.glemo.io/receipts/2026-11/07\nstate: entry 184635 is invalid, as of {LIST_DATE}\nresult: invalid\n"
+        )),
+        "{}",
+        stdout(&output)
+    );
+    let output = run(status_with(&case, Some(RECEIPT_IDX), &["--format", "json"]));
+    assert!(stdout(&output).starts_with("{\"result\":\"valid\""));
+
+    for (id, extra, exit) in [
+        ("S-001", vec!["--quiet"], 0),
+        ("S-002", vec!["--quiet"], 1),
+        ("S-007", vec!["--quiet"], 2),
+        ("S-010", vec!["--quiet"], 1),
+    ] {
+        let case = Case::status(id);
+        let output = run(status_with(&case, Some(RECEIPT_IDX), &extra));
+        assert_eq!(code(&output), exit, "{id}");
+        assert!(output.stdout.is_empty(), "{id}: --quiet prints no report");
+        assert!(output.stderr.is_empty(), "{id}");
+    }
+
+    assert_eq!(
+        code(&run(status_with(
+            &case,
+            Some(RECEIPT_IDX),
+            &["--warnings-as-errors"]
+        ))),
+        0,
+        "a fresh list carries no warning"
+    );
+    for (id, idx) in [
+        ("S-006", Some(RECEIPT_IDX)),
+        ("S-009", Some(RECEIPT_IDX)),
+        ("S-006", None),
+    ] {
+        let case = Case::status(id);
+        assert_eq!(code(&run(status_args(&case, idx))), 0, "{id}");
+        assert_eq!(
+            code(&run(status_with(&case, idx, &["--warnings-as-errors"]))),
+            1,
+            "{id}: a valid result with a warning exits 1"
+        );
+    }
+    let case = Case::status("S-004");
+    let args = status_with(&case, Some(RECEIPT_IDX), &["--accept-suspended"]);
+    assert_eq!(code(&run(&args)), 0);
+    let mut strict = args;
+    strict.push("--warnings-as-errors".into());
+    assert_eq!(code(&run(&strict)), 1, "W_STATUS_SUSPENDED");
+    let case = Case::status("S-002");
+    assert_eq!(
+        code(&run(status_with(
+            &case,
+            Some(RECEIPT_IDX),
+            &["--warnings-as-errors"]
+        ))),
+        1
+    );
+    let case = Case::status("S-007");
+    assert_eq!(
+        code(&run(status_with(
+            &case,
+            Some(RECEIPT_IDX),
+            &["--warnings-as-errors"]
+        ))),
+        2,
+        "indeterminate stays 2"
+    );
+}
+
+#[test]
+fn status_agrees_with_the_receipt_command_on_the_state_of_the_same_entry() {
+    for (id, _, _, _, _, state) in STATUS_VECTORS {
+        if matches!(id, "S-007" | "S-008" | "S-010" | "S-021" | "S-022") {
+            continue;
+        }
+        let case = Case::status(id);
+        let from_receipt = json(&run(case.args()));
+        let extra: &[&str] = if case.accept_suspended {
+            &["--accept-suspended"]
+        } else {
+            &[]
+        };
+        let from_status = json(&run(status_with(&case, Some(RECEIPT_IDX), extra)));
+        assert_eq!(from_receipt["status"], from_status["status"], "{id}");
+        assert_eq!(from_receipt["status"]["state"].as_str(), state, "{id}");
+        assert_eq!(from_receipt["result"], from_status["result"], "{id}");
+    }
+}
+
+#[test]
+fn the_help_of_status_lists_every_flag_and_says_what_an_index_is_for() {
+    let output = run(["status", "--help"]);
+    assert_eq!(code(&output), 0);
+    assert!(output.stderr.is_empty());
+    let help = stdout(&output);
+    for flag in [
+        "--idx",
+        "--trust",
+        "--trust-pin",
+        "--now",
+        "--skew",
+        "--historical",
+        "--status-max-age",
+        "--accept-suspended",
+        "--quiet",
+        "--warnings-as-errors",
+        "--format",
+    ] {
+        assert!(help.contains(flag), "{flag}: {help}");
+    }
+    for flag in [
+        "--require-status",
+        "--strict-revocation",
+        "--status-list",
+        "--online",
+    ] {
+        assert!(
+            !help.contains(flag),
+            "{flag} is not a flag of `status`: {help}"
+        );
+    }
+    let line = |flag: &str| -> String {
+        help.lines()
+            .find(|line| line.trim_start().starts_with(flag))
+            .unwrap_or_else(|| panic!("{flag}: {help}"))
+            .to_owned()
+    };
+    let idx = line("--idx");
+    assert!(idx.contains("without it"), "{idx}");
+    assert!(idx.contains("only the token"), "{idx}");
+    assert!(line("--accept-suspended").contains("--idx"), "{help}");
+    assert!(line("--status-max-age").contains("ttl"), "{help}");
+    assert!(line("--historical").contains("expired"), "{help}");
+    assert!(help.contains("as of"), "the date the state is of: {help}");
+    assert!(help.contains("Exit codes:"), "{help}");
+    let table = |code: &str| -> String {
+        help.lines()
+            .skip_while(|line| !line.starts_with("Exit codes:"))
+            .find(|line| line.trim_start().starts_with(code))
+            .unwrap_or_else(|| panic!("exit {code}: {help}"))
+            .to_owned()
+    };
+    let invalid = table("1 ");
+    assert!(invalid.contains("E_STATUS_TOKEN"), "{invalid}");
+    assert!(invalid.contains("not a status list token"), "{invalid}");
+    let input = table("3 ");
+    assert!(input.contains("cannot be read"), "{input}");
+    assert!(input.contains("16 MiB"), "{input}");
+    assert!(
+        input.contains("trust bundle that is not well-formed JSON"),
+        "{input}"
+    );
+    assert!(
+        !input.contains(
+            "a file that cannot be read, is larger than 16 MiB or is not well-formed JSON"
+        ),
+        "{input}"
+    );
+    assert!(!help.contains("conformance vector"), "{help}");
+    for stale in [
+        "not verified",
+        "this version",
+        "not available in this version",
+    ] {
+        assert!(!help.contains(stale), "`{stale}` in {help}");
+    }
+    let top = stdout(&run(["--help"]));
+    assert!(
+        top.lines()
+            .any(|line| line.trim_start().starts_with("status") && line.contains("status list")),
+        "{top}"
+    );
+}
+
+#[test]
+fn the_help_of_receipt_says_that_a_status_list_is_verified_and_what_the_new_flags_do() {
+    let output = run(["receipt", "--help"]);
+    assert_eq!(code(&output), 0);
+    let help = stdout(&output);
+    let line = |flag: &str| -> String {
+        help.lines()
+            .find(|line| line.trim_start().starts_with(flag))
+            .unwrap_or_else(|| panic!("{flag}: {help}"))
+            .to_owned()
+    };
+    let list = line("--status-list");
+    for text in [
+        "step 10",
+        "JWS General",
+        "compact",
+        "as of the date of the list",
+    ] {
+        assert!(list.contains(text), "`{text}` in {list}");
+    }
+    for stale in ["not verified", "this version"] {
+        assert!(!list.contains(stale), "`{stale}` in {list}");
+    }
+    let suspended = line("--accept-suspended");
+    assert!(suspended.contains("SUSPENDED"), "{suspended}");
+    assert!(suspended.contains("W_STATUS_SUSPENDED"), "{suspended}");
+    let age = line("--status-max-age");
+    assert!(age.contains("ttl"), "{age}");
+    assert!(age.contains("W_STATUS_STALE"), "{age}");
+    assert!(line("--require-status").contains("status list"), "{help}");
+    assert!(line("--historical").contains("status list"), "{help}");
+    let strict = line("--warnings-as-errors");
+    assert!(strict.contains("W_STATUS_UNKNOWN"), "{strict}");
+    assert!(strict.contains("W_INCLUSION_UNKNOWN"), "{strict}");
+    assert!(
+        strict.contains("without"),
+        "a list removes W_STATUS_UNKNOWN: {strict}"
+    );
+}
+
+fn lines_of(output: &Output) -> Vec<String> {
+    stdout(output).lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_text_of_status_names_the_list_and_the_entry_it_read_and_says_when_none_was_read() {
+    let alone = |case: &Case, idx: Option<u64>, extra: &[&str]| {
+        let mut flags = vec!["--format", "text"];
+        flags.extend(extra);
+        run(status_with(case, idx, &flags))
+    };
+    let tail = |output: &Output| -> Vec<String> {
+        let lines = lines_of(output);
+        lines[lines.len() - 3..].to_vec()
+    };
+
+    let other = Case::status("S-008");
+    let output = alone(&other, Some(RECEIPT_IDX), &[]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        tail(&output),
+        [
+            "list: https://status.glemo.io/receipts/2026-11/08".to_owned(),
+            format!("state: entry {RECEIPT_IDX} is valid, as of {LIST_DATE}"),
+            "result: valid".to_owned(),
+        ],
+        "the list of another receipt is named, so it cannot pass for the list of this one"
+    );
+
+    let revoked = Case::status("S-002");
+    let output = alone(&revoked, None, &[]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(
+        tail(&output),
+        [
+            "list: https://status.glemo.io/receipts/2026-11/07".to_owned(),
+            "state: no entry was read, because no --idx was given: only the token was checked"
+                .to_owned(),
+            "result: valid".to_owned(),
+        ],
+        "a list that marks entries INVALID, checked without an index"
+    );
+
+    let expired = Case::status("S-007");
+    let output = alone(&expired, None, &[]);
+    assert_eq!(code(&output), 0);
+    assert_eq!(
+        tail(&output)[1],
+        "state: no entry was read, because no --idx was given: only the token was checked"
+    );
+    let output = alone(&expired, Some(RECEIPT_IDX), &[]);
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(
+        tail(&output),
+        [
+            "list: https://status.glemo.io/receipts/2026-11/07".to_owned(),
+            format!("state: entry {RECEIPT_IDX} was not read"),
+            "result: indeterminate".to_owned(),
+        ]
+    );
+
+    for (id, idx, name) in [
+        ("S-003", RECEIPT_IDX, "suspended"),
+        ("S-005", RECEIPT_IDX, "consumed"),
+        ("S-001", 1, "suspended"),
+    ] {
+        let case = Case::status(id);
+        let output = alone(&case, Some(idx), &[]);
+        assert_eq!(
+            lines_of(&output)[lines_of(&output).len() - 2],
+            format!("state: entry {idx} is {name}, as of {LIST_DATE}"),
+            "{id}"
+        );
+    }
+    let case = Case::status("S-009");
+    let output = alone(&case, Some(RECEIPT_IDX), &[]);
+    assert!(
+        lines_of(&output).contains(&"list: https://status.glemo.io/receipts/2026-11/07".to_owned())
+    );
+
+    let case = Case::status("S-001");
+    let flipped = tampered(&case, "text-flipped", |token| {
+        let signature = token["signatures"][0]["signature"]
+            .as_str()
+            .expect("a signature")
+            .to_owned();
+        let first = if signature.starts_with('A') { 'B' } else { 'A' };
+        token["signatures"][0]["signature"] = format!("{first}{}", &signature[1..]).into();
+    });
+    let mut args = with_list(&case, &flipped);
+    args.extend(["--format", "text"].map(OsString::from));
+    let output = run(&args);
+    assert_eq!(code(&output), 1);
+    let lines = lines_of(&output);
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.starts_with("list:") && !line.starts_with("state:")),
+        "a token that is not authentic names no list and no state: {lines:?}"
+    );
+    assert_eq!(lines.last().map(String::as_str), Some("result: invalid"));
+    assert!(
+        lines.iter().any(|line| line
+            .starts_with("fail status_token E_STATUS_TOKEN: signature 0 (ES256) does not verify")),
+        "{lines:?}"
+    );
+
+    for id in ["S-001", "S-002", "S-006", "S-007", "S-008", "S-009"] {
+        let case = Case::status(id);
+        for idx in [None, Some(RECEIPT_IDX)] {
+            let text = stdout(&alone(&case, idx, &[]));
+            for claim in [
+                "currently",
+                "at present",
+                "still valid",
+                "not revoked",
+                "valid now",
+            ] {
+                assert!(!text.contains(claim), "{id}: `{claim}` in {text}");
+            }
+            assert!(
+                text.lines()
+                    .filter(|line| line.starts_with("list:") || line.starts_with("state:"))
+                    .all(|line| !line.contains("now")),
+                "{id}: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_receipt_flags_that_act_on_a_status_list_need_one() {
+    let case = Case::vector("R-001");
+    for (flag, args) in [
+        ("--accept-suspended", vec!["--accept-suspended"]),
+        ("--status-max-age", vec!["--status-max-age", "60"]),
+        ("both", vec!["--accept-suspended", "--status-max-age", "60"]),
+    ] {
+        let output = run(with(&case, &args));
+        assert_eq!(code(&output), 64, "{flag}: {}", stderr(&output));
+        assert!(output.stdout.is_empty(), "{flag}");
+        assert!(
+            stderr(&output).contains("--status-list"),
+            "{flag}: {}",
+            stderr(&output)
+        );
+    }
+    let listed = Case::status("S-003");
+    for args in [vec!["--accept-suspended"], vec!["--status-max-age", "60"]] {
+        assert_ne!(code(&run(with(&listed, &args))), 64, "{args:?}");
+    }
+    let help = stdout(&run(["receipt", "--help"]));
+    for flag in ["--accept-suspended", "--status-max-age"] {
+        let line = help
+            .lines()
+            .find(|line| line.trim_start().starts_with(flag))
+            .expect("the flag");
+        assert!(line.contains("needs --status-list"), "{line}");
+    }
 }

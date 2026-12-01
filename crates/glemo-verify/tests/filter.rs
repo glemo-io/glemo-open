@@ -38,7 +38,7 @@ fn names() -> Vec<String> {
 #[test]
 fn a_filter_selects_exactly_the_names_that_a_plain_glob_matcher_selects() {
     let names = names();
-    assert_eq!(names.len(), 71);
+    assert_eq!(names.len(), 97);
     for pattern in [
         "*",
         "**",
@@ -62,6 +62,16 @@ fn a_filter_selects_exactly_the_names_that_a_plain_glob_matcher_selects() {
         "*-00*-*",
         "TV-C-001??",
         "T*V*-*0*5",
+        "TV-S-*",
+        "TV-S-00?",
+        "*S-010",
+        "TV-S-0?7",
+        "TV-S-02?",
+        "*S-023",
+        "*S-026",
+        "TV-S-01?",
+        "*-S-*9",
+        "TV-?-00[",
     ] {
         let wanted: Vec<&String> = names
             .iter()
@@ -115,6 +125,7 @@ fn a_frozen_file_that_differs_names_the_first_byte_that_differs() {
     let cases = [
         ("TV-C/C-001/expected/canonical.json", "TV-C-001", 3_usize),
         ("TV-P/P-001/expected/report.json", "TV-P-001", 10),
+        ("TV-S/S-001/expected/report.json", "TV-S-001", 10),
     ];
     for (file, name, at) in cases {
         let path = corpus.join(file);

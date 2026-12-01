@@ -33,7 +33,7 @@ by a test of `glemo-vectors`. On the command line, `--test-package` and `--test-
   The accumulator is shifted left by four bits first, so its low four bits are zero and `|` equals `^` for a digit
   below 16.
 
-- `crates/glemo-formats/src/trust_bundle.rs:1002:54: replace == with != in root_keys`
+- `crates/glemo-formats/src/trust_bundle.rs:1086:54: replace == with != in root_keys`
 
   `root_alg` admits only ES256 and ML-DSA-65, so "some key is not ES256" and "some key is not ML-DSA-65" hold together
   exactly when both algorithms are present.
@@ -58,6 +58,11 @@ by a test of `glemo-vectors`. On the command line, `--test-package` and `--test-
 
   The major type is shifted left by five bits first, so its low five bits are zero, and the length (below 24, which
   `text` asserts) or the constant 24 is below 32, so `|` equals `^` for every input that can reach the line.
+
+- `crates/glemo-formats/src/status_list.rs:678:9: replace | with ^ in inflate`
+
+  The two flags are `TINFL_FLAG_PARSE_ZLIB_HEADER`, 1, and `TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF`, 4, in
+  `miniz_oxide` 0.9.1 (`src/inflate/core.rs`): they share no bit, so `|` and `^` both give 5.
 
 ## Non-terminating: the mutant never ends, so a run can stop it only by its timeout
 
@@ -102,8 +107,8 @@ No assertion can fail on these mutants: the test that reaches them never returns
 
 ## Not compiled by the tests
 
-- `crates/glemo-verify-core/src/lib.rs:50:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), true))`
-- `crates/glemo-verify-core/src/lib.rs:50:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), false))`
+- `crates/glemo-verify-core/src/lib.rs:53:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), true))`
+- `crates/glemo-verify-core/src/lib.rs:53:9: replace fuzzing::apply_disclosures -> Result<(Value, bool), Code> with Ok((Default::default(), false))`
 
   The `fuzzing` module exists only under `--cfg fuzzing`, which `cargo fuzz` sets for the disclosure target, so no test
   build contains the mutated function.
